@@ -1,0 +1,38 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "NetPharma Keygen",
+  "mainBinaryName": "NetPharmaKeygen",
+  "version": "0.1.0",
+  "identifier": "com.fabricefb.netpharma.keygen",
+  "build": {
+    "frontendDist": "../ui"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "NetPharma+ — Générateur de clés",
+        "width": 920,
+        "height": 760,
+        "minWidth": 720,
+        "minHeight": 560,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ipc: http://ipc.localhost http: https:; img-src 'self' data:"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "category": "Business",
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "shortDescription": "Générateur de clés de licence NetPharma+.",
+    "longDescription": "Outil éditeur : se connecte au serveur d'un client et crée des licences d'activation pour NetPharma+.",
+    "copyright": "© 2026 fabricefb · +243 999 071 754",
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper" },
+      "nsis": { "installMode": "currentUser", "displayLanguageSelector": false }
+    }
+  }
+}

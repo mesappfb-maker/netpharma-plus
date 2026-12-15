@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NetPharma+ — Générateur de clés</title>
+  <style>
+    :root {
+      --brand: #0f766e; --brand-dark: #062e2a; --bg: #f6faf8; --card: #ffffff;
+      --text: #10201d; --muted: #5b6b67; --border: #d8e6e1; --ok: #0e7a4f;
+      --ok-bg: #e5f6ee; --err: #b4233c; --err-bg: #fdecef; --mono: "Cascadia Mono", Consolas, monospace;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: "Segoe UI", system-ui, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
+    header { background: linear-gradient(135deg, var(--brand-dark), var(--brand)); color: #fff; padding: 18px 28px; }
+    header h1 { font-size: 18px; }
+    header p { font-size: 12px; opacity: .85; margin-top: 2px; }
+    main { max-width: 860px; margin: 26px auto; padding: 0 18px 40px; display: grid; gap: 18px; }
+    .card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 20px 22px; }
+    .card h2 { font-size: 14px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); margin-bottom: 14px; }
+    label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin: 10px 0 4px; }
+    input, select { width: 100%; padding: 9px 11px; border: 1px solid var(--border); border-radius: 9px; font-size: 14px; background: #fbfcff; }
+    input:focus, select:focus { outline: 2px solid var(--brand); outline-offset: -1px; }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
+    button { cursor: pointer; border: 0; border-radius: 10px; font-weight: 700; font-size: 14px; padding: 11px 18px; }
+    button.primary { background: var(--brand); color: #fff; width: 100%; margin-top: 16px; }
+    button.primary:hover { background: var(--brand-dark); }
+    button:disabled { opacity: .55; cursor: not-allowed; }
+    .msg { margin-top: 12px; padding: 10px 12px; border-radius: 10px; font-size: 13px; font-weight: 600; display: none; }
+    .msg.ok { display: block; background: var(--ok-bg); color: var(--ok); }
+    .msg.err { display: block; background: var(--err-bg); color: var(--err); }
+    .keybox { display: none; margin-top: 16px; text-align: center; background: var(--ok-bg); border: 1px dashed var(--ok); border-radius: 12px; padding: 18px; }
+    .keybox .key { font-family: var(--mono); font-size: 26px; font-weight: 700; letter-spacing: .12em; color: var(--ok); }
+    .keybox .meta { font-size: 12px; color: var(--muted); margin-top: 6px; }
+    .keybox button { margin-top: 12px; background: var(--ok); color: #fff; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; margin-top: 6px; }
+    th { text-align: left; color: var(--muted); font-size: 11px; text-transform: uppercase; padding: 8px 10px; border-bottom: 2px solid var(--border); }
+    td { padding: 8px 10px; border-bottom: 1px solid var(--border); }
+    td.key { font-family: var(--mono); font-weight: 600; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>NetPharma+ — Générateur de clés de licence</h1>
+    <p>Outil éditeur : créez des clés d'activation pour vos clients, à partir de leur serveur. · by fabricefb +243999071754</p>
+  </header>
+
+  <main>
+    <section class="card" id="loginCard">
+      <h2>1 · Connexion au serveur du client</h2>
+      <label for="server">Adresse du serveur API</label>
+      <input id="server" placeholder="http://192.168.1.10:8000" autocomplete="off" />
+      <div class="grid2">
+        <div>
+          <label for="email">E-mail super-admin</label>
+          <input id="email" type="email" placeholder="proprietaire@client.cd" autocomplete="username" />
+        </div>
+        <div>
+          <label for="password">Mot de passe</label>
+          <input id="password" type="password" autocomplete="current-password" />
+        </div>
+      </div>
+      <button class="primary" id="loginBtn">Se connecter</button>
+      <div class="msg" id="loginMsg"></div>
+    </section>
+
+    <section class="card hidden" id="genCard">
+      <h2>2 · Nouvelle licence</h2>
+      <div class="grid2">
+        <div>
+          <label for="company">Société cliente</label>
+          <select id="company"></select>
+        </div>
+        <div>
+          <label for="label">Formule (libellé)</label>
+          <input id="label" placeholder="Standard annuelle" />
+        </div>
+        <div>
+          <label for="months">Durée (mois)</label>
+          <input id="months" type="number" min="1" max="120" value="12" />
+        </div>
+        <div>
+          <label for="devices">Nombre de caisses</label>
+          <input id="devices" type="number" min="1" max="500" value="1" />
+        </div>
+      </div>
+      <label for="notes">Notes internes (facultatif)</label>
+      <input id="notes" placeholder="Ex. renouvellement 2027, boutique Gombe…" />
+      <button class="primary" id="genBtn">Générer la clé</button>
+      <div class="msg" id="genMsg"></div>
+      <div class="keybox" id="keyBox">
+        <div class="key" id="keyValue"></div>
+        <div class="meta" id="keyMeta"></div>
+        <button id="copyBtn">Copier la clé</button>
+      </div>
+    </section>
+
+    <section class="card hidden" id="listCard">
+      <h2>Licences existantes</h2>
+      <table>
+        <thead>
+          <tr><th>Clé</th><th>Société</th><th>Postes</th><th>Expiration</th><th>Statut</th></tr>
+        </thead>
+        <tbody id="licenseRows"></tbody>
+      </table>
+    </section>
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

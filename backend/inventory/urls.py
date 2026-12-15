@@ -1,0 +1,14 @@
+from django.urls import include, path
+from rest_framework.routers import SimpleRouter
+
+from inventory import views
+
+router = SimpleRouter()
+router.register("stocks", views.StockViewSet, basename="stock")
+router.register("stock-movements", views.StockMovementViewSet, basename="stock-movement")
+router.register("stock-snapshots", views.StockSnapshotViewSet, basename="stock-snapshot")
+
+urlpatterns = [
+    path("", include(router.urls)),
+    path("stock/initial/", views.StockInitialView.as_view(), name="stock-initial"),
+]

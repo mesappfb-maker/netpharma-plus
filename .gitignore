@@ -1,0 +1,57 @@
+# --- Secrets et données locales (ne jamais versionner) ---
+.env
+.env.local
+.env.*.local
+backend/.env
+backend/.env.*
+backend/secret.key
+backend/server.json
+backend/*.db
+backend/*.sqlite3
+backend/*.db-wal
+backend/*.db-shm
+backend/*.bak
+backend/media/
+backend/backups/
+backend/logs/
+backend/outbox/
+backend/staticfiles/
+backend/_dev/
+*.log
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+
+# --- Node / frontend ---
+node_modules/
+frontend/dist/
+frontend/dist-web/
+frontend/dist-ssr/
+frontend/_dev/
+frontend/screenshots/*.tmp
+.vite/
+
+# --- Tauri / Rust ---
+frontend/src-tauri/target/
+frontend/src-tauri/gen/
+keygen/src-tauri/target/
+keygen/src-tauri/gen/
+target/
+
+# --- Paquets et constructions (volumineux, régénérés) ---
+livraison/
+packaging/staging/
+packaging/webview2/*.exe
+sauvegarde-programdata-incident-20261022/
+vibe_images/
+
+# --- Outils / OS ---
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

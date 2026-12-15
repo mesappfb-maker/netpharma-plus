@@ -1,0 +1,379 @@
+"""API des ventes : encaissement, annulation, ticket, retours et paniers en attente."""
+
+from django.core.exceptions import PermissionDenied
+from rest_framework import status, viewsets
+from rest_framework.decorators import action
+from rest_framework.permissions import IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from audit.models import AuditAction
+from audit.services import record_audit
+from branches.models import Branch
+from core import permission_codes as pc
+from core.branch_scope import get_allowed_branch_ids, resolve_active_branch
+from core.exceptions import BusinessRuleViolation
+from core.mixins import AuditedModelMixin, CSVExportMixin, ScopedQuerysetMixin
+from core.models import SystemSetting, quantize_money
+from core.pagination import DefaultPagination
+from core.permissions import IsActiveUser, RolePermission, ScopedDataAccess, has_permission_code
+from sales import services
+from sales.filters import PaymentFilter, PendingBasketFilter, ReturnFilter, SaleFilter
+from sales.models import Payment, PendingBasket, Return, Sale
+from sales.receipts import build_ticket, ticket_payload
+from sales.serializers import (
+    DiscountApprovalInputSerializer,
+    DiscountApprovalSerializer,
+    PaymentSerializer,
+    PendingBasketSerializer,
+    PosRulesInputSerializer,
+    ReturnCreateSerializer,
+    ReturnSerializer,
+    SaleCreateSerializer,
+    SaleSerializer,
+    VoidInputSerializer,
+)
+
+
+class BranchSelectionMixin:
+    """The active branch comes from the header; a payload can never widen the perimeter."""
+
+    def pick_branch(self, requested_id=None):
+        request = self.request
+        active = resolve_active_branch(request)
+        if active is not None:
+            if requested_id and int(requested_id) != active.id:
+                raise BusinessRuleViolation(
+                    "La branche demandée diffère de la branche active de votre session."
+                )
+            return active
+        if not requested_id:
+            raise BusinessRuleViolation("Aucune branche active : envoyez l'en-tête X-Branch-Id.")
+        branch = Branch.objects.filter(pk=int(requested_id), is_active=True).first()
+        if branch is None:
+            raise PermissionDenied("Branche introuvable ou inactive.")
+        if not request.user.is_super_admin and branch.id not in get_allowed_branch_ids(request.user):
+            raise PermissionDenied("Cette branche ne fait pas partie de votre périmètre.")
+        return branch
+
+    def pick_scoped(self, model, object_id, branch, label):
+        if object_id in (None, ""):
+            return None
+        obj = model.objects.filter(pk=object_id).first()
+        if obj is None or obj.branch_id != branch.id:
+            raise BusinessRuleViolation(f"{label} demandé incompatible avec la branche active.")
+        return obj
+
+
+class SaleViewSet(BranchSelectionMixin, ScopedQuerysetMixin, CSVExportMixin, viewsets.ModelViewSet):
+    serializer_class = SaleSerializer
+    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission, ScopedDataAccess]
+    required_permissions = {"GET": pc.SALE_VIEW, "*": pc.SALE_CREATE}
+    queryset = (
+        Sale.objects.select_related("branch", "company", "customer", "cashier", "register", "session")
+        .prefetch_related("lines", "payments", "approvals")
+        .order_by("-occurred_at", "-id")
+    )
+    filterset_class = SaleFilter
+    search_fields = ["number", "notes", "customer__name", "customer__phone", "client_reference"]
+    ordering_fields = ["occurred_at", "grand_total", "number"]
+    export_fields = [
+        "number", "branch_id", "status", "subtotal", "discount_total", "tax_total", "grand_total",
+        "paid_total", "cash_total", "credit_amount", "occurred_at",
+    ]
+    export_filename = "ventes"
+    pagination_class = DefaultPagination
+    scope_field = "branch_id"
+    http_method_names = ["get", "post", "head", "options"]
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        # Un caissier ne voit que ses propres tickets : le chiffre d'affaires global du jour
+        # ne doit pas être consultable depuis son compte.
+        if not has_permission_code(self.request.user, pc.SALE_VIEW_ALL):
+            qs = qs.filter(cashier=self.request.user)
+        return qs
+
+    def get_serializer_class(self):
+        if self.action == "create":
+            return SaleCreateSerializer
+        return SaleSerializer
+
+    def create(self, request, *args, **kwargs):
+        serializer = SaleCreateSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        branch = self.pick_branch(data.get("branch"))
+        customer = self.pick_scoped_customer(data.get("customer"), branch)
+        register = self.pick_scoped(_register_model(), data.get("register"), branch, "Tiroir de caisse")
+        session = self.pick_scoped(_session_model(), data.get("session"), branch, "Séance de caisse")
+
+        sale, created = services.create_sale(
+            branch=branch,
+            cashier=request.user,
+            lines=[dict(line) for line in data["lines"]],
+            payments=[dict(payment) for payment in data["payments"]],
+            customer=customer,
+            register=register,
+            session=session,
+            notes=data.get("notes", ""),
+            idempotency_key=(data.get("idempotency_key") or "").strip() or None,
+            client_reference=data.get("client_reference", ""),
+            points_redeemed=data.get("points_redeemed", 0),
+            occurred_at=data.get("occurred_at"),
+            source=data.get("source", "online"),
+            discount_approval=data.get("discount_approval"),
+            verification_token=data.get("verification_token"),
+            request=request,
+        )
+        basket_id = request.data.get("basket")
+        if basket_id:
+            basket = PendingBasket.objects.filter(pk=basket_id, branch=branch).first()
+            if basket is None:
+                raise BusinessRuleViolation("Panier en attente introuvable pour cette branche.")
+            services.convert_basket(basket, sale, request.user, request=request)
+
+        output = SaleSerializer(sale, context={"request": request}).data
+        return Response(output, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
+
+    def pick_scoped_customer(self, customer_id, branch):
+        if customer_id in (None, ""):
+            return None
+        from customers.models import Customer
+
+        customer = Customer.objects.filter(pk=customer_id, company_id=branch.company_id).first()
+        if customer is None:
+            raise BusinessRuleViolation("Client introuvable dans votre entreprise.")
+        return customer
+
+    @action(detail=True, methods=["post"], required_permissions=pc.SALE_VOID)
+    def void(self, request, pk=None):
+        sale = self.get_object()
+        serializer = VoidInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        branch = self.pick_branch(sale.branch_id)
+        if branch.id != sale.branch_id:
+            raise PermissionDenied("Cette vente appartient à une autre branche.")
+        sale = services.void_sale(sale, request.user, serializer.validated_data["reason"], request=request)
+        return Response(SaleSerializer(sale, context={"request": request}).data)
+
+    @action(detail=True, methods=["get"])
+    def ticket(self, request, pk=None):
+        """Receipt ready for a thermal printer: ESC/POS bytes plus a plain text fallback."""
+        sale = self.get_object()
+        return Response({"text": build_ticket(sale), "escpos_base64": _escpos_base64(sale), "payload": ticket_payload(sale)})
+
+
+def _register_model():
+    from cash.models import CashRegister
+
+    return CashRegister
+
+
+def _session_model():
+    from cash.models import CashSession
+
+    return CashSession
+
+
+def _escpos_base64(sale):
+    import base64
+
+    return base64.b64encode(build_ticket(sale, escpos=True).encode("utf-8", "replace")).decode("ascii")
+
+
+class ReturnViewSet(BranchSelectionMixin, ScopedQuerysetMixin, viewsets.ModelViewSet):
+    serializer_class = ReturnSerializer
+    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission, ScopedDataAccess]
+    required_permissions = {"GET": pc.SALE_VIEW, "*": pc.RETURN_MANAGE}
+    queryset = (
+        Return.objects.select_related("sale", "branch", "company", "created_by")
+        .prefetch_related("lines__sale_line")
+        .order_by("-created_at")
+    )
+    filterset_class = ReturnFilter
+    search_fields = ["number", "reason", "sale__number"]
+    ordering_fields = ["created_at", "refund_amount"]
+    pagination_class = DefaultPagination
+    scope_field = "branch_id"
+    http_method_names = ["get", "post", "head", "options"]
+
+    def get_serializer_class(self):
+        if self.action == "create":
+            return ReturnCreateSerializer
+        return ReturnSerializer
+
+    def create(self, request, *args, **kwargs):
+        serializer = ReturnCreateSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        branch = self.pick_branch(request.data.get("branch"))
+        sale = Sale.objects.filter(pk=data["sale"], branch=branch).first()
+        if sale is None:
+            raise BusinessRuleViolation("Vente introuvable dans la branche active.")
+        return_order, _ = services.create_return(
+            sale,
+            lines=[dict(line) for line in data["lines"]],
+            reason=data["reason"],
+            user=request.user,
+            restock=data["restock"],
+            refund=data["refund"],
+            refund_method=data["refund_method"],
+            idempotency_key=(data.get("idempotency_key") or "").strip() or None,
+            request=request,
+        )
+        output = ReturnSerializer(return_order, context={"request": request}).data
+        return Response(output, status=status.HTTP_201_CREATED)
+
+
+class PendingBasketViewSet(BranchSelectionMixin, AuditedModelMixin, ScopedQuerysetMixin, viewsets.ModelViewSet):
+    serializer_class = PendingBasketSerializer
+    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission, ScopedDataAccess]
+    required_permissions = {"GET": pc.SALE_VIEW, "*": pc.SALE_CREATE}
+    queryset = PendingBasket.objects.select_related("branch", "company", "customer", "held_by").order_by("-created_at")
+    filterset_class = PendingBasketFilter
+    search_fields = ["label", "notes"]
+    ordering_fields = ["created_at", "label"]
+    pagination_class = DefaultPagination
+    scope_field = "branch_id"
+    audit_model_label = "PendingBasket"
+
+    def perform_create(self, serializer):
+        branch = self.pick_branch(serializer.validated_data["branch"].id)
+        customer_id = self.request.data.get("customer")
+        register = self.pick_scoped(_register_model(), self.request.data.get("register"), branch, "Tiroir")
+        return serializer.save(
+            branch=branch,
+            company=branch.company,
+            register=register,
+            held_by=self.request.user,
+            customer=self.pick_customer(customer_id, branch),
+            total_preview=self.preview_total(branch, serializer.validated_data.get("lines", [])),
+        )
+
+    def pick_customer(self, customer_id, branch):
+        if customer_id in (None, ""):
+            return None
+        from customers.models import Customer
+
+        return Customer.objects.filter(pk=customer_id, company_id=branch.company_id).first()
+
+    def preview_total(self, branch, lines):
+        """Catalogue prices only: the POS preview is indicative, the checkout recomputes everything."""
+        from decimal import Decimal
+
+        from products.models import ProductVariant
+
+        total = Decimal("0")
+        for row in lines:
+            variant = ProductVariant.objects.filter(pk=row["variant"], company_id=branch.company_id).first()
+            if variant is None:
+                raise BusinessRuleViolation("Une variante du panier est introuvable dans votre entreprise.")
+            total += quantize_money(variant.price) * Decimal(str(row["quantity"]))
+        return quantize_money(total)
+
+    @action(detail=True, methods=["post"], url_path="take")
+    def take(self, request, pk=None):
+        """A cashier claims the parked cart so two registers do not sell it twice."""
+        basket = self.get_object()
+        if basket.status != PendingBasket.Status.OPEN:
+            raise BusinessRuleViolation(f"Le panier {basket.label} n'est plus disponible.")
+        if basket.held_by_id not in (None, request.user.id):
+            raise BusinessRuleViolation(f"Le panier {basket.label} est déjà en cours chez un autre caissier.")
+        basket.held_by = request.user
+        basket.save(update_fields=["held_by", "updated_at"])
+        return Response(self.get_serializer(basket).data)
+
+    def perform_destroy(self, instance):
+        services.discard_basket(instance, self.request.user, request=self.request)
+
+
+class PaymentViewSet(ScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):
+    serializer_class = PaymentSerializer
+    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission, ScopedDataAccess]
+    required_permissions = {"GET": pc.SALE_VIEW}
+    queryset = Payment.objects.select_related("sale", "branch").order_by("-created_at")
+    filterset_class = PaymentFilter
+    search_fields = ["reference", "sale__number"]
+    ordering_fields = ["created_at", "amount"]
+    pagination_class = DefaultPagination
+    scope_field = "branch_id"
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        if not has_permission_code(self.request.user, pc.SALE_VIEW_ALL):
+            qs = qs.filter(sale__cashier=self.request.user)
+        return qs
+
+
+class DiscountApprovalView(BranchSelectionMixin, APIView):
+    """Le gérant tape son code en caisse : le serveur vérifie le PIN et livre un accord jetable.
+
+    Throtté comme une connexion PIN : le droit d'approuver ne doit pas se deviner par essais
+    successifs, et un code erroné verrouille le compte du gérant après cinq tentatives.
+    """
+
+    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission]
+    required_permissions = pc.SALE_CREATE
+    throttle_scope = "pin"
+
+    def post(self, request):
+        serializer = DiscountApprovalInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        branch = self.pick_branch(data.get("branch"))
+        approval = services.request_discount_approval(
+            branch=branch,
+            cashier=request.user,
+            pin=data["pin"],
+            percent=data["percent"],
+            amount=data["amount"],
+            request=request,
+        )
+        return Response(DiscountApprovalSerializer(approval).data, status=status.HTTP_201_CREATED)
+
+
+class PosRulesView(BranchSelectionMixin, APIView):
+    """Règles de caisse dont le poste doit connaître l'effet avant d'encaisser une remise."""
+
+    permission_classes = [IsAuthenticated, IsActiveUser]
+    throttle_scope = "sensitive"
+
+    def _payload(self, branch, user):
+        return {
+            "branch": branch.id,
+            "discount_max_percent_without_approval": str(services.discount_ceiling(branch)),
+            "approval_valid_minutes": int(services.DISCOUNT_APPROVAL_TTL.total_seconds() // 60),
+            "can_approve_discount": has_permission_code(user, pc.DISCOUNT_APPROVE),
+        }
+
+    def get(self, request):
+        branch = self.pick_branch(request.query_params.get("branch") or None)
+        return Response(self._payload(branch, request.user))
+
+    def put(self, request):
+        """Écrit le seuil au niveau de la branche active ; réservé à la gestion des paramètres."""
+        if not has_permission_code(request.user, pc.SETTINGS_MANAGE):
+            raise PermissionDenied("Régler le seuil de remise demande la permission « settings.manage ».")
+        serializer = PosRulesInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        branch = self.pick_branch(data.get("branch"))
+        percent = quantize_money(data["discount_max_percent_without_approval"], places=2)
+        row, _ = SystemSetting.objects.update_or_create(
+            key=services.DISCOUNT_CEILING_KEY,
+            branch=branch,
+            company=None,
+            defaults={"value": float(percent), "description": "Remise max acceptée en caisse sans accord du gérant."},
+        )
+        record_audit(
+            action=AuditAction.SETTINGS,
+            request=request,
+            user=request.user,
+            company=branch.company,
+            branch=branch,
+            model_name="SystemSetting",
+            object_id=row.pk,
+            reason=f"Seuil de remise porté à {percent}% sur {branch.code}",
+        )
+        return Response(self._payload(branch, request.user))

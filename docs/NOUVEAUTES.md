@@ -1,0 +1,253 @@
+# Nouveautés de la caisse — version 1.0.6
+
+Ce guide se lit en cinq minutes et répond à une seule question : **qu'est-ce qui change pour vous
+depuis la version 1.0.3 ?** Rien dans vos ventes, vos produits ou vos réglages n'a été déplacé : les
+écrans que vous connaissez gardent la même place.
+
+## Ce qui change en 1.0.6
+
+### Toute la pharmacie se pilote depuis le téléphone
+
+Le poste qui porte la caisse sert désormais l'**application de gestion complète** à un téléphone
+ou à un autre ordinateur, avec les mêmes rôles et les mêmes permissions que sur le poste. Un nouvel
+écran **Pilotage**, pensé pour le téléphone, ouvre la journée : chiffres du jour, ventes sur 7 jours,
+alertes de stock et de péremption, dernières opérations et raccourcis vers la caisse, les stocks,
+les produits, les achats et les rapports.
+
+**Paramètres → Réseau & sauvegardes → Accès depuis un téléphone** guide l'activation en trois étapes :
+
+1. **Même Wi-Fi (boutique)** : activez le partage réseau. L'adresse locale et son **QR code**
+   s'affichent ; les autres caisses et téléphones du magasin rejoignent le poste en un scan.
+2. **À distance (Tailscale)** : installez Tailscale sur le poste et sur le téléphone avec le même
+   compte, puis activez **Tailscale Serve**. Le téléphone ouvre l'application en HTTPS sur le nom
+   privé du poste (`https://<poste>.<votre-réseau>.ts.net`), également via un QR code.
+3. **Installer sur le téléphone** : Android « Ajouter à l'écran d'accueil », iPhone « Sur l'écran
+   d'accueil ». L'adresse HTTPS Tailscale donne une vraie application installable (PWA) qui garde
+   son écran d'accueil et fonctionne aussi hors-ligne.
+
+Aucun port n'est ouvert sur la box ni sur Internet : Tailscale crée un réseau privé chiffré entre
+vos appareils, et la base de données n'est jamais exposée. Le bouton **Tester** vérifie qu'une
+adresse répond bien avec NetPharma+, et **Désactiver l'accès distant** coupe la publication HTTPS
+en un clic. Chaque activation ou coupure est inscrite au journal d'audit.
+
+> Cette possibilité est **optionnelle** : sans second appareil, la caisse fonctionne exactement
+> comme avant, en local. L'installation de Tailscale et la connexion du téléphone restent des
+> gestes manuels, détaillés dans `INSTALLATION.md`.
+
+### La caisse se met à jour toute seule
+
+Plus besoin de faire circuler un fichier d'installation à chaque version. L'écran **Pilotage**
+porte un bouton **MAJ** (visible pour le gérant et l'administrateur) :
+
+1. il lit le **manifeste** de mise à jour réglé une fois dans **Paramètres → Réseau &
+   sauvegardes → Mise à jour de l'application** (l'adresse d'un petit fichier `manifest.json`
+   fourni par votre prestataire) ;
+2. s'il existe une version plus récente, il affiche son numéro, sa taille et ses notes de version,
+   puis télécharge l'installeur **en silence** avec une barre de progression ;
+3. à 100 %, il vérifie que le fichier correspond bien à l'empreinte **SHA-256** du manifeste — un
+   fichier modifié ou tronqué est refusé ;
+4. **Redémarrer et installer** : la caisse se ferme, un script Windows installe la nouvelle version
+   sans aucune fenêtre, puis rouvre NetPharma+. Depuis le téléphone, la commande est lancée à
+   distance : l'installation démarre dès que la caisse du poste serveur est fermée.
+
+Vos ventes, produits, photos et sauvegardes restent dans `C:\ProgramData\NetPharmaPlus` : aucune
+donnée n'est touchée. La carte **Paramètres → Système** continue de rappeler la version installée
+et garde le fichier `NetPharmaPlus-Setup-x.y.z.exe` comme solution de secours hors-ligne.
+
+### Une nouvelle identité visuelle NetPharma+
+
+La caisse, l'installeur et l'application de téléphone portent la nouvelle marque **NetPharma+** :
+
+- un **logo horizontal** bleu nuit et turquoise, décliné en version claire et en version renversée
+  pour les fonds sombres ;
+- une **icône carrée** bleu nuit (N turquoise et croix de pharmacie) reprise par Windows, le
+  navigateur, le téléphone (PWA) et l'installeur ;
+- la palette **bleu nuit `#082B52`, turquoise `#10B8C4`, vert menthe `#67DDA4`** appliquée à
+  l'écran de connexion, à l'écran de démarrage, au verrouillage par code PIN et aux bannières de
+  l'installeur.
+
+### La sécurité se renforce sans changer vos gestes
+
+- Après **5 mots de passe erronés**, le compte attend **15 minutes** avant une nouvelle tentative ;
+  une connexion réussie remet le compteur à zéro.
+- Les pages d'administration et la documentation technique du serveur sont **fermées par défaut**.
+- Les réponses du serveur interdisent l'affichage dans un cadre étranger et le reniflage de type ;
+  l'API ne laisse aucun cache navigateur.
+- Les fichiers de la pharmacie (base, clé, photos) sont protégés par les droits Windows du poste.
+- Une sauvegarde restaurée est contrôlée : archive incohérente, chemin piégé ou faux fichier de base
+  sont refusés avant de toucher aux données.
+- Une image produit est réellement relue et ré-encodée : un fichier qui imite une image est écarté.
+- Les mots de passe choisis à la **réinitialisation** ou dans **Paramètres → Utilisateurs** exigent
+  désormais **10 caractères**, comme à la création du compte.
+
+### Le ticket 58/80 mm est corrigé
+
+La largeur du rouleau est de nouveau appliquée à chaque ligne : les libellés, quantités et montants
+restent alignés sur 58 mm comme sur 80 mm. La facture A4 n'est pas concernée.
+
+### Six gestes du quotidien corrigés
+
+- **Rouvrir la caisse redemande le mot de passe.** Fermer la fenêtre puis la rouvrir ne reprend plus
+  la session du gérant ; un simple rechargement dans la même fenêtre la conserve.
+- **Le formulaire produit se referme après « Enregistrer »**, sans laisser la fiche détail ouverte
+  sur d'anciens prix. La croix et le clic hors de la fenêtre ferment aussi.
+- **Renommer une branche se voit tout de suite** dans l'en-tête, sans se déconnecter.
+- **Entrée passe au champ suivant**, comme Tab, dans les formulaires de gestion. Les champs de scan
+  de la caisse et les recherches de code-barres gardent leur Entrée.
+- **La péremption s'écrit en mois/année** : `1/27`, `01/27`, `1/2027` ou `01/2027`. Plus besoin de
+  choisir un jour qui n'existe pas sur la boîte.
+- **Le logo de la pharmacie apparaît sur la facture et les tickets**, y compris sur le PDF exporté
+  et après un redémarrage du moteur local sur un autre port.
+
+---
+
+*Les sections suivantes décrivent les nouveautés arrivées avec la 1.0.4 ; elles restent
+d'actualité.*
+
+## La caisse s'appelle NetPharma+
+
+L'icône, l'écran de connexion, les fenêtres et l'installateur portent désormais la marque
+**NetPharma+ — Gestion de la pharmacie au quotidien pour un contrôle total et transparent**.
+Depuis la 1.0.6, cette marque prend les couleurs et le logo définitifs décrits plus haut (bleu nuit
+et turquoise, icône carrée).
+Sur ce poste unique, les écrans du quotidien parlent simplement de **la caisse** : tout vit dans
+l'application, sans adresse à saisir ni réseau à entretenir.
+
+Le crédit de l'éditeur est visible dans l'application et dans la documentation :
+**by fabricefb +243 999 071 754 pour tout contact**.
+
+## Vos listes Excel s'importent sans les ressaisir
+
+Les écrans **Produits**, **Clients** et **Fournisseurs** proposent un bouton **Importer**. Le
+catalogue accepte directement un classeur **.xlsx**, sans le convertir en CSV, ainsi que les CSV
+français (point-virgule) ou anglais (virgule).
+
+- **Produits** : le **modèle P-Connect** est reconnu tel quel. La feuille **« Référentiel »** garde
+  ses colonnes **Code, Libellé, Dosage, Forme, Catégorie, PA, PV, TVA, Lot, Péremption, Stock mini**.
+  Le nom affiché assemble *Libellé + Dosage + Forme* (« ACLAV 1G/125MG SACH »), le Code devient le
+  SKU, la catégorie est créée si elle manque et le produit est suivi par lot et péremption. Les
+  deux listes P-Connect successives s'importent l'une après l'autre, sans doublon.
+- **Clients** : nom, téléphone, e-mail, adresse, plafond de crédit.
+- **Fournisseurs** : raison sociale, contact, téléphone, e-mail, adresse.
+
+Les listes P-Connect livrées utilisent **PA = 0 FC** et **PV = 1 000 FC** comme prix provisoires.
+L'aperçu le rappelle en orange : corrigez ces prix dans Excel ou dans le catalogue avant la première
+vente réelle. L'aperçu signale aussi chaque ligne fautive avec son numéro Excel ; relancer le même
+fichier met à jour les fiches existantes au lieu de créer des doublons.
+
+Le modèle est téléchargeable depuis **Catalogue → Importer** et fourni avec l'installateur :
+`Modele-Import-Produits-P-Connect.xlsx`.
+
+## Ticket 58 mm, ticket 80 mm ou facture A4
+
+L'aperçu d'impression propose maintenant trois formats : **facture A4**, **ticket 58 mm** et
+**ticket 80 mm**. Le choix est mémorisé sur le poste et la mise en page du ticket reste lisible sur
+un rouleau étroit : une seule colonne, les montants alignés, le total et la monnaie rendue en bas.
+L'impression directe ESC/POS sans boîte de dialogue Windows arrivera dans une prochaine version ;
+en attendant, le ticket sort par le pilote d'impression du poste.
+
+## La première configuration demande le type d'activité
+
+L'assistant ne suppose plus que tout commerce est un supermarché. Le premier écran propose le
+**type d'activité** : pharmacie, supermarché, boutique générale, prêt-à-porter, quincaillerie ou
+restaurant. Le choix fixe le profil de la société et de la branche, donc les modules réellement
+activés.
+
+Pour une **pharmacie**, la caisse active notamment les **lots et la péremption**, les achats, les
+retours, le suivi de stock, la caisse, les rapports, l'impression des tickets et le mode hors-ligne.
+Le nom demandé devient « Nom de la pharmacie » et le reste de la configuration ne change pas.
+
+## Le rapport du mois sort maintenant en PDF et en Excel
+
+L'écran **Rapports → Rapport mensuel** a deux nouveaux boutons : **PDF** et **Excel**.
+
+- Le **PDF** tient sur des pages A4 françaises : compte de résultat, ventes par rayon, produits,
+  achats, dépenses, stock, comparaison avec le mois précédent, alertes et analyse. Chaque page porte
+  la mention « Page 1 sur 6 ». C'est la feuille à imprimer pour la banque, le comptable ou un
+  associé.
+- Le **classeur Excel** reprend exactement les mêmes chiffres sur neuf onglets, en vrais nombres :
+  votre comptable peut trier, sommer et contester une ligne. Une ligne de tableau ne se coupe plus
+  entre deux pages imprimées.
+- **Le fichier est le même que l'écran, au centime près** : les deux boutons n'inventent rien et ne
+  recalculent rien, ils mettent en page ce que vous voyez.
+- Un mois sans aucune vente s'imprime quand même, et c'est voulu : c'est une pièce à montrer.
+- Les droits sont ceux de l'écran : un caissier qui n'a pas le droit de voir les rapports ne peut pas
+  les emporter en PDF non plus.
+
+Une période libre (du 2 au 15 d'un mois) porte un nom de fichier explicite :
+`rapport-2026-09-02_au_2026-09-15.xlsx`.
+
+## Le compte de résultat dit enfin vrai sur ce qui est entré en rayon
+
+Un commerçant qui ouvre un mois avec un **stock de départ saisi dans la caisse** — sans bon d'achat
+correspondant — voyait le rapport afficher un **coût des marchandises vendues négatif** et une marge
+dépassant 100 %. C'était une erreur de lecture du rapport, pas de vos écritures : il ne comptait
+comme « entrée » que les réceptions d'achat.
+
+Le compte de résultat présente maintenant trois lignes au lieu d'une :
+
+- **Achats du mois** : ce qui est entré sur bon d'achat.
+- **+ Autres entrées de marchandise** : stock saisi à l'ouverture, gains de comptage, transferts
+  reçus — et, en moins, les transferts expédiés, retours fournisseur et casses.
+- **= Total des entrées**, qui sert au calcul du coût des marchandises vendues.
+
+La règle devient celle d'un comptable : *stock du début + total des entrées − stock de la fin*. Le
+coût ne peut plus passer en dessous de zéro, et la marge reste dans le domaine du possible. Les mêmes
+lignes apparaissent à l'écran, dans le PDF et dans le classeur Excel, et le mois de comparaison les
+utilise aussi. **Les chiffres d'un mois déjà consulté peuvent donc changer** — c'est la correction,
+pas une nouvelle erreur : vérifiez le mois en cours avant de le transmettre.
+
+## Le rapport de séance de la caisse s'imprime enfin
+
+À la fermeture d'une séance de caisse, le **rapport de séance** (fond initial, ventes espèces,
+dépenses, fond attendu, total compté, écart, motif) s'affiche dans une fenêtre prête à imprimer.
+Avant cette version, le bouton « Imprimer / PDF » sortait une page blanche : le document était caché
+par la feuille de style d'impression. Il passe désormais par la même voie que les factures.
+
+## La connexion s'affiche tout de suite
+
+L'ouverture de la caisse montre **immédiatement le formulaire de connexion**, sans écran d'attente
+bloquant : la fenêtre est remplie dès le premier instant, puis le moteur local rejoint l'application
+en arrière-plan. La vérification est bornée à deux secondes et les ports déjà connus sont essayés en
+parallèle ; si le moteur a besoin d'un instant de plus, la connexion aboutit dès qu'il est prêt, sans
+redémarrer la caisse.
+
+L'écran de connexion lui-même ne fait plus votre publicité : le grand panneau bleu de présentation a
+été retiré. La fenêtre montre le logo, le nom du produit et le formulaire de connexion, centrés.
+
+## La caisse ne peut plus se brancher sur un autre logiciel
+
+Sur beaucoup de postes, le port 8000 est déjà pris par un autre programme. La caisse et son moteur
+testent maintenant les ports 8000 à 8019 et **ne retiennent que celui qui se reconnaît comme étant
+le nôtre**. Une réponse d'un logiciel tiers n'est jamais prise pour la vôtre : l'écran n'affiche
+plus une page d'erreur brute à la place de vos chiffres.
+
+## Les messages sont en français commerçant
+
+Les textes destinés au gérant et au caissier ne parlent plus en langage de programme : plus
+d'adresses d'API, plus de ports, plus de noms de droits techniques, plus d'anglais. Le détail
+technique reste disponible pour un dépanneur, dans un encart séparé.
+
+Le panneau qui affichait le contenu brut d'un ticket derrière « Ce que la caisse a enregistré » a
+été retiré : un commerçant n'a que faire d'un bloc de données, la facture imprimable lui suffit.
+
+## Installer cette version sur un poste déjà en service
+
+Rien de particulier : installez par-dessus. `C:\ProgramData\NetPharmaPlus` garde votre base, vos
+photos, vos sauvegardes, votre file de ventes hors-ligne et votre clé secrète. Si vous venez de
+**MultiCommerce POS 1.0.3**, la caisse reprend automatiquement le dossier
+`C:\ProgramData\MultiCommercePOS` au premier démarrage, sans rien supprimer : l'ancienne base reste
+consultable si besoin. La licence du poste est retrouvée par l'empreinte de la machine, sans
+redemander la clé. Les tables se mettent à jour seules au premier démarrage, **après** avoir été
+archivées dans `backups\` sous le nom `sauvegarde-…-avant-mise-a-jour.zip`. La désinstallation ne
+touche pas non plus au dossier de données.
+
+Le mode opératoire complet est dans **`INSTALLATION.md`** ; le comportement sans réseau et le rôle du
+serveur local sont dans **`HORS_LIGNE_ET_DESKTOP.md`**.
+
+## Ce qui est prévu ensuite
+
+La vente par lots et dates de péremption (avec contrôle FEFO au comptoir), la vente au poids et les
+services sans stock, les documents commerciaux (proforma, bon de livraison, reçu de remboursement),
+les frais annexes (transport, douane) intégrés au prix de revient, les catégories de dépenses
+prédéfinies, et un catalogue de rapports complet.

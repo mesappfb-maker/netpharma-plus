@@ -1,0 +1,43 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "NetPharma+",
+  "mainBinaryName": "NetPharmaPlus",
+  "version": "1.0.6",
+  "identifier": "com.fabricefb.netpharma",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "NetPharma+ — Caisse pharmacie",
+        "width": 1360,
+        "height": 860,
+        "minWidth": 900,
+        "minHeight": 620,
+        "resizable": true,
+        "fullscreen": false,
+        "dragDropEnabled": false
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: http: https:; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost http: https:; manifest-src 'self'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis", "msi"],
+    "category": "Business",
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "shortDescription": "Gestion de la pharmacie au quotidien — contrôle total et transparence.",
+    "longDescription": "NetPharma+ réunit la caisse, le stock, les lots et péremptions, les achats, les retours, les rapports et l'impression des tickets 58/80 mm. Créé par fabricefb · +243 999 071 754.",
+    "copyright": "© 2026 fabricefb · +243 999 071 754",
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper" },
+      "nsis": { "installMode": "currentUser", "displayLanguageSelector": false }
+    }
+  }
+}

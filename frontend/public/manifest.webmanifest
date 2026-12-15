@@ -1,0 +1,28 @@
+{
+  "name": "NetPharma+",
+  "short_name": "NetPharma+",
+  "description": "Gestion de la pharmacie au quotidien : pilotage sur téléphone, caisse, stock, lots, achats, retours et rapports, utilisable hors-ligne.",
+  "id": "/",
+  "start_url": "/#/app/pilotage",
+  "scope": "/",
+  "display": "standalone",
+  "display_override": ["window-controls-overlay", "standalone"],
+  "orientation": "any",
+  "lang": "fr",
+  "dir": "ltr",
+  "background_color": "#f4f8fb",
+  "theme_color": "#082B52",
+  "categories": ["business", "medical", "productivity"],
+  "shortcuts": [
+    { "name": "Pilotage", "url": "/#/app/pilotage", "description": "Chiffres du jour, alertes et raccourcis" },
+    { "name": "Caisse", "url": "/#/app/pos", "description": "Nouvelle vente" },
+    { "name": "Tableau de bord", "url": "/#/app/dashboard", "description": "Vue agrégée des branches" }
+  ],
+  "icons": [
+    { "src": "/favicon.png", "sizes": "64x64", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-1024.png", "sizes": "1024x1024", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

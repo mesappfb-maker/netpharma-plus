@@ -1,0 +1,539 @@
+import { api, downloadFile, list, type Query } from './client'
+import type {
+  AuditEntry,
+  Branch,
+  Category,
+  Company,
+  CreditMovement,
+  CashCurrent,
+  CashMovement,
+  CashRegister,
+  CashReport,
+  CashSession,
+  Customer,
+  CustomerSummary,
+  DashboardSummary,
+  Expense,
+  ImportReport,
+  LoyaltyEntry,
+  MonthlyReport,
+  Payment,
+  PendingBasket,
+  PermissionOption,
+  PinOperator,
+  Product,
+  ProductVariant,
+  PurchaseOrder,
+  Role,
+  Sale,
+  SaleTicket,
+  Stock,
+  StockMovement,
+  StockSnapshot,
+  StockTransfer,
+  Supplier,
+} from './types'
+import { session, type BranchBrief, type SessionUser, type Tokens } from './session'
+
+export type SessionPayload = Tokens & { user: SessionUser; requires_branch_selection: boolean }
+
+/** Réponse d'un POST rejoué plus tard depuis l'outbox hors-ligne. */
+export type QueuedAck = { queued: true }
+
+/**
+ * Le `dry_run` voyage dans le corps multipart, jamais en query string : le sérialiseur
+ * Django lit `request.data` et ignorerait le paramètre d'URL, ce qui déclencherait
+ * l'import définitif dès le premier clic d'aperçu.
+ */
+function csvImportForm(file: File, dryRun: boolean) {
+  const form = new FormData()
+  form.append('file', file)
+  form.append('dry_run', dryRun ? 'true' : 'false')
+  return form
+}
+
+export type SaleLineInput = { variant: number; quantity: string; discount_total?: string }
+
+/**
+ * Ce que l'écran « Nouvelle entrée » envoie. `receive: true` pose la marchandise en stock dans la
+ * même requête : la marchandise est déjà payée et rangée quand on remplit l'écran.
+ */
+export type PurchaseEntryInput = {
+  branch?: number
+  supplier: number
+  reference?: string
+  order_date?: string
+  expected_date?: string
+  supplier_invoice_number?: string
+  invoice_date?: string
+  notes?: string
+  receive?: boolean
+  entry_note?: string
+  lines: {
+    variant: number
+    quantity: string
+    unit_cost: string
+    discount_percent?: string
+    expiry_date?: string
+    lot_code?: string
+    margin_type?: 'percent' | 'amount'
+    margin_value?: string
+    sale_price?: string
+  }[]
+}
+export type PaymentInput = {
+  method: 'cash' | 'card' | 'mobile_money' | 'bank' | 'credit'
+  amount: string
+  tendered?: string
+  operator?: string
+  reference?: string
+  card_last4?: string
+}
+export type SaleCreateInput = {
+  branch?: number
+  register?: number | null
+  session?: number | null
+  customer?: number | null
+  lines: SaleLineInput[]
+  payments: PaymentInput[]
+  notes?: string
+  client_reference?: string
+  idempotency_key?: string
+  points_redeemed?: number
+  basket?: number
+  /** Moment réel du ticket en caisse ; le serveur le conserve même en cas de rejeu différée. */
+  occurred_at?: string
+  source?: 'online' | 'offline'
+  /** Accord du gérant obtenu avant l'encaissement, exigé au-delà du seuil de remise. */
+  discount_approval?: string
+}
+
+export type PosRules = {
+  branch: number
+  discount_max_percent_without_approval: string
+  approval_valid_minutes: number
+  can_approve_discount: boolean
+}
+
+export type DiscountApproval = {
+  id: string
+  percent: string
+  amount: string
+  approver_name: string
+  expires_at: string
+  used_at: string | null
+}
+
+export const auth = {
+  login: (identifier: string, password: string) =>
+    api.post<SessionPayload>('/auth/login/', { identifier, password }, { auth: false }),
+  pinLogin: (user: number, pin: string) =>
+    api.post<SessionPayload>('/auth/login-pin/', { user, pin }, { auth: false }),
+  pinOperators: (branchId?: number | null) =>
+    api.get<{ results: PinOperator[] }>('/auth/pin-operators/', {
+      auth: false,
+      branchId: null,
+      query: branchId ? { branch: branchId } : {},
+    }),
+  me: () => api.get<SessionUser>('/auth/me/'),
+  updateProfile: (body: { full_name?: string; phone?: string; language?: string; theme?: string; avatar_url?: string }) =>
+    api.patch<SessionUser>('/auth/me/', body),
+  branches: () => api.get<{ results: BranchBrief[] }>('/auth/branches/'),
+  switchBranch: (branch: number) => api.post<{ branch: BranchBrief }>('/auth/switch-branch/', { branch }),
+  logout: (refresh: string | null) => api.post<{ status: string }>('/auth/logout/', { refresh }, { auth: false }),
+  changePassword: (current: string, next: string) =>
+    api.post<{ status: string }>('/auth/password/change/', { current_password: current, new_password: next }),
+  forgotPassword: (identifier: string) =>
+    api.post<{ sent: boolean }>('/auth/password/forgot/', { identifier }, { auth: false }),
+  resetPassword: (token: string, newPassword: string) =>
+    api.post<{ status: string }>(
+      '/auth/password/reset/',
+      { token, new_password: newPassword },
+      { auth: false },
+    ),
+  permissions: () => api.get<unknown>('/auth/permissions/'),
+}
+
+export const branches = {
+  list: (query: Query = {}) => list<Branch>('/branches/', query),
+  get: (id: number) => api.get<Branch>(`/branches/${id}/`),
+  create: (body: Partial<Branch> & { company: number; name: string; code: string }) =>
+    api.post<Branch>('/branches/', body),
+  update: (id: number, body: Partial<Branch>) => api.patch<Branch>(`/branches/${id}/`, body),
+  remove: (id: number) => api.del(`/branches/${id}/`),
+}
+
+export const companies = {
+  list: (query: Query = {}) => list<Company>('/companies/', query),
+  create: (body: Partial<Company> & { name: string }) => api.post<Company>('/companies/', body),
+  update: (id: number, body: Partial<Company>) => api.patch<Company>(`/companies/${id}/`, body),
+  uploadLogo: (id: number, file: File) => {
+    const form = new FormData()
+    form.append('logo', file)
+    return api.post<Company>(`/companies/${id}/logo/`, form)
+  },
+  taxes: (query: Query = {}) => list<{ id: number; name: string; code: string; kind: string; rate: string; is_default: boolean }>('/tax-templates/', query),
+}
+
+export const products = {
+  list: (query: Query = {}) => list<Product>('/products/', query),
+  get: (id: number) => api.get<Product>(`/products/${id}/`),
+  create: (body: Record<string, unknown>) => api.post<Product>('/products/', body),
+  update: (id: number, body: Record<string, unknown>) => api.patch<Product>(`/products/${id}/`, body),
+  /** Vignette du produit : le fichier part sur le serveur de la boutique, qui répond la fiche actualisée. */
+  uploadImage: (id: number, file: File) => {
+    const form = new FormData()
+    form.append('image', file)
+    return api.post<Product>(`/products/${id}/image/`, form)
+  },
+  remove: (id: number) => api.del(`/products/${id}/`),
+  variants: (query: Query = {}) => list<ProductVariant>('/variants/', query),
+  createVariant: (body: Record<string, unknown>) => api.post<ProductVariant>('/variants/', body),
+  updateVariant: (id: number, body: Record<string, unknown>) => api.patch<ProductVariant>(`/variants/${id}/`, body),
+  categories: (query: Query = {}) => list<Category>('/categories/', query),
+  createCategory: (body: Record<string, unknown>) => api.post<Category>('/categories/', body),
+  updateCategory: (id: number, body: Record<string, unknown>) => api.patch<Category>(`/categories/${id}/`, body),
+  /** DELETE = archivage : un produit acheté avec cette catégorie garde sa fiche. */
+  removeCategory: (id: number) => api.del(`/categories/${id}/`),
+  scan: (code: string) =>
+    api.get<ProductVariant>('/variants/scan/', { query: { barcode: code } }).catch(() => null),
+  /**
+   * Import CSV. `dry_run` = aperçu sans rien écrire ; `false` = importation définitive, qui crée
+   * aussi les catégories absentes du fichier. Le serveur répond le même rapport dans les deux cas.
+   */
+  importCsv: (file: File, { dryRun = true }: { dryRun?: boolean } = {}) =>
+    api.post<ImportReport>('/products/import-csv/', csvImportForm(file, dryRun)),
+}
+
+export const stock = {
+  list: (query: Query = {}) => list<Stock>('/stocks/', query),
+  alerts: () => api.get<unknown>('/stocks/alerts/'),
+  valuation: () => api.get<{ cost_value: string; retail_value: string; total_units: string }>('/stocks/valuation/'),
+  movements: (query: Query = {}) => list<StockMovement>('/stock-movements/', query),
+  adjust: (body: { variant: number; quantity: string; mode: 'delta' | 'set'; reason: string; branch?: number; idempotency_key?: string }) =>
+    api.post<StockMovement>('/stocks/adjust/', body),
+  adjustBulk: (body: {
+    branch: number
+    items: { variant: number; mode: 'delta' | 'set'; quantity: string; reason: string }[]
+  }) => api.post<{ applied: unknown[]; errors: { variant: string; message: string }[] }>('/stocks/adjust/', body),
+  initial: (body: { branch?: number; variant: number; quantity: string; reason?: string }) =>
+    api.post<StockMovement>('/stock/initial/', body),
+  snapshots: (query: Query = {}) => list<StockSnapshot>('/stock-snapshots/', query),
+  snapshot: (id: number) => api.get<StockSnapshot>(`/stock-snapshots/${id}/`),
+  createSnapshot: (body: { branch?: number; period?: string; note?: string }) =>
+    api.post<StockSnapshot>('/stock-snapshots/', body),
+}
+
+export const transfers = {
+  list: (query: Query = {}) => list<StockTransfer>('/transfers/', query),
+  create: (body: { from_branch?: number; to_branch: number; note?: string; lines: { variant: number; quantity: string }[] }) =>
+    api.post<StockTransfer>('/transfers/', body),
+  dispatch: (id: number) => api.post<StockTransfer>(`/transfers/${id}/dispatch/`, {}),
+  receive: (id: number, body: { lines?: { line: number; quantity: string }[] } = {}) =>
+    api.post<StockTransfer>(`/transfers/${id}/receive/`, body),
+  cancel: (id: number, reason: string) => api.post<StockTransfer>(`/transfers/${id}/cancel/`, { reason }),
+  availability: (branch: number, variants: number[]) =>
+    api.get<{ branch: number; availability: { variant: number; available: string }[] }>('/transfer-availability/', {
+      query: { branch, variant: variants },
+    }),
+}
+
+export const purchases = {
+  suppliers: (query: Query = {}) => list<Supplier>('/suppliers/', query),
+  createSupplier: (body: Record<string, unknown>) => api.post<Supplier>('/suppliers/', body),
+  updateSupplier: (id: number, body: Record<string, unknown>) => api.patch<Supplier>(`/suppliers/${id}/`, body),
+  /** DELETE = archivage logique côté serveur (AuditedModelMixin.archive) ; « status » est en lecture seule. */
+  archiveSupplier: (id: number) => api.del(`/suppliers/${id}/`),
+  /** Aperçu puis import définitif de la liste fournisseurs ; le code absent est généré depuis le nom. */
+  importSuppliersCsv: (file: File, { dryRun = true }: { dryRun?: boolean } = {}) =>
+    api.post<ImportReport>('/suppliers/import-csv/', csvImportForm(file, dryRun)),
+  orders: (query: Query = {}) => list<PurchaseOrder>('/purchase-orders/', query),
+  /**
+   * Ligne de l'écran « Nouvelle entrée » : le prix d'achat, la remise consentie, la marge choisie
+   * (pourcentage ou montant) et, si l'article périme, la date et le numéro de lot.
+   */
+  createOrder: (body: PurchaseEntryInput) => api.post<PurchaseOrder>('/purchase-orders/', body),
+  /** Le serveur refuse la modification d'une commande déjà réceptionnée (brouillon ou commandée seulement). */
+  updateOrder: (id: number, body: Record<string, unknown>) => api.patch<PurchaseOrder>(`/purchase-orders/${id}/`, body),
+  /** DELETE = annulation logique : la commande passe au statut « cancelled », jamais supprimée. */
+  cancelOrder: (id: number) => api.del(`/purchase-orders/${id}/`),
+  receive: (id: number, body: { lines?: { line: number; quantity: string }[]; note?: string }) =>
+    api.post<PurchaseOrder>(`/purchase-orders/${id}/receive/`, body),
+}
+
+export const cash = {
+  registers: (query: Query = {}) => list<CashRegister>('/cash-registers/', query),
+  createRegister: (body: Record<string, unknown>) => api.post<CashRegister>('/cash-registers/', body),
+  /** Le gérant règle le fond du tiroir (et son étiquette) : `opening_float` reprend ce montant. */
+  updateRegister: (id: number, body: Record<string, unknown>) => api.patch<CashRegister>(`/cash-registers/${id}/`, body),
+  sessions: (query: Query = {}) => list<CashSession>('/cash-sessions/', query),
+  current: () => api.get<CashCurrent>('/cash-sessions/current/'),
+  /** Sans `opening_fund`, le serveur prend le fond écrit sur le registre — c'est le cas du caissier. */
+  open: (body: { register?: number; branch?: number; opening_fund?: string }) =>
+    api.post<CashSession>('/cash-sessions/open/', body),
+  close: (id: number, body: { physical_fund: string; reason?: string }) =>
+    api.post<CashSession>(`/cash-sessions/${id}/close/`, body),
+  report: (id: number) => api.get<CashReport>(`/cash-sessions/${id}/report/`),
+  entry: (id: number, body: { amount: string; reason: string }) => api.post<CashMovement>(`/cash-sessions/${id}/entry/`, body),
+  exit: (id: number, body: { amount: string; reason: string }) => api.post<CashMovement>(`/cash-sessions/${id}/exit/`, body),
+  movements: (query: Query = {}) => list<CashMovement>('/cash-movements/', query),
+  expenses: (query: Query = {}) => list<Expense>('/expenses/', query),
+  createExpense: (body: Record<string, unknown>) => api.post<Expense>('/expenses/', body),
+}
+
+export const customers = {
+  list: (query: Query = {}) => list<Customer>('/customers/', query),
+  get: (id: number) => api.get<Customer>(`/customers/${id}/`),
+  create: (body: Record<string, unknown>) => api.post<Customer>('/customers/', body),
+  update: (id: number, body: Record<string, unknown>) => api.patch<Customer>(`/customers/${id}/`, body),
+  remove: (id: number) => api.del(`/customers/${id}/`),
+  debtors: (query: Query = {}) => list<Customer & { total_outstanding?: string }>('/customers/debtors/', query),
+  summary: (id: number) => api.get<CustomerSummary>(`/customers/${id}/summary/`),
+  repay: (id: number, body: { amount: string; reason: string; branch?: number; idempotency_key?: string }) =>
+    api.post<CreditMovement>(`/customers/${id}/repay/`, body),
+  credit: (id: number, body: { amount: string; mode?: 'debt' | 'adjust'; reason?: string; branch?: number; idempotency_key?: string }) =>
+    api.post<CreditMovement>(`/customers/${id}/credit/`, body),
+  loyalty: (id: number, body: { points: number; reason?: string; branch?: number }) =>
+    api.post<LoyaltyEntry>(`/customers/${id}/loyalty/`, body),
+  /** Aperçu puis import définitif de la liste clients ; rattachement par téléphone, sinon par nom. */
+  importCsv: (file: File, { dryRun = true }: { dryRun?: boolean } = {}) =>
+    api.post<ImportReport>('/customers/import-csv/', csvImportForm(file, dryRun)),
+  movements: (query: Query = {}) => list<CreditMovement>('/credit-movements/', query),
+  loyaltyEntries: (query: Query = {}) => list<LoyaltyEntry>('/loyalty-entries/', query),
+}
+
+export const sales = {
+  list: (query: Query = {}) => list<Sale>('/sales/', query),
+  get: (id: number) => api.get<Sale>(`/sales/${id}/`),
+  create: (body: SaleCreateInput) =>
+    api.post<Sale | QueuedAck>(
+      '/sales/',
+      body,
+      {
+        queue: body.idempotency_key
+          ? { dedupeKey: body.idempotency_key, label: `Vente ${body.client_reference || body.idempotency_key}` }
+          : undefined,
+      },
+    ),
+  void: (id: number, reason: string) => api.post<Sale>(`/sales/${id}/void/`, { reason }),
+  /** Le gérant tape son code en caisse : le serveur vérifie le PIN et rend un accord jetable. */
+  requestApproval: (body: { pin: string; percent: string; amount: string }) =>
+    api.post<DiscountApproval>('/discount-approvals/', body),
+  ticket: (id: number) => api.get<SaleTicket>(`/sales/${id}/ticket/`),
+  payments: (query: Query = {}) => list<Payment>('/payments/', query),
+  returns: (query: Query = {}) =>
+    list<{ id: number; number: string; sale: number; sale_number: string; reason: string; refund_amount: string; created_at: string }>(
+      '/sales-returns/', query,
+    ),
+  createReturn: (body: {
+    sale: number
+    lines: { sale_line: number; quantity: string }[]
+    reason: string
+    restock?: boolean
+    refund?: boolean
+    refund_method?: string
+    idempotency_key?: string
+  }) => api.post<{ id: number; number: string }>(
+    '/sales-returns/',
+    body,
+    body.idempotency_key ? { queue: { dedupeKey: body.idempotency_key, label: `Retour ${body.sale}` } } : {},
+  ),
+  baskets: (query: Query = {}) => list<PendingBasket>('/pending-baskets/', query),
+  createBasket: (body: { label: string; lines: SaleLineInput[]; customer?: number | null; notes?: string }) =>
+    api.post<PendingBasket>('/pending-baskets/', body),
+  takeBasket: (id: number) => api.post<PendingBasket>(`/pending-baskets/${id}/take/`, {}),
+  dropBasket: (id: number) => api.del(`/pending-baskets/${id}/`),
+}
+
+export const audit = {
+  list: (query: Query = {}) => list<AuditEntry>('/audit-logs/', query),
+  actions: () => api.get<{ results: { code: string; label: string }[] }>('/audit-actions/'),
+}
+
+/** Rapport mensuel du gérant : `mois` (AAAA-MM) ou une période `debut`+`fin`, jamais les deux. */
+export const reports = {
+  monthly: (query: { mois?: string; debut?: string; fin?: string; branche?: number } = {}) =>
+    api.get<MonthlyReport>('/reports/mensuel/', { query }),
+  /** La même période, en pièce à garder : PDF pour signer, classeur pour recalculer. */
+  monthlyFile: (format: 'pdf' | 'xlsx', query: { mois?: string; debut?: string; fin?: string; branche?: number } = {}) =>
+    downloadFile(`/reports/mensuel/${format}/`, `rapport.${format}`, {
+      accept: format === 'pdf' ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      query,
+    }),
+}
+
+export const platform = {
+  health: () => api.get<{ status: string; database: string }>('/health/', { auth: false }),
+  modules: () => api.get<{ modules: { key: string; label: string }[]; profiles: { key: string; modules: string[] }[]; enabled_modules: string[] | null }>('/modules/'),
+  dashboard: () => api.get<DashboardSummary>('/dashboard/summary/'),
+  currencies: (query: Query = {}) =>
+    list<{ id: number; code: string; name: string; symbol: string; decimal_places: number; is_active: boolean }>(
+      '/currencies/', query,
+    ),
+  exchangeRates: (query: Query = {}) =>
+    list<{
+      id: number
+      from_currency: number
+      from_code: string
+      to_currency: number
+      to_code: string
+      rate: string
+      effective_at: string
+      is_active: boolean
+      created_at: string
+    }>('/exchange-rates/', query),
+  createExchangeRate: (body: { from_currency: number; to_currency: number; rate: string; effective_at: string }) =>
+    api.post<{ id: number }>('/exchange-rates/', body),
+  updateExchangeRate: (id: number, body: { rate?: string; is_active?: boolean; effective_at?: string }) =>
+    api.patch<{ id: number }>(`/exchange-rates/${id}/`, body),
+  settings: (query: Query = {}) => list<Record<string, unknown>>('/system-settings/', query),
+  posRules: () => api.get<PosRules>('/pos-rules/'),
+  setDiscountCeiling: (body: { discount_max_percent_without_approval: string; branch?: number }) =>
+    api.put<PosRules>('/pos-rules/', body),
+  users: (query: Query = {}) =>
+    list<{
+      id: number
+      email: string | null
+      login_identifier: string
+      phone: string
+      full_name: string
+      job_title: string
+      is_active: boolean
+      has_pin: boolean
+      branches: number[]
+      default_branch: number | null
+      roles: { id: number; slug: string; name: string }[]
+    }>('/users/', query),
+  createUser: (body: NewMemberBody) => api.post<CreatedMember>('/users/', body),
+  updateMember: (id: number, body: Partial<NewMemberBody>) => api.patch<{ id: number }>(`/users/${id}/`, body),
+  deactivateMember: (id: number) => api.del(`/users/${id}/`),
+  restoreMember: (id: number) => api.post<{ id: number }>(`/users/${id}/restore/`, {}),
+  resetMemberPassword: (id: number) =>
+    api.post<{ status: string; temporary_password: string }>(`/users/${id}/reset_password/`, {}),
+  permissions: () => api.get<{ results: PermissionOption[] }>('/auth/permissions/'),
+  roles: (query: Query = {}) => list<Role>('/roles/', query),
+  createRole: (body: {
+    name: string
+    slug: string
+    description?: string
+    company: number | null
+    permissions: string[]
+  }) => api.post<Role>('/roles/', body),
+  updateRole: (
+    id: number,
+    body: { name?: string; description?: string; permissions?: string[] },
+  ) => api.patch<Role>(`/roles/${id}/`, body),
+  archiveRole: (id: number) => api.del(`/roles/${id}/`),
+  setPin: (userId: number, pin: string) => api.post<{ status: string }>(`/users/${userId}/set-pin/`, { pin }),
+}
+
+export type NewMemberBody = {
+  full_name: string
+  job_title?: string
+  phone?: string
+  email?: string | null
+  password?: string
+  pin?: string
+  roles: number[]
+  branches: number[]
+  default_branch?: number
+}
+
+export type CreatedMember = {
+  id: number
+  full_name: string
+  email: string | null
+  login_identifier: string
+  temporary_password?: string
+}
+
+export type BackupInfo = { name: string; size_kb: number; created_at: string }
+
+/** Écoute réseau du serveur local : boucle locale par défaut, partage sur demande du gérant. */
+export type LocalNetwork = {
+  lan: boolean
+  listening: string | null
+  port: number | null
+  lan_url: string | null
+  web_url: string | null
+  web_available: boolean
+  restart_required: boolean
+}
+
+/** État Tailscale / Serve du poste, tel que le serveur local le constate. */
+export type RemoteAccessState = {
+  lan: boolean
+  listening: string | null
+  port: number | null
+  local_url: string | null
+  lan_url: string | null
+  web_url: string | null
+  web_available: boolean
+  restart_required: boolean
+  remote_url: string | null
+  remote_ready: boolean
+  tailscale: {
+    installed: boolean
+    running: boolean
+    needs_login: boolean
+    backend_state: string
+    dns_name: string | null
+    ipv4: string | null
+    tailnet: string | null
+    version: string | null
+    error: string | null
+  }
+  serve: { available: boolean; enabled: boolean; url: string | null; target: string | null; port: number | null; error: string | null }
+  qr: { lan: string | null; remote: string | null }
+  commands: { serve: string; disable: string; login: string; install: string }
+}
+
+/** Version publiée dans le manifeste de mise à jour (adresse relative au manifeste résolue côté serveur). */
+export type UpdateAvailable = {
+  version: string
+  installer_url: string
+  sha256: string
+  size: number | null
+  notes: string
+}
+
+/** État de la mise à jour silencieuse du poste : vérification, téléchargement, prêt à redémarrer. */
+export type UpdateState = {
+  current_version: string
+  source: string
+  source_configured: boolean
+  status: 'idle' | 'available' | 'downloading' | 'ready' | 'error' | 'uptodate'
+  available: UpdateAvailable | null
+  progress: { received: number; total: number; percent: number }
+  error: string | null
+  checked_at: string | null
+  ready_to_restart: boolean
+  installer: string | null
+  restarting?: boolean
+  version?: string
+}
+
+/** Sauvegardes du poste, file hors-ligne et mise à jour silencieuse. */
+export const maintenance = {
+  backups: () => api.get<{ backups: BackupInfo[]; folder: string }>('/backups/'),
+  createBackup: () => api.post<BackupInfo>('/backups/', { kind: 'manuelle' }),
+  restoreBackup: (name: string) =>
+    api.post<{ restored: BackupInfo; previous: BackupInfo }>(`/backups/${encodeURIComponent(name)}/restore/`),
+  downloadBackup: (name: string) => downloadFile(`/backups/${encodeURIComponent(name)}/`, name),
+  journalCount: async () => (await api.get<{ entries: unknown[] }>('/outbox/journal/')).entries.length,
+  network: () => api.get<LocalNetwork>('/local-server/network/'),
+  shareNetwork: (lan: boolean) => api.post<LocalNetwork>('/local-server/network/', { lan }),
+  remoteAccess: () => api.get<RemoteAccessState>('/local-server/remote-access/'),
+  setRemoteAccess: (action: 'enable' | 'disable' | 'refresh') =>
+    api.post<RemoteAccessState & { message?: string }>('/local-server/remote-access/', { action }),
+  updateState: () => api.get<UpdateState>('/updates/'),
+  updateAction: (
+    body:
+      | { action: 'source'; source: string }
+      | { action: 'check' }
+      | { action: 'download' }
+      | { action: 'restart' },
+  ) => api.post<UpdateState>('/updates/', body),
+}
+
+export { session }

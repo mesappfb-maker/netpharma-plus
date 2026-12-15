@@ -1,0 +1,431 @@
+import { useState } from 'react'
+import { Badge, Button, Card, Empty, ErrorState, Icon, Input, Modal, Select, Skeleton, Stat, Table, cx, icons } from '../components/ui'
+import type { Column } from '../components/ui'
+import { BarChart, Donut, ProgressRow } from '../components/Charts'
+import { useApp } from '../components/AppShell'
+import { platform, sales, stock } from '../api/resources'
+import { useAsync } from '../api/useAsync'
+import type { Sale, SaleStatus } from '../api/types'
+import { dateTimeLabel, money, moneyOf, num, plural, qtyOf } from '../lib/format'
+
+const PIE = ['#0f5f57', '#2a8f83', '#7fb8ae', '#c9a15d', '#8a5a44', '#6b7a76']
+
+const STATUSES: { value: SaleStatus; label: string }[] = [
+  { value: 'completed', label: 'Terminée' },
+  { value: 'partially_returned', label: 'Retour partiel' },
+  { value: 'returned', label: 'Retournée' },
+  { value: 'voided', label: 'Annulée' },
+]
+
+function statusTone(status: SaleStatus): 'green' | 'red' | 'amber' {
+  return status === 'completed' ? 'green' : status === 'voided' ? 'red' : 'amber'
+}
+
+/** Fenêtre glissante en dates ISO (YYYY-MM-DD) ; le serveur filtre sur la date de création. */
+function isoDay(offsetDays: number) {
+  const d = new Date()
+  d.setDate(d.getDate() - offsetDays)
+  return d.toISOString().slice(0, 10)
+}
+
+export default function Reports() {
+  const { branch, user, can } = useApp()
+  const allowed = can('report.view')
+  const [period, setPeriod] = useState('7')
+  const [dateFrom, setDateFrom] = useState(isoDay(6))
+  const [dateTo, setDateTo] = useState(isoDay(0))
+  const [branchFilter, setBranchFilter] = useState('all')
+  const [status, setStatus] = useState('all')
+  const [search, setSearch] = useState('')
+  const [selected, setSelected] = useState<number | null>(null)
+  const [exporting, setExporting] = useState(false)
+
+  const from = period === '7' ? isoDay(6) : period === '30' ? isoDay(29) : dateFrom
+  const to = period === 'custom' ? dateTo : isoDay(0)
+
+  const summary = useAsync(() => platform.dashboard(), [branch?.id], allowed)
+  const rows = useAsync(
+    () =>
+      sales.list({
+        search: search || undefined,
+        ordering: '-created_at',
+        branch: branchFilter === 'all' ? undefined : Number(branchFilter),
+        status: status === 'all' ? undefined : status,
+        date_from: from || undefined,
+        date_to: to || undefined,
+      }),
+    [from, to, branchFilter, status, search, allowed],
+    allowed,
+  )
+  const valuation = useAsync(() => stock.valuation(), [], allowed)
+  const detail = useAsync(() => sales.get(selected ?? 0), [selected], selected !== null)
+
+  const k = summary.data?.kpis
+  const analytics = summary.data?.sales
+  const series = (analytics?.series ?? []).map((d) => ({ label: d.label, value: num(d.total) }))
+  const seriesTotal = series.reduce((s, d) => s + d.value, 0)
+  const seriesTickets = (analytics?.series ?? []).reduce((s, d) => s + d.count, 0)
+  const mixTotal = (analytics?.payment_mix ?? []).reduce((s, p) => s + num(p.amount), 0)
+  const perfMax = Math.max(...(analytics?.branch_performance ?? []).map((b) => num(b.total)), 1)
+  const saleRows = rows.data ?? []
+
+  // Export CSV côté client : le renderer CSV de DRF n'est pas configuré (risque de 406),
+  // on sérialise donc les lignes déjà chargées, séparateur ';' + BOM pour Excel FR.
+  function exportCsv() {
+    if (!saleRows.length) return
+    setExporting(true)
+    const header = ['Numero', 'Date', 'Branche', 'Caissier', 'Total', 'Paye', 'Statut']
+    const body = saleRows.map((r) =>
+      [r.number, dateTimeLabel(r.created_at), r.branch_name, r.cashier_name || '', r.grand_total, r.paid_total, r.status_label].join(';'),
+    )
+    const csv = '\ufeff' + [header.join(';'), ...body].join('\r\n')
+    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `ventes-${from || 'all'}_${to || 'all'}.csv`
+    link.click()
+    URL.revokeObjectURL(url)
+    setExporting(false)
+  }
+
+  const columns: Column<Sale>[] = [
+    { key: 'number', label: 'Ticket', cell: (r) => <span className="font-mono text-xs font-semibold">{r.number}</span> },
+    { key: 'created_at', label: 'Date', cell: (r) => <span className="text-xs text-slate-500">{dateTimeLabel(r.created_at)}</span> },
+    { key: 'branch', label: 'Branche', cell: (r) => r.branch_name },
+    { key: 'cashier', label: 'Caissier', cell: (r) => r.cashier_name || '—' },
+    { key: 'total', label: 'Total', align: 'right', cell: (r) => <span className="font-semibold">{moneyOf(r.grand_total)}</span> },
+    { key: 'paid', label: 'Payé', align: 'right', cell: (r) => moneyOf(r.paid_total) },
+    { key: 'status', label: 'Statut', cell: (r) => <Badge tone={statusTone(r.status)}>{r.status_label}</Badge> },
+  ]
+
+  if (!allowed) {
+    return (
+      <Card title="Rapports & analyses" subtitle="Accès restreint">
+        <Empty title="Accès refusé" hint="La permission « Consulter les rapports » est requise pour afficher ces données." />
+      </Card>
+    )
+  }
+
+  return (
+    <div className="space-y-4">
+      <Card
+        title="Rapports & analyses"
+        subtitle={
+          user?.is_super_admin
+            ? branch
+              ? `Agrégé groupe · vue branche ${branch.name} (${branch.code})`
+              : 'Agrégé sur toutes les branches du groupe'
+            : 'Restreint aux branches de votre périmètre'
+        }
+        action={
+          summary.loading ? (
+            <Badge tone="blue">Chargement…</Badge>
+          ) : summary.error && !summary.data ? (
+            <Badge tone="red">Chiffres non à jour</Badge>
+          ) : (
+            <Badge tone="green">Chiffres à jour</Badge>
+          )
+        }
+      >
+        <div className="flex flex-wrap items-end gap-3 px-5 py-4">
+          <label className="w-40">
+            <span className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">Période</span>
+            <Select value={period} onChange={(e) => setPeriod(e.target.value)}>
+              <option value="7">7 derniers jours</option>
+              <option value="30">30 derniers jours</option>
+              <option value="custom">Dates personnalisées</option>
+            </Select>
+          </label>
+          {period === 'custom' && (
+            <>
+              <label className="w-40">
+                <span className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">Du</span>
+                <Input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} />
+              </label>
+              <label className="w-40">
+                <span className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">Au</span>
+                <Input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} />
+              </label>
+            </>
+          )}
+          <label className="w-44">
+            <span className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">Branche</span>
+            <Select value={branchFilter} onChange={(e) => setBranchFilter(e.target.value)}>
+              <option value="all">Toutes</option>
+              {(user?.branches ?? []).map((b) => (
+                <option key={b.id} value={String(b.id)}>
+                  {b.name}
+                </option>
+              ))}
+            </Select>
+          </label>
+          <label className="w-40">
+            <span className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">Statut</span>
+            <Select value={status} onChange={(e) => setStatus(e.target.value)}>
+              <option value="all">Tous</option>
+              {STATUSES.map((s) => (
+                <option key={s.value} value={s.value}>
+                  {s.label}
+                </option>
+              ))}
+            </Select>
+          </label>
+          <label className="min-w-[200px] flex-1">
+            <span className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">Recherche</span>
+            <Input placeholder="N° ticket, client, note…" value={search} onChange={(e) => setSearch(e.target.value)} />
+          </label>
+        </div>
+      </Card>
+
+      {/* KPIs du jour servis par /dashboard/summary/ */}
+      {summary.error && !summary.data ? (
+        <Card>
+          <ErrorState message={summary.error} onRetry={summary.refetch} />
+        </Card>
+      ) : !summary.data ? (
+        <Card title="Synthèse du jour">
+          <Skeleton rows={2} />
+        </Card>
+      ) : (
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6">
+          <Stat label="CA du jour" value={moneyOf(k!.sales_today)} tone="blue" icon={<Icon path={icons.cash} className="h-5 w-5" />} />
+          <Stat
+            label="Tickets du jour"
+            value={`${k!.sales_count_today}`}
+            tone="violet"
+            icon={<Icon path={icons.pos} className="h-5 w-5" />}
+          />
+          <Stat label="Espèces encaissées" value={moneyOf(k!.cash_today)} tone="green" icon={<Icon path={icons.check} className="h-5 w-5" />} />
+          <Stat label="Dépenses du jour" value={moneyOf(k!.expenses_today)} tone="amber" icon={<Icon path={icons.minus} className="h-5 w-5" />} />
+          <Stat label="Créances clients" value={plural(k!.debtors, 'client')} tone="rose" icon={<Icon path={icons.users} className="h-5 w-5" />} />
+          <Stat label="Caisses ouvertes" value={`${k!.open_sessions}`} tone="blue" icon={<Icon path={icons.clock} className="h-5 w-5" />} />
+        </div>
+      )}
+
+      <div className="grid gap-4 xl:grid-cols-3">
+        <Card title="Ventes par jour" subtitle="7 derniers jours" className="xl:col-span-2" action={<Badge tone="blue">7 j</Badge>}>
+          <div className="px-4 pb-2 pt-4">
+            {seriesTotal > 0 ? (
+              <BarChart data={series} height={180} formatter={(v) => money(v)} />
+            ) : (
+              <Empty title="Aucune vente sur 7 jours" hint="Les encaissements apparaissent dès la première vente." />
+            )}
+          </div>
+          <div className="border-t border-slate-100 px-5 py-3 text-xs text-slate-500 dark:border-white/5">
+            Cumul 7 jours : <span className="font-semibold text-slate-700 dark:text-slate-200">{moneyOf(seriesTotal)}</span> · panier moyen{' '}
+            <span className="font-semibold text-slate-700 dark:text-slate-200">{money(Math.round(seriesTotal / (seriesTickets || 1)))}</span>
+          </div>
+        </Card>
+
+        <Card title="Répartition des paiements" subtitle="Encaissements des 7 derniers jours">
+          <div className="p-5">
+            {mixTotal > 0 ? (
+              <Donut
+                data={(analytics?.payment_mix ?? []).map((p, i) => ({
+                  label: p.label,
+                  value: Math.round((num(p.amount) / mixTotal) * 100),
+                  color: PIE[i % PIE.length],
+                }))}
+                center="Encaissements"
+              />
+            ) : (
+              <Empty title="Aucun paiement" hint="Ce graphique se remplit dès la première vente." />
+            )}
+          </div>
+        </Card>
+      </div>
+
+      <Card title="Performance par branche" subtitle="30 derniers jours, toutes branches">
+        <div className="px-5 py-3">
+          {(analytics?.branch_performance ?? []).length ? (
+            analytics!.branch_performance.map((b) => (
+              <ProgressRow
+                key={b.branch}
+                label={b.name}
+                sub={`${moneyOf(b.total)} · ${plural(b.count, 'vente')}`}
+                value={num(b.total)}
+                max={perfMax}
+                tone={b.branch === branch?.id ? 'brand' : 'emerald'}
+              />
+            ))
+          ) : (
+            <Empty title="Aucune vente sur 30 jours" hint="Les branches apparaissent dès qu'elles encaissent." />
+          )}
+        </div>
+      </Card>
+
+      <Card
+        title="Ventes détaillées"
+        subtitle={`${saleRows.length} ticket${saleRows.length > 1 ? 's' : ''} sur la période filtrée · clic sur une ligne pour le détail`}
+        action={
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={!saleRows.length || exporting}
+            icon={<Icon path={icons.download} className="h-4 w-4" />}
+            onClick={exportCsv}
+          >
+            {exporting ? 'Export…' : 'Exporter CSV'}
+          </Button>
+        }
+      >
+        {rows.error && !rows.data ? (
+          <ErrorState message={rows.error} onRetry={rows.refetch} />
+        ) : rows.loading ? (
+          <Skeleton rows={6} />
+        ) : (
+          <Table columns={columns} rows={saleRows} rowKey={(r) => r.id} empty={<Empty title="Aucune vente" hint="Ajustez les filtres de période ou de branche." />} onRowClick={(r) => setSelected(r.id)} />
+        )}
+      </Card>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card title="Stock valorisé" subtitle="Valeur du stock au coût moyen d’achat">
+          {valuation.error && !valuation.data ? (
+            <ErrorState message={valuation.error} onRetry={valuation.refetch} />
+          ) : valuation.loading ? (
+            <Skeleton rows={3} />
+          ) : valuation.data ? (
+            <div className="space-y-3 p-5">
+              {[
+                ['Valeur au coût', moneyOf(valuation.data.cost_value), 'text-amber-600'],
+                ['Valeur au détail', moneyOf(valuation.data.retail_value), 'text-emerald-600'],
+                ['Marge potentielle', money(num(valuation.data.retail_value) - num(valuation.data.cost_value)), 'text-brand-700 dark:text-brand-300'],
+                ['Unités en stock', qtyOf(valuation.data.total_units), 'text-violet-600'],
+              ].map(([label, value, tone]) => (
+                <div key={label} className="flex items-center justify-between rounded-xl bg-slate-50 px-4 py-3 dark:bg-white/5">
+                  <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">{label}</span>
+                  <span className={cx('text-lg font-extrabold', tone)}>{value}</span>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <Empty title="Valorisation indisponible" />
+          )}
+        </Card>
+
+        <Card
+          title="Alertes de stock"
+          subtitle="Ruptures et seuils bas par article"
+          action={<Badge tone={summary.data ? 'red' : 'slate'}>{summary.data ? summary.data.alerts.low_stock.length + summary.data.alerts.out_of_stock.length : 0}</Badge>}
+        >
+          <div className="max-h-[280px] space-y-2 overflow-y-auto p-3">
+            {(summary.data?.alerts.out_of_stock ?? []).map((a) => (
+              <div key={`out-${a.branch}-${a.variant}`} className="rounded-xl border border-rose-200 px-3 py-2 dark:border-rose-500/20">
+                <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">{a.product}</p>
+                <p className="text-[11px] text-slate-500">{a.sku} · {a.branch_name} · rupture</p>
+              </div>
+            ))}
+            {(summary.data?.alerts.low_stock ?? []).map((a) => (
+              <div key={`low-${a.branch}-${a.variant}`} className="rounded-xl border border-amber-200 px-3 py-2 dark:border-amber-500/20">
+                <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">{a.product}</p>
+                <p className="text-[11px] text-slate-500">
+                  {qtyOf(a.quantity)} en stock · seuil {qtyOf(a.threshold)} · {a.branch_name}
+                </p>
+              </div>
+            ))}
+            {summary.data && summary.data.alerts.low_stock.length + summary.data.alerts.out_of_stock.length === 0 && (
+              <Empty title="Aucune alerte" hint="Tous les stocks sont au-dessus du seuil sur ce périmètre." />
+            )}
+          </div>
+        </Card>
+      </div>
+
+      <Modal open={selected !== null} title={detail.data ? `Ticket ${detail.data.number}` : 'Détail de la vente'} onClose={() => setSelected(null)} width="max-w-2xl">
+        {detail.error && !detail.data ? (
+          <ErrorState message={detail.error} onRetry={detail.refetch} />
+        ) : detail.loading ? (
+          <Skeleton rows={5} />
+        ) : detail.data ? (
+          <SaleDetail sale={detail.data} />
+        ) : null}
+      </Modal>
+    </div>
+  )
+}
+
+function SaleDetail({ sale }: { sale: Sale }) {
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+        <Badge tone={statusTone(sale.status)}>{sale.status_label}</Badge>
+        <span>{sale.branch_name}</span>
+        <span>·</span>
+        <span>{sale.cashier_name || 'caissier inconnu'}</span>
+        <span>·</span>
+        <span>{dateTimeLabel(sale.created_at)}</span>
+      </div>
+
+      <div className="overflow-x-auto rounded-xl border border-slate-100 dark:border-white/10">
+        <table className="w-full text-sm">
+          <thead className="border-b border-slate-100 text-[11px] uppercase tracking-wide text-slate-500 dark:border-white/10">
+            <tr>
+              <th className="px-3 py-2 text-left">Article</th>
+              <th className="px-3 py-2 text-right">Qté</th>
+              <th className="px-3 py-2 text-right">P.U.</th>
+              <th className="px-3 py-2 text-right">Coût</th>
+              <th className="px-3 py-2 text-right">Total</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+            {sale.lines.map((l) => (
+              <tr key={l.id}>
+                <td className="px-3 py-2">
+                  <p className="font-semibold text-slate-800 dark:text-slate-100">{l.product_name}</p>
+                  <p className="font-mono text-[11px] text-slate-500">{l.sku}</p>
+                </td>
+                <td className="px-3 py-2 text-right text-slate-600 dark:text-slate-300">{qtyOf(l.quantity)}</td>
+                <td className="px-3 py-2 text-right">{moneyOf(l.unit_price)}</td>
+                <td className="px-3 py-2 text-right text-slate-500">{l.unit_cost ? moneyOf(l.unit_cost) : '—'}</td>
+                <td className="px-3 py-2 text-right font-semibold">{moneyOf(l.line_total)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="grid gap-2 sm:grid-cols-2">
+        <div className="space-y-1 rounded-xl bg-slate-50 p-3 text-xs dark:bg-white/5">
+          <Row label="Sous-total" value={moneyOf(sale.subtotal)} />
+          <Row label="Remise" value={moneyOf(sale.discount_total)} />
+          <Row label="TVA" value={moneyOf(sale.tax_total)} />
+          <Row label="Total" value={moneyOf(sale.grand_total)} strong />
+        </div>
+        <div className="space-y-1 rounded-xl bg-slate-50 p-3 text-xs dark:bg-white/5">
+          <Row label="Payé" value={moneyOf(sale.paid_total)} />
+          <Row label="Monnaie rendue" value={moneyOf(sale.change_total)} />
+          <Row label="Crédit" value={moneyOf(sale.credit_amount)} />
+          <Row label="Reste dû" value={moneyOf(sale.balance_due)} strong />
+        </div>
+      </div>
+
+      <div>
+        <p className="mb-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300">Paiements</p>
+        {sale.payments.length ? (
+          <ul className="space-y-1">
+            {sale.payments.map((p) => (
+              <li key={p.id} className="flex items-center justify-between rounded-lg border border-slate-100 px-3 py-1.5 text-xs dark:border-white/10">
+                <span className="text-slate-600 dark:text-slate-300">
+                  {p.method_label}
+                  {p.operator ? ` · ${p.operator}` : ''}
+                  {p.card_last4 ? ` · •••• ${p.card_last4}` : ''}
+                </span>
+                <span className="font-semibold">{moneyOf(p.amount)}</span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="text-xs text-slate-500">Aucun paiement enregistré.</p>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function Row({ label, value, strong }: { label: string; value: string; strong?: boolean }) {
+  return (
+    <div className="flex items-center justify-between">
+      <span className="text-slate-500">{label}</span>
+      <span className={strong ? 'font-bold text-slate-800 dark:text-slate-100' : 'text-slate-700 dark:text-slate-200'}>{value}</span>
+    </div>
+  )
+}

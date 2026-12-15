@@ -1,0 +1,1331 @@
+import { useEffect, useState } from 'react'
+import { Link } from 'react-router-dom'
+import {
+  Badge,
+  Button,
+  Card,
+  ConfirmDialog,
+  Empty,
+  ErrorState,
+  Field,
+  Icon,
+  Input,
+  Modal,
+  PeriodFilter,
+  Select,
+  ServerRemedy,
+  Skeleton,
+  Table,
+  cx,
+  icons,
+} from '../components/ui'
+import type { Column, PeriodValue } from '../components/ui'
+import { useApp } from '../components/AppShell'
+import { InvoicePrintOverlay } from '../components/Invoice'
+import { ApiError } from '../api/client'
+import { cash } from '../api/resources'
+import type { CashMovement, CashRegister, CashReport, CashSession, Expense } from '../api/types'
+import { useAsync, useMutation } from '../api/useAsync'
+import { dateTimeLabel, money, moneyOf, num, plural } from '../lib/format'
+
+type PendingAction = {
+  title: string
+  message: string
+  confirmLabel: string
+  danger: boolean
+  start: () => Promise<boolean>
+  done: () => void
+}
+
+/** Tiroir de caisse en cours de réglage : `id === null` pour une création. */
+type RegisterDraft = {
+  id: number | null
+  name: string
+  code: string
+  device: string
+  float: string
+}
+
+const KIND_LABELS: Record<string, string> = {
+  opening: 'Fond de caisse',
+  sale_cash: 'Vente espèces',
+  change_given: 'Monnaie rendue',
+  entry: 'Entrée de caisse',
+  expense: 'Dépense',
+  exit: 'Sortie de caisse',
+  closing: 'Clôture',
+}
+
+const PAYMENT_LABELS: Record<string, string> = {
+  cash: 'Espèces',
+  mobile_money: 'Mobile Money',
+  bank: 'Virement / chèque',
+  card: 'Carte',
+}
+
+const decimal = (value: string) => num(value).toFixed(2)
+
+const MOVEMENT_COLUMNS: Column<CashMovement>[] = [
+  {
+    key: 'kind',
+    label: 'Opération',
+    cell: (m) => (
+      <div>
+        <p className="font-semibold text-slate-800 dark:text-slate-100">{m.kind_label || KIND_LABELS[m.kind] || m.kind}</p>
+        <p className="text-[11px] text-slate-500">{dateTimeLabel(m.created_at)}</p>
+      </div>
+    ),
+  },
+  {
+    key: 'reason',
+    label: 'Motif',
+    cell: (m) => (
+      <div>
+        <p className="text-xs text-slate-600 dark:text-slate-300">{m.reason || '—'}</p>
+        <p className="text-[11px] text-slate-400">{m.created_by_name || 'Système'}</p>
+      </div>
+    ),
+  },
+  {
+    key: 'amount',
+    label: 'Montant',
+    align: 'right',
+    cell: (m) =>
+      m.amount === null ? (
+        <span className="text-xs text-slate-400">—</span>
+      ) : (
+        <span className={cx('font-bold', num(m.amount) < 0 ? 'text-rose-600' : 'text-emerald-600')}>
+          {num(m.amount) > 0 ? '+' : ''}
+          {moneyOf(m.amount)}
+        </span>
+      ),
+  },
+  {
+    key: 'balance',
+    label: 'Fond après',
+    align: 'right',
+    cell: (m) =>
+      m.balance_after === null ? (
+        <span className="text-xs text-slate-400">—</span>
+      ) : (
+        <span className="font-semibold text-slate-800 dark:text-slate-100">{moneyOf(m.balance_after)}</span>
+      ),
+  },
+]
+
+const REGISTER_COLUMNS: Column<CashRegister>[] = [
+  {
+    key: 'name',
+    label: 'Tiroir de caisse',
+    cell: (r) => (
+      <div>
+        <p className="font-semibold text-slate-800 dark:text-slate-100">{r.name}</p>
+        <p className="text-[11px] text-slate-500">
+          {r.code}
+          {r.device_label ? ` · ${r.device_label}` : ''}
+        </p>
+      </div>
+    ),
+  },
+  {
+    key: 'float',
+    label: 'Fond d’ouverture',
+    align: 'right',
+    cell: (r) => (
+      <span className="font-semibold tabular-nums text-slate-800 dark:text-slate-100">{moneyOf(r.opening_float)}</span>
+    ),
+  },
+  { key: 'status', label: 'État', align: 'center', cell: (r) => <Badge tone={r.status === 'active' ? 'blue' : 'slate'}>{r.status}</Badge> },
+  {
+    key: 'session',
+    label: 'Séance',
+    align: 'center',
+    cell: (r) => <Badge tone={r.is_open ? 'green' : 'amber'}>{r.is_open ? 'Ouverte' : 'Fermée'}</Badge>,
+  },
+]
+
+const EXPENSE_COLUMNS: Column<Expense>[] = [
+  {
+    key: 'label',
+    label: 'Dépense',
+    cell: (e) => (
+      <div>
+        <p className="font-semibold text-slate-800 dark:text-slate-100">{e.label}</p>
+        <p className="text-[11px] text-slate-500">
+          {e.category || 'Sans catégorie'} · {dateTimeLabel(e.created_at)}
+        </p>
+      </div>
+    ),
+  },
+  {
+    key: 'method',
+    label: 'Payé par',
+    align: 'center',
+    cell: (e) => <Badge tone={e.session === null ? 'slate' : 'amber'}>{PAYMENT_LABELS[e.payment_method] ?? e.payment_method}</Badge>,
+  },
+  { key: 'amount', label: 'Montant', align: 'right', cell: (e) => <span className="font-bold text-rose-600">−{moneyOf(e.amount)}</span> },
+]
+
+const SESSION_COLUMNS: Column<CashSession>[] = [
+  {
+    key: 'session',
+    label: 'Séance',
+    cell: (s) => (
+      <div>
+        <p className="font-semibold text-slate-800 dark:text-slate-100">{s.register_name}</p>
+        <p className="text-[11px] text-slate-500">
+          {dateTimeLabel(s.opened_at)} · {s.opened_by_name}
+        </p>
+      </div>
+    ),
+  },
+  {
+    key: 'status',
+    label: 'Statut',
+    align: 'center',
+    cell: (s) => <Badge tone={s.status === 'open' ? 'green' : 'slate'}>{s.status === 'open' ? 'Ouverte' : 'Clôturée'}</Badge>,
+  },
+  {
+    key: 'expected',
+    label: 'Fond attendu',
+    align: 'right',
+    cell: (s) =>
+      s.expected_fund === null ? (
+        <span className="text-xs text-slate-400">—</span>
+      ) : (
+        <span className="font-semibold">{moneyOf(s.expected_fund)}</span>
+      ),
+  },
+  {
+    key: 'physical',
+    label: 'Compté',
+    align: 'right',
+    cell: (s) => <span className="text-xs text-slate-500">{s.physical_fund === null ? '—' : moneyOf(s.physical_fund)}</span>,
+  },
+  {
+    key: 'difference',
+    label: 'Écart',
+    align: 'right',
+    cell: (s) =>
+      s.difference === null ? (
+        <span className="text-xs text-slate-400">{s.status === 'open' ? 'en cours' : '—'}</span>
+      ) : (
+        <Badge tone={num(s.difference) === 0 ? 'green' : num(s.difference) < 0 ? 'red' : 'amber'}>{moneyOf(s.difference)}</Badge>
+      ),
+  },
+]
+
+export default function Cash({ focus }: { focus?: 'expense' }) {
+  const { branch, can, net, pendingSync, user } = useApp()
+  const [version, setVersion] = useState(0)
+  const [target, setTarget] = useState<'open' | 'entry' | 'exit' | 'expense' | 'close' | null>(null)
+  const [reportId, setReportId] = useState<number | null>(null)
+  const [registerId, setRegisterId] = useState('')
+  const [openingFund, setOpeningFund] = useState('')
+  const [move, setMove] = useState({ amount: '', reason: '' })
+  const [physical, setPhysical] = useState('')
+  const [closingReason, setClosingReason] = useState('')
+  const [expense, setExpense] = useState({ label: '', category: '', amount: '', reason: '', method: 'cash', receipt: '' })
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
+  const [action, setAction] = useState<PendingAction | null>(null)
+  const [sessionPeriod, setSessionPeriod] = useState<PeriodValue>({ from: '', to: '' })
+  const [sessionStatus, setSessionStatus] = useState('all')
+  const [expensePeriod, setExpensePeriod] = useState<PeriodValue>({ from: '', to: '' })
+  const [expenseCategory, setExpenseCategory] = useState('')
+  const [expenseMethod, setExpenseMethod] = useState('all')
+  // Le tiroir se règle ici : nom, étiquette de l'écran de caisse et fond remis chaque matin.
+  const [registerDraft, setRegisterDraft] = useState<RegisterDraft | null>(null)
+
+  const branchId = branch?.id ?? 0
+  const requestedReportId = reportId ?? 0
+  const mayView = can('cash.view')
+  const mayManage = can('cash.manage')
+  const mayClose = can('cash.close')
+  // `cash.shift` = la caisse du jour : le caissier ouvre et clôt SA séance, avec le fond du tiroir.
+  const mayShift = can('cash.shift')
+  const mayExpense = can('expense.manage')
+  // Même règle que le serveur : sans `cash.manage` ni `cash.close`, la caisse est à l'aveugle —
+  // ni fond attendu, ni ventes espèces de la séance, ni écart, ni rapport détaillé.
+  const mayOversee = mayManage || mayClose
+  const blind = !mayOversee
+  const live = mayView && branch !== null
+
+  const till = useAsync(async (): Promise<CashSession | null> => (await cash.current()).session ?? null, [branchId, version], live)
+  const open = till.data ?? null
+  const openId = open?.id ?? 0
+
+  const registers = useAsync(() => cash.registers({ branch: branchId, status: 'active' }), [branchId, version], live)
+  const sessions = useAsync(
+    () =>
+      cash.sessions({
+        branch: branchId,
+        status: sessionStatus === 'all' ? undefined : sessionStatus,
+        date_from: sessionPeriod.from || undefined,
+        date_to: sessionPeriod.to || undefined,
+        ordering: '-opened_at',
+      }),
+    [branchId, version, sessionStatus, sessionPeriod],
+    live,
+  )
+  const movements = useAsync(() => cash.movements({ session: openId, ordering: '-created_at' }), [openId, version], open !== null)
+  const expenses = useAsync(
+    () =>
+      cash.expenses({
+        branch: branchId,
+        category: expenseCategory.trim() || undefined,
+        payment_method: expenseMethod === 'all' ? undefined : expenseMethod,
+        date_from: expensePeriod.from || undefined,
+        date_to: expensePeriod.to || undefined,
+        ordering: '-created_at',
+      }),
+    [branchId, version, expenseCategory, expenseMethod, expensePeriod],
+    live,
+  )
+  const report = useAsync(
+    async (): Promise<CashReport> => cash.report(requestedReportId),
+    [requestedReportId, version],
+    reportId !== null && mayOversee,
+  )
+
+  const registerRows = registers.data ?? []
+  const freeRegisters = registerRows.filter((r) => !r.is_open)
+  // Un caissier clôt la séance qu'il a ouverte lui-même ; le gérant clôt n'importe laquelle.
+  const mayOpenOwnDay = mayManage || mayShift
+  const mayCloseOwnSession = open !== null && (mayClose || (mayShift && open.opened_by === user?.id))
+  const movementRows = movements.data ?? []
+  const expenseRows = expenses.data ?? []
+  const sessionRows = sessions.data ?? []
+  const reportSession = mayOversee ? (report.data?.session ?? open) : open
+  const expectedFund = num(reportSession?.expected_fund)
+  const counted = num(physical)
+  const gapPreview = counted - expectedFund
+
+  const categories = Array.from(new Set(expenseRows.map((e) => e.category).filter(Boolean)))
+
+  const refresh = () => setVersion((v) => v + 1)
+
+  const openMut = useMutation((input: { register: number; opening_fund?: string }) => cash.open(input))
+  const entryMut = useMutation((input: { id: number; amount: string; reason: string }) =>
+    cash.entry(input.id, { amount: input.amount, reason: input.reason }),
+  )
+  const exitMut = useMutation((input: { id: number; amount: string; reason: string }) =>
+    cash.exit(input.id, { amount: input.amount, reason: input.reason }),
+  )
+  const closeMut = useMutation((input: { id: number; physical_fund: string; reason?: string }) =>
+    cash.close(input.id, { physical_fund: input.physical_fund, reason: input.reason }),
+  )
+  const expenseMut = useMutation(async (input: Record<string, unknown>) => {
+    try {
+      return await cash.createExpense(input)
+    } catch (cause) {
+      setFieldErrors(cause instanceof ApiError ? cause.fieldErrors : {})
+      throw cause
+    }
+  })
+  // Le tiroir se règle par la caisse : le gérant le nomme et écrit le fond du matin.
+  const regMut = useMutation(async (draft: RegisterDraft) => {
+    const body = {
+      name: draft.name.trim(),
+      code: draft.code.trim().toUpperCase(),
+      device_label: draft.device.trim(),
+      opening_float: draft.float.trim() === '' ? '0.00' : decimal(draft.float),
+    }
+    try {
+      return draft.id === null
+        ? await cash.createRegister({ ...body, branch: branchId })
+        : await cash.updateRegister(draft.id, body)
+    } catch (cause) {
+      setFieldErrors(cause instanceof ApiError ? cause.fieldErrors : {})
+      throw cause
+    }
+  })
+  const busy =
+    openMut.pending || entryMut.pending || exitMut.pending || closeMut.pending || expenseMut.pending || regMut.pending
+
+  function ask(next: PendingAction) {
+    setAction(next)
+  }
+
+  function settle(result: boolean, close: () => void) {
+    if (result) {
+      close()
+      refresh()
+    }
+    setAction(null)
+  }
+
+  function startTarget(next: 'open' | 'entry' | 'exit' | 'expense' | 'close') {
+    openMut.reset()
+    entryMut.reset()
+    exitMut.reset()
+    closeMut.reset()
+    expenseMut.reset()
+    setFieldErrors({})
+    if (next === 'open') {
+      const first = freeRegisters.length > 0 ? freeRegisters[0] : null
+      setRegisterId(first ? String(first.id) : '')
+      // Le fond proposé vient du tiroir : le gérant n'a plus qu'à valider (ou corriger) son appoint.
+      setOpeningFund(first && mayManage ? String(num(first.opening_float)) : '')
+    }
+    if (next === 'entry' || next === 'exit') setMove({ amount: '', reason: '' })
+    if (next === 'close') {
+      setPhysical('')
+      setClosingReason('')
+      setReportId(open?.id ?? null)
+    }
+    if (next === 'expense') setExpense({ label: '', category: '', amount: '', reason: '', method: 'cash', receipt: '' })
+    setTarget(next)
+  }
+
+  // L'entrée « Dépenses » du menu est un raccourci : elle ouvre directement le formulaire, au lieu
+  // de faire chercher le bouton dans la page du fond de caisse.
+  useEffect(() => {
+    if (focus === 'expense' && mayExpense && branch !== null && target === null) startTarget('expense')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus, mayExpense, branch?.id])
+
+  const fund = num(openingFund)
+  const pickedRegister = registerRows.find((r) => String(r.id) === registerId) ?? null
+  /** Fond du tiroir, tel que le gérant l'a réglé : c'est le montant du caissier, sans saisie. */
+  const registerFloat = num(pickedRegister?.opening_float ?? '0')
+  const fundForOpening = mayManage ? fund : registerFloat
+  const openInvalid =
+    pickedRegister === null || pickedRegister.is_open || !(fundForOpening >= 0) || (mayManage && openingFund.trim() === '')
+
+  function submitOpen() {
+    if (branch === null || openInvalid || pickedRegister === null) return
+    ask({
+      title: 'Ouvrir la séance de caisse',
+      message: `${pickedRegister.name} (${pickedRegister.code}) démarre avec un fond de ${money(fundForOpening)}.${
+        mayManage ? ' Ce montant devient le fond attendu de la séance. Confirmer ?' : ' C’est le fond réglé sur ce tiroir par le gérant. Confirmer ?'
+      }`,
+      confirmLabel: 'Ouvrir',
+      danger: false,
+      start: () =>
+        openMut.run({
+          register: pickedRegister.id,
+          ...(mayManage ? { opening_fund: decimal(openingFund) } : {}),
+        }),
+      done: () => setTarget(null),
+    })
+  }
+
+  const moveAmount = num(move.amount)
+  const moveInvalid = !(moveAmount > 0) || move.reason.trim() === ''
+
+  function submitMove() {
+    if (open === null || (target !== 'entry' && target !== 'exit') || moveInvalid) return
+    const isExit = target === 'exit'
+    ask({
+      title: isExit ? 'Sortie de caisse' : 'Entrée de caisse',
+      message: isExit
+        ? `Une sortie de ${money(moveAmount)} (« ${move.reason.trim()} ») sera débitée de ${open.register_name}, dont le fond attendu est ${moneyOf(open.expected_fund)}. Le fond ne peut pas passer sous zéro. Confirmer ?`
+        : `Une entrée de ${money(moveAmount)} (« ${move.reason.trim()} ») sera créditée sur ${open.register_name}. Confirmer ?`,
+      confirmLabel: 'Journaliser',
+      danger: isExit,
+      start: () =>
+        (isExit ? exitMut : entryMut).run({ id: open.id, amount: decimal(move.amount), reason: move.reason.trim() }),
+      done: () => setTarget(null),
+    })
+  }
+
+  const expenseAmount = num(expense.amount)
+  const expenseInvalid =
+    expense.label.trim() === '' ||
+    !(expenseAmount > 0) ||
+    expense.reason.trim() === '' ||
+    (expense.method === 'cash' && open === null)
+
+  function submitExpense() {
+    if (branch === null || expenseInvalid) return
+    ask({
+      title: 'Enregistrer la dépense',
+      message: `« ${expense.label.trim()} » de ${money(expenseAmount)} payée par ${
+        PAYMENT_LABELS[expense.method] ?? expense.method
+      }. Les dépenses payées en espèces sortent du tiroir de la séance ouverte. Confirmer ?`,
+      confirmLabel: 'Débiter',
+      danger: true,
+      start: () =>
+        expenseMut.run({
+          branch: branchId,
+          label: expense.label.trim(),
+          category: expense.category.trim(),
+          amount: decimal(expense.amount),
+          reason: expense.reason.trim(),
+          payment_method: expense.method,
+          ...(expense.receipt.trim() ? { receipt_url: expense.receipt.trim() } : {}),
+        }),
+      done: () => setTarget(null),
+    })
+  }
+
+  const closeInvalid = physical.trim() === '' || counted < 0 || (!blind && gapPreview !== 0 && closingReason.trim() === '')
+
+  function submitClose() {
+    if (open === null || closeInvalid) return
+    ask({
+      title: 'Clôturer la séance',
+      message: blind
+        ? `Comptage de ${money(counted)} pour ${open.register_name}. Le fond attendu et l’écart sont vérifiés par le gérant : la clôture est définitive. Confirmer ?`
+        : `Comptage de ${money(counted)} pour un fond attendu de ${money(expectedFund)} (écart ${money(gapPreview)}). ` +
+          'La clôture est définitive. L’écart est enregistré au nom de la séance et visible par le gérant. Confirmer ?',
+      confirmLabel: 'Clôturer',
+      danger: blind ? false : gapPreview !== 0,
+      start: () =>
+        closeMut.run({
+          id: open.id,
+          physical_fund: decimal(physical),
+          ...(closingReason.trim() ? { reason: closingReason.trim() } : {}),
+        }),
+      done: () => {
+        setTarget(null)
+        // Le rapport détaillé est réservé au gérant : le caissier ne relance pas la requête.
+        if (mayOversee) setReportId(open.id)
+      },
+    })
+  }
+
+  /**
+   * Réglage du tiroir : le gérant le nomme et écrit le fond remis chaque matin.
+   * C'est ce montant que le caissier retrouve quand il ouvre sa caisse du jour.
+   */
+  function startRegister(r: CashRegister | null) {
+    regMut.reset()
+    setFieldErrors({})
+    if (r === null) {
+      setRegisterDraft({
+        id: null,
+        name: '',
+        code: `${branch?.code ?? 'C'}-C${registerRows.length + 1}`,
+        device: '',
+        float: '',
+      })
+      return
+    }
+    setRegisterDraft({
+      id: r.id,
+      name: r.name,
+      code: r.code,
+      device: r.device_label,
+      float: String(num(r.opening_float)),
+    })
+  }
+
+  const registerInvalid =
+    registerDraft === null ||
+    registerDraft.name.trim() === '' ||
+    registerDraft.code.trim() === '' ||
+    registerDraft.float.trim() === '' ||
+    num(registerDraft.float) < 0
+
+  function submitRegister() {
+    const draft = registerDraft
+    if (draft === null || registerInvalid) return
+    const creating = draft.id === null
+    ask({
+      title: creating ? 'Ajouter un tiroir de caisse' : `Régler « ${draft.name.trim()} »`,
+      message: creating
+        ? `« ${draft.name.trim()} » (${draft.code.trim().toUpperCase()}) sera ajouté à ${branch?.name}. Le fond remis chaque matin sera de ${
+            money(num(draft.float))
+          } : un caissier qui ouvre sa journée démarre avec ce montant, sans pouvoir le changer. Confirmer ?`
+        : `Le fond remis chaque matin dans ce tiroir passe à ${money(num(draft.float))}. Les séances déjà ouvertes ne changent pas. Confirmer ?`,
+      confirmLabel: creating ? 'Créer le tiroir' : 'Enregistrer',
+      danger: false,
+      start: () => regMut.run({ ...draft, name: draft.name.trim(), code: draft.code.trim().toUpperCase() }),
+      done: () => setRegisterDraft(null),
+    })
+  }
+
+  if (!mayView) {
+    return (
+      <Card>
+        {/* Le code de permission ne doit jamais s'afficher : ce que le caissier doit comprendre,
+            c'est qu'il peut encaisser, et où aller le faire. */}
+        <Empty
+          title="Fond de caisse réservé au gérant"
+          hint="Entrées et sorties d’argent du magasin, pointage et clôture de la journée se pilotent par le gérant. Vous pouvez encaisser vos clients dès maintenant."
+          action={
+            can('sale.create') ? (
+              <Link
+                to="/app/pos"
+                className="mt-1 inline-flex items-center gap-2 rounded-lg bg-brand-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-brand-700"
+              >
+                <Icon path={icons.pos} className="h-4 w-4" />
+                Ouvrir la caisse pour vendre
+              </Link>
+            ) : undefined
+          }
+        />
+      </Card>
+    )
+  }
+
+  if (branch === null) {
+    return (
+      <Card>
+        <Empty title="Aucune branche active" hint="Sélectionnez une branche dans l’en-tête pour charger la caisse." />
+      </Card>
+    )
+  }
+
+  return (
+    <div className="space-y-4">
+      {net !== 'online' && (
+        <Card>
+          <div className="flex flex-wrap items-start gap-2 px-5 py-3 text-xs font-semibold text-amber-700 dark:text-amber-300">
+            <Icon path={icons.alert} className="mt-0.5 h-4 w-4 shrink-0" />
+            <span className="min-w-0 flex-1">
+              {net === 'syncing'
+                ? 'Enregistrement en cours. '
+                : net === 'error'
+                  ? 'Le moteur de la caisse ne répond pas. '
+                  : 'Poste hors-ligne. '}
+              Vos ventes restent enregistrées sur ce poste. En revanche, ouvrir une caisse, compter un tiroir ou payer
+              une dépense se fait en direct : ces gestes échouent tant que le moteur ne répond pas.
+              {pendingSync.length > 0 && ` ${pendingSync.length} écriture${pendingSync.length > 1 ? 's' : ''} en file.`}
+            </span>
+            {net === 'error' && <ServerRemedy />}
+          </div>
+        </Card>
+      )}
+
+      {till.loading ? (
+        <Card>
+          <Skeleton rows={4} />
+        </Card>
+      ) : till.error ? (
+        <Card>
+          <ErrorState message={till.error} onRetry={till.refetch} />
+        </Card>
+      ) : (
+        <Card
+          title={open ? `${open.register_name} — séance ouverte` : 'Aucune séance ouverte'}
+          subtitle={
+            open
+              ? `${branch.name} · ouverte le ${dateTimeLabel(open.opened_at)} par ${open.opened_by_name} · ${plural(open.movements_count, 'mouvement')}`
+              : `${branch.name} · ouvrez une séance sur un tiroir pour enregistrer les mouvements`
+          }
+          action={
+            <div className="flex flex-wrap gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                icon={<Icon path={icons.report} className="h-4 w-4" />}
+                disabled={open === null || !mayOversee}
+                title={
+                  !mayOversee
+                    ? 'Le rapport détaillé de séance est réservé au gérant : vous clôturez à l’aveugle'
+                    : open === null
+                      ? 'Aucune séance à rapporter — choisissez une séance clôturée dans l’historique'
+                      : 'Rapport officiel de la séance'
+                }
+                onClick={() => {
+                  if (open !== null) setReportId(open.id)
+                }}
+              >
+                Rapport
+              </Button>
+              {open === null ? (
+                <Button
+                  size="sm"
+                  variant="success"
+                  disabled={!mayOpenOwnDay || freeRegisters.length === 0}
+                  title={
+                    !mayOpenOwnDay
+                      ? 'Ouvrir la caisse du jour est réservé au caissier et au gérant : demandez ce droit au gérant'
+                      : freeRegisters.length === 0
+                        ? 'Aucun tiroir libre dans cette branche'
+                        : mayManage
+                          ? 'Démarrer une séance'
+                          : 'Démarrer votre caisse du jour avec le fond réglé sur le tiroir'
+                  }
+                  onClick={() => startTarget('open')}
+                >
+                  Ouvrir la caisse
+                </Button>
+              ) : (
+                <>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={!mayManage}
+                    title={mayManage ? 'Entrée de fonds sur la séance ouverte' : 'Manier l’argent du fond de caisse est réservé au gérant'}
+                    onClick={() => startTarget('entry')}
+                  >
+                    Entrée
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    disabled={!mayManage}
+                    title={mayManage ? 'Sortie de fonds sur la séance ouverte' : 'Manier l’argent du fond de caisse est réservé au gérant'}
+                    onClick={() => startTarget('exit')}
+                  >
+                    Sortie
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={!mayExpense}
+                    title={mayExpense ? 'Dépense imputée à la caisse si payée en espèces' : 'Enregistrer une dépense est réservé au gérant'}
+                    onClick={() => startTarget('expense')}
+                  >
+                    Dépense
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    disabled={!mayCloseOwnSession}
+                    title={
+                      mayClose
+                        ? 'Clôture irréversible avec comptage'
+                        : mayCloseOwnSession
+                          ? 'Clôturer votre caisse du jour avec un comptage'
+                          : 'Vous pouvez clôturer seulement la caisse que vous avez ouverte — le gérant clôture toutes les séances'
+                    }
+                    onClick={() => startTarget('close')}
+                  >
+                    Clôturer
+                  </Button>
+                </>
+              )}
+            </div>
+          }
+        >
+          {open === null ? (
+            <div className="px-5 py-4 text-sm text-slate-500">
+              {blind || sessionRows.length === 0 || sessionRows[0].expected_fund === null ? (
+                'Aucun fond en cours : ouvrez une séance sur un tiroir pour enregistrer les mouvements.'
+              ) : (
+                <>
+                  Aucun fond en cours : la séance précédente a été clôturée avec un fond attendu de{' '}
+                  <span className="font-bold text-slate-800 dark:text-slate-100">
+                    {moneyOf(sessionRows[0].expected_fund)}
+                  </span>
+                  .
+                </>
+              )}
+            </div>
+          ) : blind ? (
+            <div className="grid gap-3 px-5 py-4 sm:grid-cols-2">
+              <Kpi label="Fond initial" value={moneyOf(open.opening_fund)} tone="slate" />
+              <div className="rounded-2xl border border-dashed border-slate-300 px-4 py-3 text-xs text-slate-500 dark:border-white/10">
+                Clôture à l’aveugle : le fond attendu, les ventes espèces de la séance et l’écart sont calculés et
+                contrôlés par le gérant. Comptez votre tiroir et saisissez le total à la clôture.
+              </div>
+            </div>
+          ) : (
+            <div className="grid gap-3 px-5 py-4 sm:grid-cols-4">
+              <Kpi label="Fond initial" value={moneyOf(open.opening_fund)} tone="slate" />
+              <Kpi label="Ventes espèces" value={moneyOf(open.cash_sales)} tone="green" />
+              <Kpi label="Dépenses" value={moneyOf(open.expenses_total)} tone="rose" />
+              <Kpi label="Fond attendu" value={moneyOf(open.expected_fund)} tone="brand" />
+            </div>
+          )}
+        </Card>
+      )}
+
+      <div className="grid gap-4 lg:grid-cols-[1.6fr_1fr]">
+        <Card
+          title="Mouvements de la séance"
+          subtitle={open ? `Journal de ${open.register_name} — lecture seule, tel qu’enregistré` : 'Aucune séance ouverte : journal indisponible'}
+        >
+          {open === null ? (
+            <Empty title="Aucun mouvement" hint="Ouvrez une séance pour alimenter le journal de caisse." />
+          ) : movements.loading ? (
+            <Skeleton rows={5} />
+          ) : movements.error ? (
+            <ErrorState message={movements.error} onRetry={movements.refetch} />
+          ) : (
+            <div className="max-h-[420px] overflow-y-auto">
+              <Table
+                columns={MOVEMENT_COLUMNS}
+                rows={movementRows}
+                rowKey={(m) => m.id}
+                empty={<Empty title="Aucun mouvement" hint="La séance vient tout juste d’être ouverte." />}
+              />
+            </div>
+          )}
+        </Card>
+
+        <div className="space-y-4">
+          <Card
+            title="Tiroirs de la branche"
+            subtitle={
+              mayManage
+                ? 'Un tiroir = une séance ouverte à la fois. Cliquez une ligne pour régler son nom et son fond du matin.'
+                : 'Tiroirs actifs de la branche — le fond de chacun est réglé par le gérant.'
+            }
+            action={
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={!mayManage}
+                title={
+                  mayManage
+                    ? 'Ajouter un tiroir de caisse à cette branche'
+                    : 'Ajouter un tiroir de caisse est réservé au gérant'
+                }
+                icon={<Icon path={icons.plus} className="h-4 w-4" />}
+                onClick={() => startRegister(null)}
+              >
+                Tiroir
+              </Button>
+            }
+          >
+            {registers.loading ? (
+              <Skeleton rows={3} />
+            ) : registers.error ? (
+              <ErrorState message={registers.error} onRetry={registers.refetch} />
+            ) : (
+              <Table
+                columns={REGISTER_COLUMNS}
+                rows={registerRows}
+                rowKey={(r) => r.id}
+                onRowClick={mayManage ? (r) => startRegister(r) : undefined}
+                empty={
+                  <Empty
+                    title="Aucun tiroir de caisse"
+                    hint="Ajoutez ici le tiroir de cette branche : son nom, son code et le fond que le caissier retrouvera chaque matin."
+                    action={
+                      mayManage ? (
+                        <Button
+                          size="sm"
+                          variant="success"
+                          icon={<Icon path={icons.plus} className="h-4 w-4" />}
+                          onClick={() => startRegister(null)}
+                        >
+                          Ajouter un tiroir
+                        </Button>
+                      ) : undefined
+                    }
+                  />
+                }
+              />
+            )}
+          </Card>
+
+          <Card
+            title="Dépenses de la branche"
+            subtitle="Imputées au journal de caisse quand le paiement est en espèces"
+            action={
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={!mayExpense}
+                title={mayExpense ? 'Enregistrer une dépense' : 'Enregistrer une dépense est réservé au gérant'}
+                icon={<Icon path={icons.plus} className="h-4 w-4" />}
+                onClick={() => startTarget('expense')}
+              >
+                Dépense
+              </Button>
+            }
+          >
+            <div className="flex flex-wrap items-center gap-2 px-5 pt-4">
+              <PeriodFilter value={expensePeriod} onChange={setExpensePeriod} />
+              <div className="w-44">
+                <Input
+                  value={expenseCategory}
+                  onChange={(e) => setExpenseCategory(e.target.value)}
+                  placeholder="Catégorie (ex. transport)"
+                />
+              </div>
+              <div className="w-40">
+                <Select value={expenseMethod} onChange={(e) => setExpenseMethod(e.target.value)}>
+                  <option value="all">Tous les modes</option>
+                  <option value="cash">Espèces</option>
+                  <option value="mobile_money">Mobile Money</option>
+                  <option value="card">Carte</option>
+                  <option value="bank">Virement</option>
+                </Select>
+              </div>
+            </div>
+            {expenses.loading ? (
+              <Skeleton rows={3} />
+            ) : expenses.error ? (
+              <ErrorState message={expenses.error} onRetry={expenses.refetch} />
+            ) : (
+              <Table
+                columns={EXPENSE_COLUMNS}
+                rows={expenseRows}
+                rowKey={(e) => e.id}
+                empty={<Empty title="Aucune dépense" hint="Les dépenses journalisées apparaîtront ici." />}
+              />
+            )}
+          </Card>
+        </div>
+      </div>
+
+      <Card
+        title="Séances de la branche"
+        subtitle={
+          mayOversee
+            ? 'Fond attendu, comptage et écart enregistrés à la clôture — cliquez une ligne pour le rapport'
+            : 'Vos séances de caisse — le fond attendu et l’écart sont contrôlés par le gérant'
+        }
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            <PeriodFilter value={sessionPeriod} onChange={setSessionPeriod} />
+            <div className="w-36">
+              <Select value={sessionStatus} onChange={(e) => setSessionStatus(e.target.value)}>
+                <option value="all">Tous les statuts</option>
+                <option value="open">Ouvertes</option>
+                <option value="closed">Clôturées</option>
+              </Select>
+            </div>
+          </div>
+        }
+      >
+        {sessions.loading ? (
+          <Skeleton rows={4} />
+        ) : sessions.error ? (
+          <ErrorState message={sessions.error} onRetry={sessions.refetch} />
+        ) : (
+          <Table
+            columns={SESSION_COLUMNS}
+            rows={sessionRows}
+            rowKey={(s) => s.id}
+            onRowClick={mayOversee ? (s) => setReportId(s.id) : undefined}
+            empty={<Empty title="Aucune séance" hint="Aucune ouverture de caisse n’a encore été enregistrée ici." />}
+          />
+        )}
+      </Card>
+
+      <Modal
+        open={target === 'open'}
+        title="Ouvrir une séance de caisse"
+        onClose={() => setTarget(null)}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setTarget(null)}>
+              Annuler
+            </Button>
+            <Button variant="success" onClick={submitOpen} disabled={openInvalid || busy}>
+              Ouvrir la caisse
+            </Button>
+          </>
+        }
+      >
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field
+            label="Tiroir"
+            required
+            error={fieldErrors.register}
+            hint="Seuls les tiroirs sans séance ouverte sont proposés."
+          >
+            <Select value={registerId} onChange={(e) => setRegisterId(e.target.value)}>
+              <option value="">— Choisir —</option>
+              {freeRegisters.map((r) => (
+                <option key={r.id} value={String(r.id)}>
+                  {r.name} · {r.code}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          {mayManage ? (
+            <Field
+              label="Fond initial"
+              required
+              error={openingFund.trim() !== '' && !(fund >= 0) ? 'Le fond ne peut pas être négatif.' : undefined}
+              hint={`Ce tiroir est réglé à ${money(registerFloat)} : le caissier qui ouvre sa journée reprend ce montant sans pouvoir le changer.`}
+            >
+              <Input value={openingFund} onChange={(e) => setOpeningFund(e.target.value)} inputMode="decimal" placeholder="Ex. 50000" />
+            </Field>
+          ) : (
+            <Field
+              label="Fond de caisse"
+              hint={
+                registerFloat > 0
+                  ? 'Montant fixé par le gérant sur ce tiroir — un caissier ne peut pas le modifier.'
+                  : 'Le gérant n’a pas réglé ce tiroir : la caisse s’ouvre à zéro, et vous encaisserez quand même.'
+              }
+            >
+              <Input value={money(registerFloat)} readOnly />
+            </Field>
+          )}
+          {freeRegisters.length === 0 && (
+            <p className="sm:col-span-2 rounded-xl bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-700 dark:text-amber-300">
+              Aucun tiroir libre dans {branch.name} : clôturez la séance en cours ou ajoutez un tiroir.
+            </p>
+          )}
+          {openMut.error && <p className="sm:col-span-2 text-xs font-semibold text-rose-600 dark:text-rose-400">{openMut.error}</p>}
+        </div>
+      </Modal>
+
+      <Modal
+        open={registerDraft !== null}
+        title={registerDraft?.id === null ? 'Nouveau tiroir de caisse' : 'Régler un tiroir de caisse'}
+        onClose={() => setRegisterDraft(null)}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setRegisterDraft(null)}>
+              Annuler
+            </Button>
+            <Button variant="success" onClick={submitRegister} disabled={registerInvalid || busy}>
+              {registerDraft?.id === null ? 'Créer le tiroir' : 'Enregistrer'}
+            </Button>
+          </>
+        }
+      >
+        {registerDraft !== null && (
+          <div className="grid gap-3 sm:grid-cols-2">
+            <p className="sm:col-span-2 text-xs text-slate-500">
+              Chaque tiroir porte un nom, un code unique dans {branch?.name} et le fond que le gérant y remet le matin.
+              Le caissier qui ouvre sa journée reprend ce fond sans pouvoir le modifier.
+            </p>
+            <Field label="Nom du tiroir" required error={fieldErrors.name}>
+              <Input
+                value={registerDraft.name}
+                onChange={(e) => setRegisterDraft({ ...registerDraft, name: e.target.value })}
+                placeholder="Ex. Caisse 1 — comptoir"
+              />
+            </Field>
+            <Field
+              label="Code"
+              required
+              error={fieldErrors.code}
+              hint="Court et sans espace : il sert à retrouver le tiroir sur les tickets et les rapports."
+            >
+              <Input
+                value={registerDraft.code}
+                onChange={(e) => setRegisterDraft({ ...registerDraft, code: e.target.value.toUpperCase() })}
+                placeholder="Ex. BLV01-C1"
+                className="uppercase"
+              />
+            </Field>
+            <Field label="Écran de caisse" error={fieldErrors.device_label} hint="Facultatif : étiquette de l’écran ou du poste.">
+              <Input
+                value={registerDraft.device}
+                onChange={(e) => setRegisterDraft({ ...registerDraft, device: e.target.value })}
+                placeholder="Ex. TP-BLV-01"
+              />
+            </Field>
+            <Field
+              label="Fond remis chaque matin"
+              required
+              error={
+                registerDraft.float.trim() !== '' && num(registerDraft.float) < 0 ? 'Le fond ne peut pas être négatif.' : undefined
+              }
+              hint="À 0, la caisse s’ouvre quand même : le caissier encaisse et le fond attendu part des premières ventes."
+            >
+              <Input
+                value={registerDraft.float}
+                onChange={(e) => setRegisterDraft({ ...registerDraft, float: e.target.value })}
+                inputMode="decimal"
+                placeholder="Ex. 20000"
+              />
+            </Field>
+            {registerDraft.id !== null && registerRows.find((r) => r.id === registerDraft.id)?.is_open && (
+              <p className="sm:col-span-2 rounded-xl bg-slate-100 px-3 py-2 text-xs font-semibold text-slate-600 dark:bg-white/5 dark:text-slate-300">
+                La séance de ce tiroir est ouverte : le nouveau fond s’appliquera à la prochaine ouverture, sans toucher
+                à la caisse en cours.
+              </p>
+            )}
+            {regMut.error && <p className="sm:col-span-2 text-xs font-semibold text-rose-600 dark:text-rose-400">{regMut.error}</p>}
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={target === 'entry' || target === 'exit'}
+        title={target === 'exit' ? 'Sortie de caisse' : 'Entrée de caisse'}
+        onClose={() => setTarget(null)}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setTarget(null)}>
+              Annuler
+            </Button>
+            <Button variant={target === 'exit' ? 'danger' : 'success'} onClick={submitMove} disabled={moveInvalid || busy}>
+              {target === 'exit' ? 'Sortir des fonds' : 'Créditer la caisse'}
+            </Button>
+          </>
+        }
+      >
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Montant" required error={move.amount !== '' && !(moveAmount > 0) ? 'Le montant doit être positif.' : undefined}>
+            <Input value={move.amount} onChange={(e) => setMove({ ...move, amount: e.target.value })} inputMode="decimal" placeholder="Ex. 5000" />
+          </Field>
+          <Field label="Fond attendu" hint="Ce que vous avez actuellement en caisse ; ce montant n’est pas modifiable.">
+            <Input value={moneyOf(open?.expected_fund ?? '0')} readOnly />
+          </Field>
+          <div className="sm:col-span-2">
+            <Field
+              label="Motif"
+              required
+              error={move.reason.trim() === '' && move.amount !== '' ? 'Un mouvement de caisse exige un motif.' : undefined}
+              hint={target === 'exit' ? `Aucune sortie ne peut faire passer le fond sous zéro (${moneyOf(open?.expected_fund ?? '0')} disponible).` : 'Journalisé dans l’audit.'}
+            >
+              <Input value={move.reason} onChange={(e) => setMove({ ...move, reason: e.target.value })} placeholder="Ex. appoint monnaie du gérant" />
+            </Field>
+          </div>
+          {(entryMut.error || exitMut.error) && (
+            <p className="sm:col-span-2 text-xs font-semibold text-rose-600 dark:text-rose-400">{entryMut.error ?? exitMut.error}</p>
+          )}
+        </div>
+      </Modal>
+
+      <Modal
+        open={target === 'expense'}
+        title="Nouvelle dépense"
+        onClose={() => setTarget(null)}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setTarget(null)}>
+              Annuler
+            </Button>
+            <Button variant="danger" onClick={submitExpense} disabled={expenseInvalid || busy}>
+              Débiter la caisse
+            </Button>
+          </>
+        }
+      >
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Libellé" required error={fieldErrors.label}>
+            <Input value={expense.label} onChange={(e) => setExpense({ ...expense, label: e.target.value })} placeholder="Ex. Carburant groupe électrogène" />
+          </Field>
+          <Field label="Catégorie" error={fieldErrors.category} hint="Catégorie libre ; celles déjà utilisées sont proposées.">
+            <Input value={expense.category} onChange={(e) => setExpense({ ...expense, category: e.target.value })} placeholder="Ex. transport" />
+          </Field>
+          <Field label="Montant" required error={fieldErrors.amount}>
+            <Input value={expense.amount} onChange={(e) => setExpense({ ...expense, amount: e.target.value })} inputMode="decimal" placeholder="Ex. 6500" />
+          </Field>
+          <Field label="Mode de paiement" required error={fieldErrors.payment_method} hint="En espèces, la dépense débite la séance ouverte.">
+            <Select value={expense.method} onChange={(e) => setExpense({ ...expense, method: e.target.value })}>
+              {Object.entries(PAYMENT_LABELS).map(([value, label]) => (
+                <option key={value} value={value} disabled={value === 'cash' && open === null}>
+                  {label}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <div className="sm:col-span-2">
+            <Field label="Motif" required error={fieldErrors.reason}>
+              <Input value={expense.reason} onChange={(e) => setExpense({ ...expense, reason: e.target.value })} placeholder="Ex. groupe électrogène en panne" />
+            </Field>
+          </div>
+          <div className="sm:col-span-2">
+            <Field label="Justificatif" error={fieldErrors.receipt_url} hint="Adresse d’une photo ou d’un document déjà en ligne. Joindre un fichier depuis ce poste arrive dans la prochaine version.">
+              <Input value={expense.receipt} onChange={(e) => setExpense({ ...expense, receipt: e.target.value })} placeholder="https://…" />
+            </Field>
+          </div>
+          {categories.length > 0 && (
+            <div className="sm:col-span-2 flex flex-wrap gap-1.5">
+              {categories.map((c) => (
+                <button
+                  key={c}
+                  onClick={() => setExpense({ ...expense, category: c })}
+                  className="rounded-lg border border-slate-200 px-2 py-1 text-[11px] font-semibold text-slate-600 transition hover:border-brand-400 dark:border-white/10 dark:text-slate-300"
+                >
+                  {c}
+                </button>
+              ))}
+            </div>
+          )}
+          {expense.method === 'cash' && open === null && (
+            <p className="sm:col-span-2 rounded-xl bg-amber-500/10 px-3 py-2 text-xs font-semibold text-amber-700 dark:text-amber-300">
+              Aucune caisse ouverte : une dépense payée en espèces demande une caisse ouverte (« Aucune caisse ouverte pour payer cette
+              dépense en espèces »). Choisissez un autre mode.
+            </p>
+          )}
+          {expenseMut.error && <p className="sm:col-span-2 text-xs font-semibold text-rose-600 dark:text-rose-400">{expenseMut.error}</p>}
+        </div>
+      </Modal>
+
+      <Modal
+        open={target === 'close'}
+        title={blind ? 'Clôture à l’aveugle' : 'Clôture de caisse'}
+        width="max-w-xl"
+        onClose={() => setTarget(null)}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setTarget(null)}>
+              Annuler
+            </Button>
+            <Button
+              variant={blind || gapPreview === 0 ? 'success' : 'danger'}
+              onClick={submitClose}
+              disabled={closeInvalid || busy}
+            >
+              {blind ? 'Clôturer la caisse' : gapPreview === 0 ? 'Clôturer sans écart' : 'Clôturer et journaliser l’écart'}
+            </Button>
+          </>
+        }
+      >
+        {blind ? (
+          <div className="space-y-4">
+            <div className="rounded-2xl bg-slate-50 p-4 text-xs text-slate-600 dark:bg-white/5 dark:text-slate-300">
+              <p className="font-bold text-slate-800 dark:text-slate-100">Comptez tout l’argent du tiroir, puis saisissez le total.</p>
+              <p className="mt-1">
+                Le fond attendu et l’écart ne s’affichent pas ici : ils sont calculés et contrôlés par le gérant à partir
+                de votre comptage. La clôture est définitive ; remettez ensuite le tiroir et le total au gérant.
+              </p>
+            </div>
+            <Field
+              label="Total compté (physique)"
+              required
+              error={physical !== '' && counted < 0 ? 'Le comptage ne peut pas être négatif.' : undefined}
+            >
+              <Input value={physical} onChange={(e) => setPhysical(e.target.value)} inputMode="decimal" className="text-xl font-bold" placeholder="Ex. 128500" />
+            </Field>
+            <Field label="Observation" hint="Facultatif : une remarque sur le comptage ou le tiroir, visible par le gérant.">
+              <Input value={closingReason} onChange={(e) => setClosingReason(e.target.value)} placeholder="Ex. coupures de 10 000 en fin de journée" />
+            </Field>
+            {closeMut.error && <p className="text-xs font-semibold text-rose-600 dark:text-rose-400">{closeMut.error}</p>}
+          </div>
+        ) : report.loading ? (
+          <Skeleton rows={4} />
+        ) : report.error ? (
+          <ErrorState message={report.error} onRetry={report.refetch} />
+        ) : (
+          <div className="space-y-4">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="rounded-2xl bg-slate-50 p-4 dark:bg-white/5">
+                <p className="text-[11px] uppercase tracking-wide text-slate-400">Fond attendu</p>
+                <p className="mt-1 text-xl font-extrabold text-slate-900 dark:text-white">{moneyOf(reportSession?.expected_fund)}</p>
+                <p className="text-[11px] text-slate-500">
+                  {plural(reportSession?.movements_count ?? 0, 'mouvement')} · ventes espèces {moneyOf(reportSession?.cash_sales ?? '0')} ·
+                  dépenses {moneyOf(reportSession?.expenses_total ?? '0')}
+                </p>
+              </div>
+              <Field label="Total compté (physique)" required error={physical !== '' && counted < 0 ? 'Le comptage ne peut pas être négatif.' : undefined}>
+                <Input value={physical} onChange={(e) => setPhysical(e.target.value)} inputMode="decimal" className="text-xl font-bold" placeholder="Ex. 128500" />
+              </Field>
+            </div>
+
+            <div
+              className={cx(
+                'rounded-2xl px-4 py-3 text-sm font-bold',
+                physical.trim() === ''
+                  ? 'bg-slate-100 text-slate-500 dark:bg-white/5'
+                  : gapPreview === 0
+                    ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                    : gapPreview < 0
+                      ? 'bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300'
+                      : 'bg-amber-50 text-amber-700 dark:bg-amber-500/15 dark:text-amber-300',
+              )}
+            >
+              {physical.trim() === ''
+                ? 'Saisissez le comptage pour calculer l’écart.'
+                : `Écart constaté : ${gapPreview > 0 ? '+' : ''}${money(gapPreview)} — l’écart officiel est enregistré à la clôture.`}
+            </div>
+
+            <Field
+              label="Motif de l’écart"
+              required={gapPreview !== 0}
+              error={gapPreview !== 0 && closingReason.trim() === '' ? 'Un motif est obligatoire dès que l’écart n’est pas nul.' : undefined}
+              hint="Enregistré dans le journal d’audit (CASH_DISCREPANCY)."
+            >
+              <Input value={closingReason} onChange={(e) => setClosingReason(e.target.value)} placeholder="Ex. erreur de rendu de monnaie" />
+            </Field>
+
+            {report.data?.totals && report.data.totals.length > 0 && (
+              <div className="grid gap-2 sm:grid-cols-3">
+                {report.data.totals.map((row) => (
+                  <div key={row.kind} className="rounded-xl border border-slate-200 px-3 py-2 text-xs dark:border-white/10">
+                    <p className="text-slate-500">{KIND_LABELS[row.kind] ?? row.kind}</p>
+                    <p className="font-bold text-slate-800 dark:text-slate-100">{moneyOf(row.total)}</p>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {closeMut.error && <p className="text-xs font-semibold text-rose-600 dark:text-rose-400">{closeMut.error}</p>}
+          </div>
+        )}
+      </Modal>
+
+      {reportId !== null && target === null && (
+        <InvoicePrintOverlay onClose={() => setReportId(null)} intro="Rapport de séance — la page s’imprime telle quelle.">
+          {report.loading ? (
+            <Skeleton rows={5} />
+          ) : report.error ? (
+            <ErrorState message={report.error} onRetry={report.refetch} />
+          ) : reportSession ? (
+            <div className="mx-auto w-full max-w-[560px] rounded-2xl border border-slate-200 bg-white p-5 text-sm text-slate-800 print:max-w-none print:border-0 print:p-0">
+              <p className="text-base font-bold uppercase tracking-tight text-slate-900">{branch.company_name}</p>
+              <p className="text-xs text-slate-500">
+                {reportSession.branch_name} · {reportSession.register_name} · {dateTimeLabel(reportSession.opened_at)}
+                {reportSession.closed_at ? ` → ${dateTimeLabel(reportSession.closed_at)}` : ' · séance ouverte'}
+              </p>
+              <hr className="my-3 border-dashed border-slate-300" />
+              {[
+                ['Fond initial', moneyOf(reportSession.opening_fund)],
+                ['Ventes espèces', moneyOf(reportSession.cash_sales)],
+                ['Dépenses', moneyOf(reportSession.expenses_total)],
+                ['Mouvements', String(reportSession.movements_count)],
+                ['Fond attendu', moneyOf(reportSession.expected_fund)],
+                ['Total compté', reportSession.physical_fund === null ? '—' : moneyOf(reportSession.physical_fund)],
+                ['Écart enregistré', reportSession.difference === null ? '—' : moneyOf(reportSession.difference)],
+                ['Motif de clôture', reportSession.closing_reason || '—'],
+              ].map(([label, value]) => (
+                <div key={label} className="flex justify-between py-0.5 text-xs">
+                  <span className="text-slate-500">{label}</span>
+                  <span className="font-semibold text-slate-800">{value}</span>
+                </div>
+              ))}
+              {report.data?.totals && report.data.totals.length > 0 && (
+                <>
+                  <hr className="my-3 border-dashed border-slate-300" />
+                  <p className="text-[11px] font-bold uppercase tracking-wide text-slate-400">Totaux par nature</p>
+                  {report.data.totals.map((row) => (
+                    <div key={row.kind} className="flex justify-between py-0.5 text-xs">
+                      <span className="text-slate-500">{KIND_LABELS[row.kind] ?? row.kind}</span>
+                      <span className="font-semibold text-slate-800">{moneyOf(row.total)}</span>
+                    </div>
+                  ))}
+                </>
+              )}
+              {report.data?.expenses && report.data.expenses.length > 0 && (
+                <>
+                  <hr className="my-3 border-dashed border-slate-300" />
+                  <p className="text-[11px] font-bold uppercase tracking-wide text-slate-400">Dépenses de la séance</p>
+                  {report.data.expenses.map((e) => (
+                    <div key={e.id} className="flex justify-between py-0.5 text-xs">
+                      <span className="text-slate-500">{e.label}</span>
+                      <span className="font-semibold text-rose-600">−{moneyOf(e.amount)}</span>
+                    </div>
+                  ))}
+                </>
+              )}
+            <p className="mt-3 border-t border-slate-200 pt-3 text-[11px] text-slate-400">
+              Séance ouverte par {reportSession.opened_by_name} — rapport établi par la caisse le{' '}
+              {dateTimeLabel(new Date().toISOString())}.
+            </p>
+          </div>
+        ) : (
+          <Empty title="Rapport indisponible" hint="Aucun rapport pour cette séance sur cette branche." />
+        )}
+        </InvoicePrintOverlay>
+      )}
+
+      <ConfirmDialog
+        open={action !== null}
+        title={action?.title ?? ''}
+        message={action?.message ?? ''}
+        confirmLabel={action?.confirmLabel}
+        danger={action?.danger}
+        onCancel={() => setAction(null)}
+        onConfirm={() => {
+          const next = action
+          if (next === null || busy) return
+          void next.start().then((ok) => settle(ok, next.done))
+        }}
+      />
+    </div>
+  )
+}
+
+function Kpi({ label, value, tone }: { label: string; value: string; tone: 'slate' | 'green' | 'rose' | 'brand' }) {
+  const tones = {
+    slate: 'text-slate-700 dark:text-slate-200',
+    green: 'text-emerald-600',
+    rose: 'text-rose-600',
+    brand: 'text-brand-700 dark:text-brand-300',
+  }
+  return (
+    <div className="rounded-2xl border border-slate-200 px-4 py-3 dark:border-white/10">
+      <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">{label}</p>
+      <p className={cx('mt-1 text-lg font-extrabold', tones[tone])}>{value}</p>
+    </div>
+  )
+}

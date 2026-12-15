@@ -1,0 +1,305 @@
+import { useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { Badge, Button, Card, Empty, ErrorState, Icon, Skeleton, cx, icons } from '../components/ui'
+import { useApp } from '../components/AppShell'
+import { UpdatePanel } from '../components/UpdatePanel'
+import { platform } from '../api/resources'
+import { useAsync } from '../api/useAsync'
+import type { DashboardSummary } from '../api/types'
+import { dateTimeLabel, moneyOf, monthYearLabel, num, plural, qtyOf } from '../lib/format'
+
+/**
+ * Écran d'accueil du téléphone : les chiffres qui décident la journée, les alertes qui demandent
+ * une action et les raccourcis vers les écrans de gestion. Il lit le même flux `/dashboard/summary/`
+ * que le tableau de bord du poste — aucune donnée n'est recalculée ni stockée à part.
+ */
+export default function Pilotage() {
+  const { branch, net, server, can } = useApp()
+  const navigate = useNavigate()
+  const view = useAsync(() => platform.dashboard(), [branch?.id])
+  const [updateOpen, setUpdateOpen] = useState(false)
+  const canUpdate = can('update.manage')
+
+  return (
+    <div className="mx-auto max-w-3xl space-y-4">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="min-w-0">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.09em] text-slate-500">
+            {branch ? `${branch.name} · ${branch.code}` : 'Périmètre groupe'}
+          </p>
+          <h2 className="mt-0.5 text-xl font-semibold tracking-tight text-slate-900 dark:text-white">
+            Pilotage de la pharmacie
+          </h2>
+        </div>
+        <div className="flex items-center gap-2">
+          <Badge tone={net === 'online' ? 'green' : net === 'error' ? 'red' : 'amber'}>
+            {net === 'online' ? (server?.edition === 'local' ? 'Moteur local prêt' : 'En ligne') : net === 'error' ? 'Moteur injoignable' : 'Hors-ligne'}
+          </Badge>
+          {canUpdate && (
+            <Button
+              size="sm"
+              variant={updateOpen ? 'secondary' : 'outline'}
+              icon={<Icon path={icons.upload} className="h-4 w-4" />}
+              aria-expanded={updateOpen}
+              onClick={() => setUpdateOpen((open) => !open)}
+            >
+              MAJ
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant="outline"
+            icon={<Icon path={icons.clock} className="h-4 w-4" />}
+            onClick={view.refetch}
+            disabled={view.loading}
+          >
+            {view.loading ? 'Actualisation…' : 'Actualiser'}
+          </Button>
+        </div>
+      </div>
+
+      {canUpdate && updateOpen && (
+        <UpdatePanel
+          canSettings={can('settings.manage')}
+          onOpenSettings={() => navigate('/app/parametres?tab=sync')}
+          onClose={() => setUpdateOpen(false)}
+        />
+      )}
+
+      {view.error && !view.data ? (
+        <Card>
+          <ErrorState message={view.error} onRetry={view.refetch} />
+        </Card>
+      ) : !view.data ? (
+        <Card title="Pilotage" subtitle="Chargement des chiffres du jour…">
+          <Skeleton rows={6} />
+        </Card>
+      ) : (
+        <Body data={view.data} can={can} onOpen={(to) => navigate(to)} stale={Boolean(view.error)} onRetry={view.refetch} />
+      )}
+
+      <InstallHint canSettings={can('settings.manage')} onOpen={() => navigate('/app/parametres?tab=sync')} />
+    </div>
+  )
+}
+
+function Body({
+  data,
+  can,
+  onOpen,
+  stale,
+  onRetry,
+}: {
+  data: DashboardSummary
+  can: (...codes: string[]) => boolean
+  onOpen: (to: string) => void
+  stale: boolean
+  onRetry: () => void
+}) {
+  const k = data.kpis
+  const series = data.sales.series
+  const maxSeries = Math.max(...series.map((d) => num(d.total)), 1)
+  const expiring = data.alerts.expiring_lots ?? []
+  const low = data.alerts.low_stock
+  const out = data.alerts.out_of_stock
+  const alertCount = expiring.length + low.length + out.length
+
+  const actions = [
+    { label: 'Nouvelle vente', to: '/app/pos', icon: icons.pos, codes: ['sale.create'], tone: 'bg-brand-700 text-white' },
+    { label: 'Stocks', to: '/app/stocks', icon: icons.stock, codes: ['stock.view'], tone: 'bg-white text-slate-800 dark:bg-white/5 dark:text-slate-100' },
+    { label: 'Produits', to: '/app/produits', icon: icons.box, codes: ['product.view'], tone: 'bg-white text-slate-800 dark:bg-white/5 dark:text-slate-100' },
+    { label: 'Achats', to: '/app/achats', icon: icons.truck, codes: ['supplier.manage', 'purchase.manage'], tone: 'bg-white text-slate-800 dark:bg-white/5 dark:text-slate-100' },
+    { label: 'Rapports', to: '/app/rapports', icon: icons.report, codes: ['report.view'], tone: 'bg-white text-slate-800 dark:bg-white/5 dark:text-slate-100' },
+    { label: 'Paramètres', to: '/app/parametres?tab=sync', icon: icons.settings, codes: ['settings.manage'], tone: 'bg-white text-slate-800 dark:bg-white/5 dark:text-slate-100' },
+  ].filter((action) => can(...action.codes))
+
+  return (
+    <>
+      {stale && (
+        <div className="flex items-center gap-2 border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+          <Icon path={icons.alert} className="h-4 w-4 shrink-0" />
+          Dernière actualisation échouée : chiffres peut-être anciens.
+          <Button size="sm" variant="secondary" className="ml-auto" onClick={onRetry}>
+            Réessayer
+          </Button>
+        </div>
+      )}
+
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        <PilotKpi label="CA du jour" value={moneyOf(k.sales_today)} caption={plural(k.sales_count_today, 'ticket')} tone="text-brand-700 dark:text-brand-300" />
+        <PilotKpi label="Espèces" value={moneyOf(k.cash_today)} caption={`Dépenses ${moneyOf(k.expenses_today)}`} tone="text-emerald-700 dark:text-emerald-300" />
+        <PilotKpi label="Stock faible" value={`${k.low_stock} réf.`} caption={plural(k.out_of_stock, 'rupture')} tone="text-amber-700 dark:text-amber-300" />
+        <PilotKpi label="Crédits clients" value={plural(k.debtors, 'client')} caption={plural(k.open_sessions, 'caisse ouverte', 'caisses ouvertes')} tone="text-slate-700 dark:text-slate-200" />
+      </div>
+
+      {actions.length > 0 && (
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+          {actions.map((action) => (
+            <button
+              key={action.to}
+              type="button"
+              onClick={() => onOpen(action.to)}
+              className={cx(
+                'flex min-h-16 items-center gap-3 border border-line px-3.5 py-3 text-left text-sm font-semibold transition active:scale-[0.98] dark:border-white/10',
+                action.tone,
+              )}
+            >
+              <Icon path={action.icon} className="h-5 w-5 shrink-0" />
+              <span>{action.label}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      <Card title="Ventes des 7 derniers jours" subtitle="Montants encaissés par jour, toutes caisses confondues.">
+        <div className="px-4 py-4">
+          <div className="flex h-32 items-end gap-1.5">
+            {series.map((day) => {
+              const height = Math.max((num(day.total) / maxSeries) * 100, 2)
+              return (
+                <div key={day.date} className="flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-1">
+                  <span className="text-[9px] font-semibold tabular-nums text-slate-400">{num(day.total) > 0 ? Math.round(num(day.total) / 1000) + 'k' : ''}</span>
+                  <div
+                    className={cx('w-full rounded-t-sm', num(day.total) > 0 ? 'bg-brand-600' : 'bg-slate-200 dark:bg-white/10')}
+                    style={{ height: `${height}%` }}
+                    title={`${day.label} : ${moneyOf(day.total)} · ${plural(day.count, 'ticket')}`}
+                  />
+                  <span className="text-[10px] font-medium text-slate-500">{day.label}</span>
+                </div>
+              )
+            })}
+          </div>
+          <p className="mt-3 text-xs text-slate-500">
+            Total sur la période : <span className="font-semibold text-slate-700 dark:text-slate-200">{moneyOf(series.reduce((sum, day) => sum + num(day.total), 0))}</span>
+          </p>
+        </div>
+      </Card>
+
+      <Card
+        title="Alertes"
+        subtitle={alertCount === 0 ? 'Aucune alerte de stock ou de péremption.' : `${alertCount} point${alertCount > 1 ? 's' : ''} à surveiller.`}
+        action={
+          can('stock.view') ? (
+            <Button size="sm" variant="outline" onClick={() => onOpen('/app/stocks')}>
+              Ouvrir les stocks
+            </Button>
+          ) : undefined
+        }
+      >
+        <div className="divide-y divide-slate-100 dark:divide-white/5">
+          {expiring.length === 0 && low.length === 0 && out.length === 0 && (
+            <Empty title="Rien à signaler" hint="Les seuils de stock et les péremptions à 30 jours sont calmes." />
+          )}
+          {expiring.slice(0, 6).map((lot) => (
+            <div key={`lot-${lot.lot}`} className="flex items-start gap-3 px-4 py-3">
+              <span className={cx('mt-0.5 shrink-0 px-1.5 py-0.5 text-[10px] font-bold uppercase', lot.days_left < 0 ? 'bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-200' : 'bg-amber-100 text-amber-800 dark:bg-amber-500/20 dark:text-amber-200')}>
+                {lot.days_left < 0 ? 'Périmé' : `${lot.days_left} j`}
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-semibold text-slate-800 dark:text-slate-100">{lot.product}</p>
+                <p className="text-[11px] text-slate-500">
+                  Lot {lot.code} · {monthYearLabel(lot.expiry_date)} · {qtyOf(lot.quantity)} en stock
+                </p>
+              </div>
+            </div>
+          ))}
+          {out.slice(0, 5).map((row) => (
+            <div key={`out-${row.branch}-${row.variant}`} className="flex items-start gap-3 px-4 py-3">
+              <span className="mt-0.5 shrink-0 bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-rose-700 dark:bg-rose-500/20 dark:text-rose-200">
+                Rupture
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-semibold text-slate-800 dark:text-slate-100">{row.product}</p>
+                <p className="text-[11px] text-slate-500">{row.sku} · {row.branch_name}</p>
+              </div>
+            </div>
+          ))}
+          {low.slice(0, 5).map((row) => (
+            <div key={`low-${row.branch}-${row.variant}`} className="flex items-start gap-3 px-4 py-3">
+              <span className="mt-0.5 shrink-0 bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-800 dark:bg-amber-500/20 dark:text-amber-200">
+                Stock bas
+              </span>
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-semibold text-slate-800 dark:text-slate-100">{row.product}</p>
+                <p className="text-[11px] text-slate-500">
+                  {row.sku} · {qtyOf(row.quantity)} / seuil {qtyOf(row.threshold)} · {row.branch_name}
+                </p>
+              </div>
+            </div>
+          ))}
+        </div>
+      </Card>
+
+      {data.sales.top_products.length > 0 && (
+        <Card title="Meilleures ventes de la période" subtitle="Classement par chiffre d'affaires sur 7 jours.">
+          <ol className="divide-y divide-slate-100 dark:divide-white/5">
+            {data.sales.top_products.slice(0, 5).map((item, index) => (
+              <li key={item.sku} className="flex items-center gap-3 px-4 py-2.5">
+                <span className="grid h-6 w-6 shrink-0 place-items-center bg-slate-100 text-[11px] font-bold text-slate-600 dark:bg-white/10 dark:text-slate-200">
+                  {index + 1}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-sm font-medium text-slate-800 dark:text-slate-100">{item.name}</p>
+                  <p className="text-[11px] text-slate-500">{item.sku} · {qtyOf(item.units)} vendus</p>
+                </div>
+                <span className="shrink-0 text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-200">{moneyOf(item.revenue)}</span>
+              </li>
+            ))}
+          </ol>
+        </Card>
+      )}
+
+      {data.recent_activity.length > 0 && (
+        <Card title="Dernières opérations" subtitle="Journal d'audit du périmètre actif.">
+          <ul className="divide-y divide-slate-100 dark:divide-white/5">
+            {data.recent_activity.slice(0, 6).map((entry) => (
+              <li key={entry.id} className="flex items-start justify-between gap-3 px-4 py-2.5 text-xs">
+                <div className="min-w-0">
+                  <p className="font-semibold text-slate-700 dark:text-slate-200">{entry.label}{entry.model ? ` · ${entry.model}` : ''}</p>
+                  <p className="text-[11px] text-slate-500">{entry.user || 'Système'}</p>
+                </div>
+                <span className="shrink-0 text-[11px] tabular-nums text-slate-400">{dateTimeLabel(entry.created_at)}</span>
+              </li>
+            ))}
+          </ul>
+        </Card>
+      )}
+    </>
+  )
+}
+
+function PilotKpi({ label, value, caption, tone }: { label: string; value: string; caption: string; tone: string }) {
+  return (
+    <div className="border border-line bg-white px-3.5 py-3 dark:border-white/10 dark:bg-slate-900">
+      <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-500">{label}</p>
+      <p className={cx('mt-1 break-words text-[22px] font-semibold leading-tight tabular-nums', tone)}>{value}</p>
+      <p className="mt-1 text-[11px] leading-snug text-slate-500">{caption}</p>
+    </div>
+  )
+}
+
+function InstallHint({ canSettings, onOpen }: { canSettings: boolean; onOpen: () => void }) {
+  const standalone =
+    typeof window !== 'undefined' &&
+    (window.matchMedia('(display-mode: standalone)').matches || Boolean((navigator as Navigator & { standalone?: boolean }).standalone))
+  const desktop = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+  if (standalone || desktop) return null
+  return (
+    <div className="border border-dashed border-brand-300 bg-brand-50/60 px-4 py-3 text-xs leading-relaxed text-brand-900 dark:border-brand-500/30 dark:bg-brand-500/10 dark:text-brand-100">
+      <p className="flex items-center gap-2 font-semibold">
+        <Icon path={icons.phone} className="h-4 w-4 shrink-0" />
+        Utiliser NetPharma+ sur le téléphone
+      </p>
+      <p className="mt-1.5">
+        Android : menu <span className="font-semibold">⋮</span> → <span className="font-semibold">Ajouter à l'écran d'accueil</span>.
+        iPhone : <span className="font-semibold">Partager</span> → <span className="font-semibold">Sur l'écran d'accueil</span>.
+        L'adresse HTTPS Tailscale donne une application installable qui fonctionne aussi hors-ligne.
+      </p>
+      {canSettings && (
+        <Button size="sm" variant="secondary" className="mt-2" onClick={onOpen}>
+          Configurer l'accès téléphone
+        </Button>
+      )}
+    </div>
+  )
+}

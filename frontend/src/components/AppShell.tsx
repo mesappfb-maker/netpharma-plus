@@ -1,0 +1,686 @@
+import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
+import { Badge, Icon, icons, cx, Button, ServerRemedy } from './ui'
+import { AlertsBell } from './AlertsBell'
+import { ScreenGuard } from './ScreenGuard'
+import { useAlerts } from '../lib/useAlerts'
+import { auth } from '../api/resources'
+import {
+  ensureServer,
+  MAX_ATTEMPTS,
+  network,
+  queue,
+  recoverJournal,
+  startSyncWatchdog,
+  sync,
+  type Net,
+  type ServerIdentity,
+} from '../api/client'
+import { outbox, type QueuedRequest } from '../api/offline'
+import { session, type BranchBrief, type SessionUser } from '../api/session'
+import { roleLabels, setCurrency } from '../lib/format'
+import { installEnterNavigation } from '../lib/enterNavigation'
+import { mediaUrl } from '../lib/media'
+import { purgeApiCache } from '../pwa'
+
+type AppState = {
+  user: SessionUser | null
+  branch: BranchBrief | null
+  setBranch: (b: BranchBrief) => void
+  theme: 'light' | 'dark'
+  toggleTheme: () => void
+  net: Net
+  /** Serveur effectivement joint (identité, édition, port) — découvert au démarrage et au retour du réseau. */
+  server: ServerIdentity | null
+  pendingSync: QueuedRequest[]
+  /** Écritures refusées par le serveur, sorties du jeu de la synchro automatique. */
+  quarantined: number
+  can: (...codes: string[]) => boolean
+  logout: () => void
+}
+
+const Ctx = createContext<AppState | null>(null)
+
+export const useApp = () => {
+  const ctx = useContext(Ctx)
+  if (!ctx) throw new Error('useApp doit être utilisé dans AppProvider')
+  return ctx
+}
+
+type NavItem = { to: string; label: string; icon: string; codes: string[] }
+
+/**
+ * Deux entrées restent directes — le tableau de bord et la caisse — puis tout le reste est rangé
+ * en sections dépliables : treize lignes d'un coup ne se lisent pas sur un poste étroit.
+ */
+const DIRECT: NavItem[] = [
+  { to: '/app/pilotage', label: 'Pilotage', icon: icons.phone, codes: [] },
+  { to: '/app/dashboard', label: 'Tableau de bord', icon: icons.dashboard, codes: [] },
+  { to: '/app/pos', label: 'Caisse (POS)', icon: icons.pos, codes: ['sale.create'] },
+]
+
+const GROUPS: { label: string; icon: string; items: NavItem[] }[] = [
+  {
+    label: 'Ventes & clients',
+    icon: icons.receipt,
+    items: [
+      { to: '/app/ventes', label: 'Ventes & retours', icon: icons.receipt, codes: ['sale.view'] },
+      { to: '/app/clients', label: 'Clients & crédit', icon: icons.users, codes: ['customer.view'] },
+    ],
+  },
+  {
+    label: 'Achats & stock',
+    icon: icons.truck,
+    items: [
+      { to: '/app/achats', label: 'Fournisseurs & achats', icon: icons.truck, codes: ['supplier.manage', 'purchase.manage'] },
+      { to: '/app/entrees', label: 'Entrées de stock', icon: icons.download, codes: ['purchase.manage'] },
+      { to: '/app/stocks', label: 'Stocks & transferts', icon: icons.stock, codes: ['stock.view'] },
+    ],
+  },
+  {
+    label: 'Catalogue',
+    icon: icons.box,
+    items: [
+      { to: '/app/produits', label: 'Produits', icon: icons.box, codes: ['product.view'] },
+      { to: '/app/categories', label: 'Rayons du catalogue', icon: icons.grid, codes: ['product.view'] },
+    ],
+  },
+  {
+    label: 'Fond de caisse & dépenses',
+    icon: icons.cash,
+    items: [
+      { to: '/app/caisse', label: 'Séances & fond de caisse', icon: icons.cash, codes: ['cash.view'] },
+      { to: '/app/depenses', label: 'Nouvelle dépense', icon: icons.expense, codes: ['expense.manage'] },
+    ],
+  },
+  {
+    label: 'Pilotage',
+    icon: icons.report,
+    items: [
+      { to: '/app/rapports', label: 'Rapports', icon: icons.report, codes: ['report.view'] },
+      { to: '/app/rapport-mensuel', label: 'Rapport mensuel', icon: icons.list, codes: ['report.view'] },
+      { to: '/app/parametres', label: 'Paramètres', icon: icons.settings, codes: ['settings.manage'] },
+    ],
+  },
+]
+
+/** Liste à plat : le titre de l'écran et le menu mobile cherchent un chemin, peu importe la section. */
+const NAV: NavItem[] = [...DIRECT, ...GROUPS.flatMap((group) => group.items)]
+
+const NET_LABEL: Record<Net, { text: string; tone: 'green' | 'amber' | 'red' | 'blue' }> = {
+  online: { text: 'En ligne', tone: 'green' },
+  syncing: { text: 'Enregistrement…', tone: 'blue' },
+  offline: { text: 'Hors-ligne', tone: 'amber' },
+  error: { text: 'Caisse indisponible', tone: 'red' },
+}
+
+/** Un incident d'écran se raconte avec le nom du menu, jamais avec « /app/entrees ». */
+const screenTitle = (path: string) => NAV.find((item) => item.to === path)?.label ?? 'Caisse'
+
+const initials = (name: string) =>
+  name
+    .split(' ')
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((part) => part[0]?.toUpperCase())
+    .join('')
+
+export function AppProvider({ children }: { children: ReactNode }) {
+  const [theme, setTheme] = useState<'light' | 'dark'>(session.user?.theme === 'dark' ? 'dark' : 'light')
+  const [user, setUser] = useState<SessionUser | null>(session.user)
+  const [branch, setBranchState] = useState<BranchBrief | null>(
+    session.user?.branches.find((b) => b.id === session.branchId) ?? session.user?.branches[0] ?? null,
+  )
+  const [net, setNet] = useState<Net>(network.state)
+  const [pendingSync, setPending] = useState<QueuedRequest[]>([])
+  const [server, setServer] = useState<ServerIdentity | null>(null)
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark')
+  }, [theme])
+
+  useEffect(() => {
+    setCurrency(branch?.currency_symbol)
+  }, [branch])
+
+  useEffect(
+    () =>
+      session.subscribe(() => {
+        const next = session.user
+        setUser(next)
+        setBranchState(next?.branches.find((b) => b.id === session.branchId) ?? next?.branches[0] ?? null)
+      }),
+    [],
+  )
+
+  useEffect(() => network.subscribe(setNet), [])
+
+  useEffect(() => {
+    void (async () => {
+      // On branche d'abord la caisse sur le serveur qui répond vraiment : le lanceur local a pu
+      // prendre le 8001 cette nuit, et une écriture partie vers le port d'un logiciel tiers serait
+      // perdue sans le moindre message d'erreur.
+      setServer(await ensureServer())
+      await outbox.init()
+      await recoverJournal()
+      if (outbox.pending > 0) await sync()
+    })()
+    startSyncWatchdog()
+    return outbox.subscribe(setPending)
+  }, [])
+
+  useEffect(() => {
+    if (net !== 'online') return
+    void ensureServer().then(setServer)
+  }, [net])
+
+  const value = useMemo<AppState>(
+    () => ({
+      user,
+      branch,
+      setBranch: (next: BranchBrief) => {
+        setBranchState(next)
+        session.setBranch(next.id)
+        void auth.switchBranch(next.id).catch(() => undefined)
+      },
+      theme,
+      toggleTheme: () => {
+        const next = theme === 'light' ? 'dark' : 'light'
+        setTheme(next)
+        if (session.user) session.setUser({ ...session.user, theme: next })
+        void auth.updateProfile({ theme: next }).catch(() => undefined)
+      },
+      net,
+      server,
+      pendingSync,
+      quarantined: pendingSync.filter((row) => row.attempts >= MAX_ATTEMPTS).length,
+      can: (...codes: string[]) => !codes.length || session.can(...codes),
+      logout: () => {
+        const refresh = session.refresh
+        session.clear()
+        purgeApiCache()
+        void auth.logout(refresh).catch(() => undefined)
+      },
+    }),
+    [user, branch, theme, net, server, pendingSync],
+  )
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>
+}
+
+/** Une ligne de menu : le badge de la file d'attente reste accroché à Paramètres. */
+function NavRow({ item, quarantined, child }: { item: NavItem; quarantined: number; child?: boolean }) {
+  return (
+    <NavLink
+      to={item.to}
+      className={({ isActive }) =>
+        cx(
+          'flex items-center gap-3 px-3 text-sm font-medium transition',
+          child ? 'py-2 pl-11 text-[13px]' : 'py-2.5',
+          child && 'border-l-2 border-slate-200/70 dark:border-white/10',
+          isActive
+            ? 'bg-brand-700 text-white'
+            : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/10',
+        )
+      }
+    >
+      <Icon path={item.icon} className="h-[18px] w-[18px]" />
+      {item.label}
+      {item.to === '/app/parametres' && quarantined > 0 && (
+        <span className="ml-auto bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold text-white">{quarantined}</span>
+      )}
+    </NavLink>
+  )
+}
+
+/** Section dépliable : le titre reste cliquable pour ne jamais cacher un écran derrière deux clics. */
+function NavGroup({
+  group,
+  open,
+  onToggle,
+  quarantined,
+}: {
+  group: { label: string; icon: string; items: NavItem[] }
+  open: boolean
+  onToggle: () => void
+  quarantined: number
+}) {
+  const location = useLocation()
+  const active = group.items.some((item) => item.to === location.pathname)
+  return (
+    <div>
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        className={cx(
+          'flex w-full items-center gap-3 px-3 py-2.5 text-sm font-semibold transition',
+          active
+            ? 'text-brand-700 dark:text-brand-200'
+            : 'text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-white/10',
+        )}
+      >
+        <Icon path={group.icon} className="h-[18px] w-[18px]" />
+        {group.label}
+        <Icon
+          path={icons.chevron}
+          className={cx('ml-auto h-4 w-4 text-slate-400 transition-transform', open && 'rotate-90')}
+        />
+      </button>
+      {open && (
+        <div className="space-y-0.5">
+          {group.items.map((item) => (
+            <NavRow key={item.to} item={item} quarantined={quarantined} child />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function Sidebar() {
+  const { branch, can, quarantined } = useApp()
+  const location = useLocation()
+  const groups = GROUPS.map((group) => ({ ...group, items: group.items.filter((n) => can(...n.codes)) })).filter(
+    (group) => group.items.length > 0,
+  )
+  // La section de l'écran affiché suit la navigation ; une seule section ouverte à la fois, sinon
+  // le menu redevient la longue liste que le gérant veut éviter.
+  const screenGroup = groups.find((group) => group.items.some((n) => location.pathname.startsWith(n.to)))?.label ?? null
+  const [open, setOpen] = useState<string | null>(screenGroup)
+  useEffect(() => setOpen(screenGroup), [screenGroup])
+
+  return (
+    <aside className="hidden w-[248px] shrink-0 flex-col border-r border-line bg-white px-3 py-4 lg:flex dark:border-white/10 dark:bg-slate-950">
+      <div className="mb-6 flex items-center gap-3 px-2">
+        {branch?.company_logo ? (
+          <img src={mediaUrl(branch.company_logo)} alt="" className="h-10 w-10 border border-line bg-white object-cover dark:border-white/10" />
+        ) : (
+          <img src="/icons/icon-192.png" alt="" className="h-10 w-10" />
+        )}
+        <div className="min-w-0">
+          <p className="truncate text-sm font-semibold leading-tight text-slate-900 dark:text-white">{branch?.company_name ?? 'NetPharma+'}</p>
+          <p className="text-[11px] tracking-wide text-slate-500">Gestion de la pharmacie</p>
+        </div>
+      </div>
+
+      <nav className="flex-1 space-y-1 overflow-y-auto">
+        {DIRECT.filter((n) => can(...n.codes)).map((item) => (
+          <NavRow key={item.to} item={item} quarantined={quarantined} />
+        ))}
+        {groups.map((group) => (
+          <NavGroup
+            key={group.label}
+            group={group}
+            open={open === group.label}
+            onToggle={() => setOpen(open === group.label ? null : group.label)}
+            quarantined={quarantined}
+          />
+        ))}
+      </nav>
+
+      <div className="mt-4 border border-slate-200 bg-slate-50 p-3 dark:border-white/10 dark:bg-white/5">
+        <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Branche active</p>
+        <p className="mt-1 text-sm font-bold text-slate-800 dark:text-slate-100">{branch?.name ?? 'Aucune branche'}</p>
+        <p className="text-xs text-slate-500">
+          {branch ? `${branch.code} · ${branch.company_name}` : 'Sélectionnez une branche'}
+        </p>
+        {branch && (
+          <Badge tone="slate" className="mt-2 capitalize">
+            {branch.business_type}
+          </Badge>
+        )}
+      </div>
+    </aside>
+  )
+}
+
+function Topbar() {
+  const { branch, setBranch, user, theme, toggleTheme, net, server, pendingSync, quarantined, can, logout } = useApp()
+  const navigate = useNavigate()
+  const location = useLocation()
+  const title = NAV.find((n) => location.pathname.startsWith(n.to))?.label ?? 'NetPharma+'
+  const [openBranches, setOpenBranches] = useState(false)
+  const branches = user?.branches ?? []
+  // La cloche n'affiche que des états vérifiés : la file sort du même tableau que le bandeau du bas,
+  // la caisse non ouverte vient du serveur, et les seuils de stock de l'écran Stocks.
+  const alerts = useAlerts({
+    branchId: branch?.id ?? null,
+    userId: user?.id ?? null,
+    net,
+    server,
+    queued: Math.max(pendingSync.length - quarantined, 0),
+    refused: quarantined,
+    may: { shift: can('cash.shift'), till: can('cash.manage'), close: can('cash.close'), stock: can('stock.view') },
+  })
+
+  return (
+    <header className="sticky top-0 z-30 flex flex-wrap items-center gap-2 border-b border-line bg-white px-3 py-2 sm:gap-3 sm:px-4 sm:py-2.5 dark:border-white/10 dark:bg-slate-950">
+      <div className="mr-auto min-w-0">
+        <h1 className="truncate text-[17px] font-semibold tracking-tight text-slate-900 dark:text-white">{title}</h1>
+        <p className="hidden text-[11px] uppercase tracking-[0.08em] text-slate-500 sm:block">
+          {new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
+        </p>
+      </div>
+
+      <div className="relative min-w-0">
+        <button
+          onClick={() => setOpenBranches((v) => !v)}
+          className="flex max-w-[46vw] items-center gap-2 border border-slate-300 bg-white px-2.5 py-1.5 text-sm font-semibold text-slate-700 transition hover:border-brand-500 sm:max-w-none sm:px-3 dark:border-white/10 dark:bg-white/5 dark:text-slate-200"
+        >
+          <span className="truncate">{branch?.name ?? 'Choisir une branche'}</span>
+          <span className="shrink-0 text-xs font-medium text-slate-400">{branch?.code}</span>
+        </button>
+        {openBranches && (
+          <div className="absolute right-0 mt-2 w-64 overflow-hidden border border-line bg-white p-1 shadow-xl dark:border-white/10 dark:bg-slate-900">
+            {branches.length === 0 && (
+              <p className="px-3 py-2 text-xs text-slate-500">Aucune branche sur ce compte.</p>
+            )}
+            {branches.map((b) => (
+              <button
+                key={b.id}
+                onClick={() => {
+                  setBranch(b)
+                  setOpenBranches(false)
+                }}
+                className={cx(
+                  'flex w-full items-center justify-between px-3 py-2 text-left text-sm transition hover:bg-slate-100 dark:hover:bg-white/10',
+                  b.id === branch?.id && 'bg-brand-50 dark:bg-brand-500/15',
+                )}
+              >
+                <span className="font-medium text-slate-700 dark:text-slate-200">{b.name}</span>
+                <span className="text-xs text-slate-400">{b.code}</span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="group relative flex items-center gap-2">
+        <span
+          title={
+            net === 'online'
+              ? server?.edition === 'local'
+                ? 'Caisse sur ce poste — connexion active'
+                : 'Caisse reconnectée'
+              : 'État de la connexion'
+          }
+          className="border border-slate-300 px-2 py-1.5 dark:border-white/10"
+        >
+          <Icon path={icons.wifi} className={cx('h-4 w-4', net === 'online' ? 'text-emerald-500' : 'text-amber-500')} />
+        </span>
+        {pendingSync.length > 0 && (
+          <Badge tone="amber" className="mr-1">
+            {pendingSync.length} en file
+          </Badge>
+        )}
+        {/* Le texte ne prend de la place dans l'en-tête que lorsqu'on pose la souris dessus. */}
+        <span className="pointer-events-none absolute left-0 top-full z-40 mt-1 hidden whitespace-nowrap border border-line bg-white px-3 py-2 text-xs font-semibold shadow-lg group-hover:block group-focus-within:block dark:border-white/10 dark:bg-slate-900 dark:text-slate-100">
+          {net === 'online' && server?.edition === 'local' ? 'Moteur local prêt' : NET_LABEL[net].text}
+        </span>
+      </div>
+
+      <AlertsBell
+        alerts={alerts.alerts}
+        blocking={alerts.blocking}
+        onOpen={alerts.refresh}
+        restarting={alerts.restarting}
+        restartMessage={alerts.restartMessage}
+        restart={() => void alerts.restart()}
+      />
+
+      <button
+        onClick={toggleTheme}
+        className="border border-slate-300 p-1.5 text-slate-500 transition hover:text-slate-800 dark:border-white/10 dark:text-slate-300"
+        title={theme === 'light' ? 'Passer en thème sombre' : 'Passer en thème clair'}
+      >
+        <Icon path={theme === 'light' ? icons.moon : icons.sun} className="h-4 w-4" />
+      </button>
+
+      <div className="flex items-center gap-2 border border-slate-300 px-2 py-1 dark:border-white/10">
+        <span className="grid h-7 w-7 place-items-center bg-slate-800 text-xs font-bold text-white dark:bg-slate-700">
+          {initials(user?.full_name ?? '')}
+        </span>
+        <div className="hidden text-left sm:block">
+          <p className="text-xs font-bold text-slate-700 dark:text-slate-200">{user?.full_name}</p>
+          <p className="text-[10px] text-slate-400">
+            {user?.is_super_admin ? 'Propriétaire' : roleLabels(user?.roles ?? []) || 'Utilisateur'}
+          </p>
+        </div>
+        <button
+          onClick={() => {
+            logout()
+            navigate('/login')
+          }}
+          className="ml-1 p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10"
+          title="Se déconnecter"
+        >
+          <Icon path={icons.logout} className="h-4 w-4" />
+        </button>
+      </div>
+    </header>
+  )
+}
+export function MobileNav() {
+  const { can } = useApp()
+  return (
+    <nav
+      aria-label="Navigation principale"
+      className="flex gap-1 overflow-x-auto border-b border-slate-200 bg-white px-2 py-2 [scrollbar-width:none] sm:px-3 lg:hidden dark:border-white/10 dark:bg-slate-950/70 [&::-webkit-scrollbar]:hidden"
+    >
+      {NAV.filter((n) => can(...n.codes)).map((n) => (
+        <NavLink
+          key={n.to}
+          to={n.to}
+          className={({ isActive }) =>
+            cx(
+              'flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-semibold',
+              isActive ? 'bg-brand-700 text-white' : 'text-slate-600 dark:text-slate-300',
+            )
+          }
+        >
+          <Icon path={n.icon} className="h-4 w-4" />
+          {n.label}
+        </NavLink>
+      ))}
+    </nav>
+  )
+}
+
+const TONE: Record<string, string> = {
+  info: 'bg-brand-500/12 text-brand-900 dark:text-brand-100',
+  neutral: 'bg-slate-200/70 text-slate-700 dark:bg-white/8 dark:text-slate-200',
+  warn: 'bg-amber-500/16 text-amber-900 dark:text-amber-100',
+  bad: 'bg-rose-500/16 text-rose-800 dark:text-rose-100',
+  done: 'bg-emerald-500/16 text-emerald-900 dark:text-emerald-100',
+}
+
+const clock = (at: number) => new Date(at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })
+
+/**
+ * Bandeau de statut : il vit EN BAS de l'écran. Une file qui attend ou un serveur local tombé
+ * sont l'état normal d'une caisse, pas une alarme — le rouge est réservé à ce qui bloque vraiment
+ * la vente (dans la fenêtre de caisse) ou à un poste qui ne parle pas au bon serveur (ici, en haut).
+ */
+function SyncBar() {
+  const { net, pendingSync, quarantined } = useApp()
+  const navigate = useNavigate()
+  const last = queue.last
+  const justSent = useRef(0)
+  const [celebrate, setCelebrate] = useState(0)
+
+  useEffect(() => {
+    if (!last || last.at === justSent.current) return
+    justSent.current = last.at
+    // Une synchro réussie il y a deux heures ne doit pas se rejouer à chaque ouverture de la caisse.
+    if (last.sent > 0 && Date.now() - last.at < 30_000) {
+      setCelebrate(last.sent)
+      const timer = window.setTimeout(() => setCelebrate(0), 12_000)
+      return () => window.clearTimeout(timer)
+    }
+  }, [last])
+
+  if (celebrate > 0) {
+    return (
+      <StatusBar tone="done" icon={icons.check}>
+        Envoi terminé — {celebrate} écriture{celebrate > 1 ? 's' : ''} enregistrée{celebrate > 1 ? 's' : ''} sur ce poste
+      </StatusBar>
+    )
+  }
+
+  if (quarantined > 0) {
+    return (
+      <StatusBar tone="warn" icon={icons.alert}>
+        {quarantined} écriture{quarantined > 1 ? 's' : ''} refusée{quarantined > 1 ? 's' : ''} par la caisse : elles ne
+        repartiront pas toutes seules. La cause est écrite dans la file.
+        <Button size="sm" variant="secondary" className="ml-auto" onClick={() => navigate('/app/parametres')}>
+          Ouvrir la file
+        </Button>
+      </StatusBar>
+    )
+  }
+
+  if (net === 'syncing') {
+    return (
+      <StatusBar tone="info" icon={icons.clock}>
+        Enregistrement en cours — {pendingSync.length} écriture{pendingSync.length > 1 ? 's' : ''}
+      </StatusBar>
+    )
+  }
+
+  if (pendingSync.length > 0) {
+    return (
+      <StatusBar tone={net === 'error' ? 'warn' : 'neutral'} icon={icons.wifi}>
+        {net === 'error'
+          ? `Le moteur de la caisse ne répond pas — ${pendingSync.length} vente${pendingSync.length > 1 ? 's' : ''} gardée${pendingSync.length > 1 ? 's' : ''} sur ce poste, rien n’est perdu`
+          : `${pendingSync.length} vente${pendingSync.length > 1 ? 's' : ''} attendent d’être enregistrées · la caisse continue de vendre`}
+        {last ? ` · dernier envoi : ${clock(last.at)}` : ''}
+        <Button size="sm" variant="secondary" className="ml-auto" onClick={() => void sync()}>
+          Envoyer maintenant
+        </Button>
+      </StatusBar>
+    )
+  }
+
+  if (net === 'error') {
+    return (
+      <StatusBar tone="warn" icon={icons.alert}>
+        {queue.needsRelogin
+          ? 'Session du poste expirée : reconnectez-vous pour reprendre l’envoi.'
+          : 'Le moteur de la caisse ne répond pas sur ce poste. Vos ventes du jour restent enregistrées ici et repartiront seules à son retour — la caisse continue de vendre.'}
+        {queue.needsRelogin ? (
+          <Button
+            size="sm"
+            variant="secondary"
+            className="ml-auto"
+            onClick={() => {
+              navigate('/login')
+            }}
+          >
+            Reconnecter le poste
+          </Button>
+        ) : (
+          <span className="ml-auto">
+            <ServerRemedy />
+          </span>
+        )}
+      </StatusBar>
+    )
+  }
+
+  if (net === 'offline') {
+    return (
+      <StatusBar tone="neutral" icon={icons.wifi}>
+        Poste hors-ligne — les ventes sont enregistrées sur ce poste et partiront seules dès son retour.
+      </StatusBar>
+    )
+  }
+
+  return null
+}
+
+function StatusBar({
+  tone,
+  icon,
+  children,
+}: {
+  tone: keyof typeof TONE
+  icon: string
+  children: ReactNode
+}) {
+  return (
+    <div
+      className={cx(
+        'flex flex-wrap items-center gap-x-3 gap-y-2 border-t px-4 py-2 text-xs font-semibold',
+        TONE[tone],
+      )}
+    >
+      <span className="flex items-center gap-2">
+        <Icon path={icon} className="h-4 w-4 shrink-0" />
+      </span>
+      {children}
+    </div>
+  )
+}
+
+/** Le poste pointe sur un serveur qui répond mais qui n'est pas NetPharma+ : aucune vente ne doit partir là. */
+function IncompatibleServerBar({ label }: { label: string }) {
+  const navigate = useNavigate()
+  return (
+    <div className="flex flex-wrap items-center gap-3 bg-rose-600 px-4 py-2 text-xs font-bold text-white">
+      <Icon path={icons.alert} className="h-4 w-4 shrink-0" />
+      <span>
+        Un autre logiciel occupe l’adresse de la caisse ({label}) : les ventes ne peuvent pas y être envoyées.
+        Relancez NetPharma+ ; si le message revient, redémarrez le PC.
+      </span>
+      <Button
+        size="sm"
+        variant="secondary"
+        className="ml-auto"
+        onClick={() => navigate('/app/parametres')}
+      >
+        Ouvrir les paramètres
+      </Button>
+    </div>
+  )
+}
+
+export function AppShell() {
+  const { branch, server } = useApp()
+  const location = useLocation()
+  const mainRef = useRef<HTMLElement>(null)
+  // Changer d'écran doit rendre le haut de la page : sinon le caissier arrive au milieu d'un
+  // formulaire parce que l'écran précédent était défilé.
+  useEffect(() => {
+    mainRef.current?.scrollTo({ top: 0 })
+  }, [location.pathname])
+  // Entrée passe au champ suivant dans toute la gestion. Login, activation et choix d'une
+  // branche restent hors du AppShell : leur Entrée valide le formulaire, comme avant.
+  useEffect(() => installEnterNavigation(), [])
+  // Un serveur joint qui n'est pas NetPharma+ est le seul cas où l'on écrit en HAUT et en ROUGE :
+  // aucune vente ne doit partir là, la caisse doit s'arrêter avant d'encaisser.
+  const foreign = server && server.reachable && !server.ours ? server.product || 'réponse inconnue' : null
+
+  return (
+    <div className="flex h-full bg-paper text-slate-900 dark:bg-slate-950 dark:text-slate-100">
+      <Sidebar />
+      <div className="flex min-w-0 flex-1 flex-col">
+        {foreign && <IncompatibleServerBar label={foreign} />}
+        <Topbar />
+        <MobileNav />
+        {!branch && (
+          <div className="flex items-center gap-2 bg-brand-500/15 px-4 py-2 text-xs font-semibold text-brand-800 dark:text-brand-200">
+            <Icon path={icons.alert} className="h-4 w-4" />
+            Aucune branche active : sélectionnez-en une pour charger vos données.
+          </div>
+        )}
+        <main ref={mainRef} className="flex-1 overflow-y-auto p-3 sm:p-4 lg:p-6">
+          <ScreenGuard screen={location.pathname} title={screenTitle(location.pathname)}>
+            <Outlet />
+          </ScreenGuard>
+        </main>
+        <SyncBar />
+      </div>
+    </div>
+  )
+}

@@ -1,0 +1,637 @@
+"""Authentication endpoints and user / role management."""
+
+from urllib.parse import urlencode
+
+from django.conf import settings
+from django.contrib.auth import update_session_auth_hash
+from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
+from django.core.mail import send_mail
+from django.db import transaction
+from django.db.models import Q
+from django.utils import timezone
+from rest_framework import status, viewsets
+from rest_framework.decorators import action, throttle_scope
+from rest_framework.exceptions import ValidationError as DRFValidationError
+from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.response import Response
+from rest_framework.views import APIView
+from rest_framework_simplejwt.exceptions import TokenError
+from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.views import TokenRefreshView
+
+from accounts.models import LoginLog, Role, User, generate_temporary_password
+from branches.models import Branch
+from accounts.serializers import (
+    BranchBriefSerializer,
+    LoginLogSerializer,
+    LoginSerializer,
+    PasswordChangeSerializer,
+    PasswordResetConfirmSerializer,
+    PasswordResetRequestSerializer,
+    PinLoginSerializer,
+    RoleSerializer,
+    SystemRoleImportSerializer,
+    UserCreateSerializer,
+    UserSerializer,
+    UserSessionSerializer,
+    UserUpdateSerializer,
+)
+from audit.services import record_audit
+from core import permission_codes as pc
+from core.branch_scope import get_allowed_branch_ids, get_allowed_company_ids
+from core.exceptions import BusinessRuleViolation, InsufficientPermissions
+from core.mixins import AuditedModelMixin
+from core.pagination import DefaultPagination
+from core.permissions import IsActiveUser, IsSuperAdmin, RolePermission, ScopedDataAccess
+
+
+def session_payload(user):
+    return {
+        "user": UserSessionSerializer(user).data,
+        "requires_branch_selection": user.default_branch_id is None
+        and user.branches.filter(is_active=True).exists(),
+    }
+
+
+@throttle_scope("login")
+class LoginView(APIView):
+    """Password login: returns a JWT pair plus the session description."""
+
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = LoginSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        tokens = serializer.issue_tokens()
+        user = serializer.user
+        LoginLog.objects.create(
+            user=user,
+            identifier=serializer.validated_data["identifier"],
+            method="password",
+            success=True,
+            ip_address=request.META.get("REMOTE_ADDR"),
+            user_agent=request.META.get("HTTP_USER_AGENT", "")[:255],
+        )
+        record_audit(action="login", request=request, user=user, model_name="User", object_id=user.pk)
+        return Response({**tokens, **session_payload(user)})
+
+
+class RefreshView(TokenRefreshView):
+    """Un jeton de rafraîchissement peut désigner un compte absent de la base courante : le poste a
+    été branché sur une autre installation ou la base a été réinitialisée. simplejwt laisse alors
+    monter un ``User.DoesNotExist`` en 500 ; la caisse a besoin d'un 401 pour redemander la connexion.
+    """
+
+    def post(self, request, *args, **kwargs):
+        try:
+            return super().post(request, *args, **kwargs)
+        except User.DoesNotExist:
+            return Response(
+                {"detail": "Le compte de ce poste n'existe plus sur ce serveur : reconnectez-vous."},
+                status=status.HTTP_401_UNAUTHORIZED,
+            )
+
+
+@throttle_scope("pin")
+class PinLoginView(APIView):
+    """Fast cashier login at the register with a numeric PIN."""
+
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = PinLoginSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        tokens = serializer.issue_tokens()
+        user = serializer.user
+        record_audit(
+            action="pin_login",
+            request=request,
+            user=user,
+            branch=user.default_branch,
+            model_name="User",
+            object_id=user.pk,
+        )
+        return Response({**tokens, **session_payload(user)})
+
+
+@throttle_scope("sensitive")
+class PinOperatorView(APIView):
+    """Les visages de l'écran de caisse. Personne n'est encore connecté au premier ticket du jour,
+    donc cette liste est publique : elle ne montre que le prénom, le poste et la branche des comptes
+    qui ont un code PIN. Aucun e-mail, aucun téléphone, aucun PIN n'en sort."""
+
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+        queryset = (
+            User.objects.filter(is_active=True)
+            .exclude(pin_hash="")
+            .select_related("default_branch")
+            .order_by("full_name", "id")
+        )
+        branch_id = request.query_params.get("branch")
+        if branch_id:
+            company_id = Branch.objects.filter(pk=branch_id).values_list("company_id", flat=True).first()
+            if company_id is None:
+                return Response({"results": []})
+            queryset = queryset.filter(branches__id=branch_id, branches__company_id=company_id)
+        else:
+            # Sans magasin précisé, l'écran PIN n'a aucun moyen de savoir à quelle entreprise il
+            # appartient : on se limite à l'entreprise du magasin principal de l'installation.
+            # Sinon un poste afficherait les opérateurs de toutes les entreprises hébergées.
+            company_id = Branch.objects.filter(is_main=True).values_list("company_id", flat=True).first()
+            queryset = queryset.filter(branches__company_id=company_id) if company_id else queryset.none()
+        queryset = queryset.distinct()
+        results = [
+            {
+                "id": user.pk,
+                "name": (user.full_name or user.login_identifier or "Opérateur").strip(),
+                "job_title": user.job_title or "",
+                "branch": user.default_branch.name if user.default_branch_id else "",
+            }
+            for user in queryset[:12]
+        ]
+        return Response({"results": results})
+
+
+class LogoutView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        refresh = request.data.get("refresh")
+        if refresh:
+            try:
+                RefreshToken(refresh).blacklist()
+            except TokenError:
+                pass
+        record_audit(action="logout", request=request, model_name="User", object_id=request.user.pk)
+        return Response({"status": "logged_out"})
+
+
+class MeView(APIView):
+    permission_classes = [IsAuthenticated, IsActiveUser]
+
+    def get(self, request):
+        return Response(UserSessionSerializer(request.user).data)
+
+    def patch(self, request):
+        allowed = {"full_name", "phone", "language", "theme", "avatar_url"}
+        data = {key: value for key, value in request.data.items() if key in allowed}
+        serializer = UserSerializer(request.user, data=data, partial=True, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(UserSessionSerializer(request.user).data)
+
+
+class SwitchBranchView(APIView):
+    """Validate and activate a branch for the session; returns its configuration."""
+
+    permission_classes = [IsAuthenticated, IsActiveUser]
+
+    def post(self, request):
+        from branches.models import Branch
+
+        try:
+            branch_id = int(request.data.get("branch"))
+        except (TypeError, ValueError):
+            return Response(
+                {"error": {"code": "invalid_branch", "message": "Branche invalide.", "details": []}}, status=400
+            )
+        if branch_id not in get_allowed_branch_ids(request.user):
+            raise InsufficientPermissions("Cette branche ne fait pas partie de votre périmètre.")
+        branch = Branch.objects.select_related("company").filter(id=branch_id, is_active=True).first()
+        if branch is None:
+            return Response(
+                {"error": {"code": "not_found", "message": "Branche introuvable.", "details": []}}, status=404
+            )
+        if request.user.default_branch_id != branch.id:
+            request.user.default_branch = branch
+            request.user.save(update_fields=["default_branch"])
+        record_audit(
+            action="update",
+            request=request,
+            branch=branch,
+            model_name="Session",
+            reason="Sélection de branche active",
+        )
+        return Response({"branch": BranchBriefSerializer(branch).data})
+
+
+class BranchListView(APIView):
+    permission_classes = [IsAuthenticated, IsActiveUser]
+
+    def get(self, request):
+        qs = Branch.objects.select_related("company").filter(is_active=True)
+        if not request.user.is_super_admin:
+            qs = qs.filter(id__in=request.user.branches.values_list("id", flat=True))
+        return Response({"results": BranchBriefSerializer(qs.order_by("company__name", "name"), many=True).data})
+
+
+@throttle_scope("password_reset")
+class ForgotPasswordView(APIView):
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = PasswordResetRequestSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        raw_token, user = serializer.get_reset_token()
+        if raw_token and user:
+            # Le frontend utilise un HashRouter : sans le « # », le lien ouvrirait une route
+            # inexistante côté serveur et le jeton serait perdu avant d'atteindre React.
+            query = urlencode({"token": raw_token})
+            reset_url = f"{settings.FRONTEND_BASE_URL.rstrip('/')}/#/reset-password?{query}"
+            send_mail(
+                subject="Réinitialisation de votre mot de passe NetPharma+",
+                message=f"Utilisez ce lien pour choisir un nouveau mot de passe : {reset_url}",
+                from_email=settings.DEFAULT_FROM_EMAIL,
+                recipient_list=[user.email],
+                fail_silently=True,
+            )
+        # Réponse identique que le compte existe, ait un e-mail ou non : pas d'énumération.
+        return Response({"sent": True}, status=status.HTTP_200_OK)
+
+
+@throttle_scope("password_reset")
+class ResetPasswordView(APIView):
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = PasswordResetConfirmSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response({"status": "password_changed"})
+
+
+class ChangePasswordView(APIView):
+    permission_classes = [IsAuthenticated, IsActiveUser]
+
+    def post(self, request):
+        serializer = PasswordChangeSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        user = serializer.save()
+        update_session_auth_hash(request, user)
+        return Response({"status": "password_changed"})
+
+
+class PermissionCatalogView(APIView):
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        rows = [{"code": code, "label": label} for code, label in sorted(pc.ALL_PERMISSIONS.items())]
+        return Response({"results": rows})
+
+
+class UserViewSet(AuditedModelMixin, viewsets.ModelViewSet):
+    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission, ScopedDataAccess]
+    required_permissions = {
+        "GET": pc.USER_VIEW,
+        "POST": pc.USER_MANAGE,
+        "PUT": pc.USER_MANAGE,
+        "PATCH": pc.USER_MANAGE,
+        "DELETE": pc.USER_MANAGE,
+    }
+    filterset_fields = ["is_active", "is_super_admin", "branches", "default_branch"]
+    search_fields = ["email", "full_name", "phone", "username"]
+    ordering_fields = ["full_name", "email", "date_joined", "last_login"]
+    pagination_class = DefaultPagination
+    audit_model_label = "User"
+    scope_by = "none"
+
+    @staticmethod
+    def _audit_snapshot(user):
+        """Champs de compte journalisables, jamais un mot de passe ni un hash de PIN."""
+        return {
+            "full_name": user.full_name,
+            "job_title": user.job_title,
+            "phone": user.phone,
+            "email": user.email,
+            "is_active": user.is_active,
+            "is_super_admin": user.is_super_admin,
+            "default_branch": user.default_branch_id,
+            "branches": sorted(user.branches.values_list("id", flat=True)),
+            "roles": sorted(user.role_assignments.values_list("role__slug", flat=True)),
+            "has_pin": bool(user.pin_hash),
+        }
+
+    @staticmethod
+    def _audit_place(user):
+        branch = user.default_branch if user.default_branch_id else None
+        return {"branch": branch, "company": branch.company if branch is not None else None}
+
+    def _ensure_can_manage(self, target):
+        """On ne gère pas un compte plus fort que soi : ni super-admin, ni détenteur de droits exclusifs."""
+        actor = self.request.user
+        if actor.is_super_admin:
+            return
+        if target.is_super_admin:
+            raise InsufficientPermissions("Seul un super-administrateur peut modifier un compte super-administrateur.")
+        if not set(target.permission_codes()) <= set(actor.permission_codes()):
+            raise InsufficientPermissions(
+                "Ce compte détient des droits que vous ne détenez pas : modification refusée."
+            )
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        self.perform_create(serializer)
+        payload = dict(serializer.data)
+        if serializer.generated_password:
+            # Affiché une seule fois, à la personne qui vient d'ouvrir le compte.
+            payload["temporary_password"] = serializer.generated_password
+        return Response(payload, status=status.HTTP_201_CREATED, headers=self.get_success_headers(payload))
+
+    def perform_create(self, serializer):
+        with transaction.atomic():
+            user = serializer.save()
+            record_audit(
+                request=self.request,
+                action="create",
+                model_name="User",
+                object_id=user.pk,
+                reason="Création d'un compte",
+                changes={"account": self._audit_snapshot(user)},
+                **self._audit_place(user),
+            )
+
+    def perform_update(self, serializer):
+        before = self._audit_snapshot(serializer.instance)
+        with transaction.atomic():
+            user = serializer.save()
+            after = self._audit_snapshot(user)
+            diff = {
+                key: {"before": before.get(key), "after": after.get(key)}
+                for key in after
+                if before.get(key) != after.get(key)
+            }
+            if diff:
+                record_audit(
+                    request=self.request,
+                    action="update",
+                    model_name="User",
+                    object_id=user.pk,
+                    reason="Modification d'un compte",
+                    changes=diff,
+                    **self._audit_place(user),
+                )
+
+    def get_queryset(self):
+        qs = User.objects.select_related("default_branch").prefetch_related(
+            "branches", "role_assignments__role"
+        )
+        user = self.request.user
+        if user.is_super_admin:
+            return qs
+        allowed = set(get_allowed_branch_ids(user))
+        return qs.filter(branches__id__in=allowed).distinct()
+
+    def get_serializer_class(self):
+        if self.action == "create":
+            return UserCreateSerializer
+        if self.action in {"update", "partial_update"}:
+            return UserUpdateSerializer
+        return UserSerializer
+
+    def get_object(self):
+        obj = super().get_object()
+        user = self.request.user
+        if not user.is_super_admin and obj.pk != user.pk:
+            if not set(obj.branches.values_list("id", flat=True)) & set(get_allowed_branch_ids(user)):
+                raise InsufficientPermissions("Cet utilisateur est hors de votre périmètre.")
+        if self.action != "retrieve":
+            self._ensure_can_manage(obj)
+        return obj
+
+    def perform_destroy(self, instance):
+        self._ensure_can_manage(instance)
+        if instance.is_super_admin and not self.request.user.is_super_admin:
+            raise InsufficientPermissions("Seul un super-administrateur peut désactiver un pair.")
+        if instance.pk == self.request.user.pk:
+            raise InsufficientPermissions("Vous ne pouvez pas désactiver votre propre compte.")
+        instance.is_active = False
+        instance.deleted_at = timezone.now()
+        instance.save(update_fields=["is_active", "deleted_at"])
+        record_audit(
+            request=self.request,
+            action="archive",
+            model_name="User",
+            object_id=instance.pk,
+            reason="Désactivation de compte",
+            changes={"is_active": {"before": True, "after": False}},
+            **self._audit_place(instance),
+        )
+
+    @action(detail=True, methods=["post"], url_path="set-pin", required_permissions=pc.USER_MANAGE)
+    def set_pin(self, request, pk=None):
+        user = self.get_object()
+        had_pin = bool(user.pin_hash)
+        pin = str(request.data.get("pin", ""))
+        try:
+            user.set_pin(pin)
+        except ValueError as exc:
+            return Response(
+                {"error": {"code": "invalid_pin", "message": str(exc), "details": []}}, status=400
+            )
+        user.save()
+        record_audit(
+            request=request,
+            action="update",
+            model_name="User",
+            object_id=user.pk,
+            reason="PIN caisse défini",
+            changes={"has_pin": {"before": had_pin, "after": True}},
+            **self._audit_place(user),
+        )
+        return Response({"status": "pin_set"})
+
+    @action(detail=True, methods=["post"], required_permissions=pc.USER_MANAGE)
+    def reset_password(self, request, pk=None):
+        user = self.get_object()
+        provided = request.data.get("password") or None
+        if provided:
+            try:
+                validate_password(provided, user)
+            except DjangoValidationError as exc:
+                raise DRFValidationError({"password": list(exc.messages)})
+            new_password = provided
+        else:
+            new_password = generate_temporary_password()
+        previous_changed_at = user.password_changed_at
+        user.set_password(new_password)
+        user.must_change_password = True
+        user.password_changed_at = timezone.now()
+        user.failed_login_attempts = 0
+        user.login_locked_until = None
+        user.save(
+            update_fields=[
+                "password",
+                "must_change_password",
+                "password_changed_at",
+                "failed_login_attempts",
+                "login_locked_until",
+            ]
+        )
+        record_audit(
+            request=request,
+            action="password_reset",
+            model_name="User",
+            object_id=user.pk,
+            reason="Réinitialisation par un gestionnaire",
+            changes={
+                "password_changed_at": {
+                    "before": previous_changed_at.isoformat() if previous_changed_at else None,
+                    "after": user.password_changed_at.isoformat(),
+                }
+            },
+            **self._audit_place(user),
+        )
+        return Response({"status": "password_reset", "temporary_password": new_password})
+
+    @action(detail=True, methods=["post"], required_permissions=pc.USER_MANAGE)
+    def restore(self, request, pk=None):
+        user = self.get_object()
+        user.is_active = True
+        user.deleted_at = None
+        user.save(update_fields=["is_active", "deleted_at"])
+        record_audit(
+            request=request,
+            action="update",
+            model_name="User",
+            object_id=user.pk,
+            reason="Réactivation",
+            changes={"is_active": {"before": False, "after": True}},
+            **self._audit_place(user),
+        )
+        return Response(UserSerializer(user, context={"request": request}).data)
+
+
+class RoleViewSet(viewsets.ModelViewSet):
+    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission, ScopedDataAccess]
+    serializer_class = RoleSerializer
+    required_permissions = {
+        "GET": [pc.ROLE_MANAGE, pc.USER_VIEW, pc.USER_MANAGE],
+        "POST": pc.ROLE_MANAGE,
+        "PUT": pc.ROLE_MANAGE,
+        "PATCH": pc.ROLE_MANAGE,
+        "DELETE": pc.ROLE_MANAGE,
+        "*": pc.ROLE_MANAGE,
+    }
+    queryset = Role.objects.select_related("company").order_by("name")
+    filterset_fields = ["company", "is_active", "is_system"]
+    search_fields = ["name", "slug", "description"]
+    pagination_class = DefaultPagination
+    audit_model_label = "Role"
+    scope_by = "none"
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        user = self.request.user
+        if user.is_super_admin:
+            return qs
+        company_ids = get_allowed_company_ids(user)
+        # Les rôles globaux restent lisibles pour l'écran des rôles, mais seul un
+        # super-administrateur peut les modifier ou les archiver. Un gestionnaire ne peut agir
+        # que sur les rôles personnalisés de ses propres entreprises.
+        if self.action in {"update", "partial_update", "destroy"}:
+            return qs.filter(company_id__in=company_ids, is_system=False)
+        return qs.filter(Q(company_id__in=company_ids) | Q(company__isnull=True))
+
+    @staticmethod
+    def _role_audit_data(role):
+        return {
+            "name": role.name,
+            "description": role.description,
+            "is_active": role.is_active,
+            "company": role.company_id,
+            "permissions": sorted(role.effective_permissions()),
+        }
+
+    def perform_create(self, serializer):
+        with transaction.atomic():
+            role = serializer.save()
+            data = self._role_audit_data(role)
+            record_audit(
+                action="role_changed",
+                request=self.request,
+                company=role.company,
+                model_name="Role",
+                object_id=role.pk,
+                reason=f"Création du rôle {role.name}",
+                changes={
+                    "name": role.name,
+                    "slug": role.slug,
+                    "company": role.company_id,
+                    "is_active": role.is_active,
+                    "permissions": {"before": [], "after": data["permissions"]},
+                },
+            )
+
+    def perform_update(self, serializer):
+        before = self._role_audit_data(serializer.instance)
+        with transaction.atomic():
+            role = serializer.save()
+            after = self._role_audit_data(role)
+            diff = {key: {"before": before[key], "after": after[key]} for key in after if before[key] != after[key]}
+            if diff:
+                record_audit(
+                    action="role_changed",
+                    request=self.request,
+                    company=role.company,
+                    model_name="Role",
+                    object_id=role.pk,
+                    reason=f"Modification du rôle {role.name}",
+                    changes=diff,
+                )
+
+    def perform_destroy(self, instance):
+        if instance.is_system:
+            raise InsufficientPermissions("Un rôle système ne peut pas être supprimé.")
+        if instance.user_assignments.exists():
+            raise BusinessRuleViolation(
+                f"Le rôle « {instance.name} » est encore attribué à des utilisateurs : réaffectez-les avant de l'archiver."
+            )
+        before = instance.is_active
+        instance.is_active = False
+        instance.save(update_fields=["is_active"])
+        record_audit(
+            request=self.request,
+            action="archive",
+            company=instance.company,
+            model_name="Role",
+            object_id=instance.pk,
+            reason=f"Archivage du rôle {instance.name}",
+            changes={"is_active": {"before": before, "after": False}},
+        )
+
+    @action(
+        detail=False,
+        methods=["post"],
+        url_path="sync-system",
+        permission_classes=[IsSuperAdmin],
+        required_permissions=None,
+    )
+    def sync_system(self, request):
+        serializer = SystemRoleImportSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        result = serializer.save()
+        record_audit(request=request, action="settings", model_name="Role", changes={"sync": result})
+        return Response({"results": result})
+
+
+class LoginLogViewSet(viewsets.ReadOnlyModelViewSet):
+    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission]
+    serializer_class = LoginLogSerializer
+    required_permissions = {"GET": pc.USER_VIEW}
+    pagination_class = DefaultPagination
+    filterset_fields = ["method", "success", "user"]
+    ordering_fields = ["created_at"]
+
+    def get_queryset(self):
+        qs = LoginLog.objects.select_related("user").order_by("-created_at")
+        user = self.request.user
+        if user.is_super_admin:
+            return qs
+        if self.request.query_params.get("mine") == "1":
+            return qs.filter(user=user)
+        allowed = set(get_allowed_branch_ids(user))
+        return qs.filter(user__branches__id__in=allowed).distinct()

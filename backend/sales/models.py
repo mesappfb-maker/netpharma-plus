@@ -1,0 +1,339 @@
+"""Ventes, paiements, paniers en attente et retours client."""
+
+import uuid
+from decimal import Decimal
+
+from django.db import models
+from django.db.models.functions import Lower
+from django.utils import timezone
+
+from core.base_models import ArchivableModel, TimeStampedModel
+
+
+class PaymentMethod(models.TextChoices):
+    CASH = "cash", "Espèces"
+    CARD = "card", "Carte bancaire"
+    MOBILE_MONEY = "mobile_money", "Mobile Money"
+    BANK = "bank", "Virement / chèque"
+    CREDIT = "credit", "Crédit client"
+
+
+MOBILE_OPERATORS = [
+    ("orange", "Orange Money"),
+    ("mtn", "MTN Money"),
+    ("wave", "Wave"),
+    ("moov", "Moov Money"),
+    ("autre", "Autre"),
+]
+
+
+class Sale(TimeStampedModel):
+    """One checkout. Commercial data is never deleted: a wrong sale is voided."""
+
+    class Status(models.TextChoices):
+        COMPLETED = "completed", "Finalisée"
+        VOIDED = "voided", "Annulée"
+        PARTIALLY_RETURNED = "partially_returned", "Partiellement retournée"
+        RETURNED = "returned", "Entièrement retournée"
+
+    class Source(models.TextChoices):
+        ONLINE = "online", "En ligne"
+        OFFLINE = "offline", "Hors-ligne"
+
+    company = models.ForeignKey("companies.Company", on_delete=models.PROTECT, related_name="sales")
+    branch = models.ForeignKey("branches.Branch", on_delete=models.PROTECT, related_name="sales")
+    number = models.CharField(max_length=32, db_index=True, help_text="Ex: BLV01-261013-0007.")
+    status = models.CharField(max_length=20, choices=Status.choices, default=Status.COMPLETED, db_index=True)
+    register = models.ForeignKey(
+        "cash.CashRegister", null=True, blank=True, on_delete=models.SET_NULL, related_name="sales"
+    )
+    session = models.ForeignKey(
+        "cash.CashSession", null=True, blank=True, on_delete=models.SET_NULL, related_name="sales"
+    )
+    customer = models.ForeignKey(
+        "customers.Customer", null=True, blank=True, on_delete=models.PROTECT, related_name="sales"
+    )
+    cashier = models.ForeignKey(
+        "accounts.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="sales"
+    )
+    currency = models.ForeignKey(
+        "core.Currency", null=True, blank=True, on_delete=models.SET_NULL, related_name="sales"
+    )
+    verification_token = models.CharField(
+        max_length=64, null=True, blank=True, unique=True, db_index=True,
+        help_text="Jeton aléatoire imprimé en QR sur le ticket pour vérifier l'authenticité.",
+    )
+
+    subtotal = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+    discount_total = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+    loyalty_discount = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+    tax_total = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+    total_without_tax = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+    grand_total = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+    paid_total = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+    cash_total = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+    change_total = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+    credit_amount = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+
+    points_earned = models.IntegerField(default=0)
+    points_redeemed = models.IntegerField(default=0)
+    occurred_at = models.DateTimeField(
+        default=timezone.now,
+        db_index=True,
+        help_text="Moment réel de la vente en caisse. Une vente hors-ligne synchronisée plus tard "
+        "garde sa date d'origine : les rapports et la série de numérotation suivent ce champ.",
+    )
+    source = models.CharField(max_length=8, choices=Source.choices, default=Source.ONLINE)
+    notes = models.CharField(max_length=255, blank=True)
+    client_reference = models.CharField(
+        max_length=64, blank=True, db_index=True, help_text="UUID émis par le terminal, relance hors-ligne."
+    )
+    idempotency_key = models.CharField(max_length=64, null=True, blank=True, unique=True)
+
+    voided_by = models.ForeignKey(
+        "accounts.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="sales_voided"
+    )
+    voided_at = models.DateTimeField(null=True, blank=True)
+    void_reason = models.CharField(max_length=255, blank=True)
+
+    class Meta:
+        verbose_name = "vente"
+        verbose_name_plural = "ventes"
+        ordering = ["-occurred_at"]
+        indexes = [
+            models.Index(fields=["branch", "created_at"], name="sale_branch_time_idx"),
+            models.Index(fields=["branch", "occurred_at"], name="sale_branch_occurred_idx"),
+            models.Index(fields=["company", "status"], name="sale_company_status_idx"),
+            models.Index(fields=["customer", "created_at"], name="sale_customer_time_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(fields=["company", "branch", "number"], name="uniq_sale_number_per_branch"),
+            models.CheckConstraint(condition=models.Q(grand_total__gte=Decimal("0")), name="sale_total_positive"),
+        ]
+
+    def __str__(self):
+        return self.number
+
+    @property
+    def balance_due(self):
+        return self.grand_total - self.paid_total
+
+    @property
+    def line_count(self):
+        return self.lines.count()
+
+
+class SaleLine(models.Model):
+    """Snapshot line: the catalogue may evolve, the invoice must not."""
+
+    id = models.BigAutoField(primary_key=True)
+    sale = models.ForeignKey(Sale, on_delete=models.CASCADE, related_name="lines")
+    variant = models.ForeignKey(
+        "products.ProductVariant", null=True, blank=True, on_delete=models.PROTECT, related_name="sale_lines"
+    )
+    product_name = models.CharField(max_length=160)
+    variant_name = models.CharField(max_length=128, blank=True)
+    sku = models.CharField(max_length=64, blank=True)
+    barcode = models.CharField(max_length=64, blank=True)
+    quantity = models.DecimalField(max_digits=14, decimal_places=3)
+    unit_price = models.DecimalField(max_digits=12, decimal_places=2)
+    unit_cost = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0"))
+    discount_total = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+    tax_rate = models.DecimalField(max_digits=6, decimal_places=3, default=Decimal("0"))
+    tax_amount = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+    net_amount = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+    line_total = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+    returned_quantity = models.DecimalField(max_digits=14, decimal_places=3, default=Decimal("0"))
+    position = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        verbose_name = "ligne de vente"
+        verbose_name_plural = "lignes de vente"
+        ordering = ["position", "id"]
+
+    def __str__(self):
+        return f"{self.sku} x{self.quantity}"
+
+    @property
+    def returnable_quantity(self):
+        return self.quantity - self.returned_quantity
+
+
+class Payment(models.Model):
+    """Tender allocated to a sale; several rows per sale for split payments."""
+
+    id = models.BigAutoField(primary_key=True)
+    company = models.ForeignKey("companies.Company", on_delete=models.PROTECT, related_name="payments")
+    branch = models.ForeignKey("branches.Branch", on_delete=models.PROTECT, related_name="payments")
+    sale = models.ForeignKey(Sale, on_delete=models.PROTECT, related_name="payments")
+    method = models.CharField(max_length=16, choices=PaymentMethod.choices, db_index=True)
+    operator = models.CharField(max_length=16, choices=MOBILE_OPERATORS, blank=True)
+    amount = models.DecimalField(max_digits=14, decimal_places=2)
+    tendered = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+    change = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+    reference = models.CharField(max_length=64, blank=True, help_text="ID de transaction Mobile Money.")
+    card_last4 = models.CharField(max_length=4, blank=True)
+    # Multi-devises : `amount`, `tendered` et `change` restent dans la devise de la vente ;
+    # les colonnes ci-dessous conservent ce que le client a réellement remis (USD, etc.).
+    currency = models.ForeignKey(
+        "core.Currency", null=True, blank=True, on_delete=models.SET_NULL, related_name="payments"
+    )
+    exchange_rate = models.DecimalField(
+        max_digits=18, decimal_places=8, default=Decimal("1"),
+        help_text="Unités de la devise de la vente pour 1 unité de la devise du paiement.",
+    )
+    amount_original = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+    tendered_original = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+    change_currency = models.ForeignKey(
+        "core.Currency", null=True, blank=True, on_delete=models.SET_NULL, related_name="payments_change"
+    )
+    change_rate = models.DecimalField(
+        max_digits=18, decimal_places=8, default=Decimal("1"),
+        help_text="Unités de la devise de la vente pour 1 unité de la devise de la monnaie rendue.",
+    )
+    change_original = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+    idempotency_key = models.CharField(max_length=64, null=True, blank=True, unique=True)
+    created_by = models.ForeignKey(
+        "accounts.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="payments_created"
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        verbose_name = "paiement"
+        verbose_name_plural = "paiements"
+        ordering = ["created_at", "id"]
+        indexes = [models.Index(fields=["sale", "method"], name="payment_sale_method_idx")]
+
+    def __str__(self):
+        return f"{self.get_method_display()} {self.amount}"
+
+
+class PendingBasket(TimeStampedModel):
+    """Cart parked at the register so the cashier can serve another customer."""
+
+    class Status(models.TextChoices):
+        OPEN = "open", "En attente"
+        CONVERTED = "converted", "Converti en vente"
+        DISCARDED = "discarded", "Abandonné"
+
+    company = models.ForeignKey("companies.Company", on_delete=models.PROTECT, related_name="pending_baskets")
+    branch = models.ForeignKey("branches.Branch", on_delete=models.CASCADE, related_name="pending_baskets")
+    register = models.ForeignKey(
+        "cash.CashRegister", null=True, blank=True, on_delete=models.SET_NULL, related_name="pending_baskets"
+    )
+    label = models.CharField(max_length=64, help_text="Repère affiché au guichet, ex: 'Panier 2'.")
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.OPEN, db_index=True)
+    customer = models.ForeignKey(
+        "customers.Customer", null=True, blank=True, on_delete=models.SET_NULL, related_name="pending_baskets"
+    )
+    held_by = models.ForeignKey(
+        "accounts.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="pending_baskets"
+    )
+    lines = models.JSONField(default=list, help_text="[{'variant': id, 'quantity': '2'}].")
+    notes = models.CharField(max_length=255, blank=True)
+    total_preview = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+    sale = models.ForeignKey(
+        Sale, null=True, blank=True, on_delete=models.SET_NULL, related_name="origin_baskets"
+    )
+
+    class Meta:
+        verbose_name = "panier en attente"
+        verbose_name_plural = "paniers en attente"
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(
+                Lower("label"), models.F("branch"), condition=models.Q(status="open"),
+                name="uniq_open_basket_label_per_branch",
+            )
+        ]
+        indexes = [models.Index(fields=["branch", "status"], name="basket_branch_status_idx")]
+
+    def __str__(self):
+        return f"{self.label} ({self.branch.code})"
+
+
+class Return(TimeStampedModel):
+    """Goods coming back from the customer, with an optional refund."""
+
+    class Status(models.TextChoices):
+        COMPLETED = "completed", "Validé"
+        REJECTED = "rejected", "Rejeté"
+
+    company = models.ForeignKey("companies.Company", on_delete=models.PROTECT, related_name="returns")
+    branch = models.ForeignKey("branches.Branch", on_delete=models.PROTECT, related_name="returns")
+    sale = models.ForeignKey(Sale, on_delete=models.PROTECT, related_name="returns")
+    number = models.CharField(max_length=32, db_index=True, help_text="Ex: BLV01-AV-0003.")
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.COMPLETED)
+    reason = models.CharField(max_length=255)
+    restock = models.BooleanField(default=True, help_text="Réintégrer la marchandise en stock.")
+    refund_amount = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+    refund_method = models.CharField(max_length=16, choices=PaymentMethod.choices, default=PaymentMethod.CASH)
+    session = models.ForeignKey(
+        "cash.CashSession", null=True, blank=True, on_delete=models.SET_NULL, related_name="returns"
+    )
+    created_by = models.ForeignKey(
+        "accounts.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="returns_created"
+    )
+    idempotency_key = models.CharField(max_length=64, null=True, blank=True, unique=True)
+
+    class Meta:
+        verbose_name = "retour client"
+        verbose_name_plural = "retours clients"
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(fields=["company", "branch", "number"], name="uniq_return_number_per_branch")
+        ]
+
+    def __str__(self):
+        return self.number
+
+
+class ReturnLine(models.Model):
+    id = models.BigAutoField(primary_key=True)
+    return_order = models.ForeignKey(Return, on_delete=models.CASCADE, related_name="lines")
+    sale_line = models.ForeignKey(SaleLine, on_delete=models.PROTECT, related_name="return_lines")
+    quantity = models.DecimalField(max_digits=14, decimal_places=3)
+    amount = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+
+    class Meta:
+        verbose_name = "ligne de retour"
+        verbose_name_plural = "lignes de retour"
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"{self.sale_line.sku} x{self.quantity}"
+
+
+class DiscountApproval(TimeStampedModel):
+    """Accord ponctuel du gérant pour une remise au-dessus du seuil toléré en caisse.
+
+    Le code du gérant ne transite jamais dans le corps de la vente : l'accord est demandé
+    avant l'encaissement, vérifié côté serveur contre le PIN du compte approuvé, limité dans
+    le temps, puis consommé par une seule vente de la même branche et du même caissier.
+    """
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    company = models.ForeignKey("companies.Company", on_delete=models.PROTECT, related_name="discount_approvals")
+    branch = models.ForeignKey("branches.Branch", on_delete=models.PROTECT, related_name="discount_approvals")
+    cashier = models.ForeignKey(
+        "accounts.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="discount_approvals_requested"
+    )
+    approver = models.ForeignKey(
+        "accounts.User", on_delete=models.PROTECT, related_name="discount_approvals_given"
+    )
+    percent = models.DecimalField(max_digits=5, decimal_places=2, help_text="Pourcentage de remise maximal approuvé.")
+    amount = models.DecimalField(
+        max_digits=14, decimal_places=2, default=Decimal("0"), help_text="Montant de remise maximal approuvé."
+    )
+    sale = models.ForeignKey(Sale, null=True, blank=True, on_delete=models.SET_NULL, related_name="approvals")
+    expires_at = models.DateTimeField(db_index=True)
+    used_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = "accord de remise"
+        verbose_name_plural = "accords de remise"
+        ordering = ["-created_at"]
+        indexes = [models.Index(fields=["branch", "created_at"], name="approval_branch_time_idx")]
+
+    def __str__(self):
+        return f"Accord {self.percent}% — {self.branch.code} — {self.approver}"

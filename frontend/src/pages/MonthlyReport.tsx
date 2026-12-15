@@ -1,0 +1,771 @@
+import type { ReactNode } from 'react'
+import { useEffect, useState } from 'react'
+import { Badge, Button, Card, Empty, ErrorState, Icon, Select, Skeleton, Stat, Table, cx, icons } from '../components/ui'
+import type { Column } from '../components/ui'
+import { BarChart, Donut, ProgressRow } from '../components/Charts'
+import { InvoicePrintOverlay } from '../components/Invoice'
+import { useApp } from '../components/AppShell'
+import { ApiError } from '../api/client'
+import { reports } from '../api/resources'
+import { useAsync } from '../api/useAsync'
+import type { MonthlyReport as Report, ReportEvolution, ReportStockAlert } from '../api/types'
+import { money, moneyOf, num, plural, qtyOf } from '../lib/format'
+
+const PIE = ['#4f7cff', '#8b5cf6', '#10b981', '#f59e0b', '#06b6d4', '#ef4444']
+
+const MODES: Record<string, string> = {
+  cash: 'Espèces',
+  card: 'Carte',
+  mobile_money: 'Mobile Money',
+  bank: 'Virement / chèque',
+  credit: 'Crédit client',
+}
+
+/** « 2026-10 » → « Octobre 2026 », le mois tel qu'il est écrit sur le carnet du gérant. */
+function libelleDuMois(clef: string) {
+  const jour = new Date(`${clef}-01T12:00:00`)
+  if (Number.isNaN(jour.getTime())) return clef
+  return new Intl.DateTimeFormat('fr-FR', { month: 'long', year: 'numeric' })
+    .format(jour)
+    .replace(/^./, (c) => c.toUpperCase())
+}
+
+const dateFrancaise = (iso: string) => {
+  const jour = new Date(`${iso}T12:00:00`)
+  // Une date vide ne doit pas faire tomber l'écran : Intl.format lance une RangeError sur Invalid Date.
+  if (Number.isNaN(jour.getTime())) return '—'
+  return new Intl.DateTimeFormat('fr-FR', { day: '2-digit', month: 'long', year: 'numeric' }).format(jour)
+}
+
+/** Les douze derniers mois, du plus récent au plus ancien : le rapport est mensuel. */
+function clefsDesMois(count = 12) {
+  const maintenant = new Date()
+  return Array.from({ length: count }, (_, i) => {
+    const d = new Date(maintenant.getFullYear(), maintenant.getMonth() - i, 1)
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+  })
+}
+
+const part = (valeur: string, total: number) => (total > 0 ? Math.round((num(valeur) / total) * 100) : 0)
+
+export default function MonthlyReport() {
+  const { user, can } = useApp()
+  const allowed = can('report.view')
+  const [moisDisponibles] = useState(clefsDesMois)
+  const [mois, setMois] = useState(() => clefsDesMois()[0])
+  const [branche, setBranche] = useState('all')
+  const [printing, setPrinting] = useState(false)
+  const [dossier, setDossier] = useState('')
+  const [panne, setPanne] = useState('')
+  const [exporte, setExporte] = useState(false)
+
+  const requete = useAsync(
+    () => reports.monthly({ mois, branche: branche === 'all' ? undefined : Number(branche) }),
+    [mois, branche],
+    allowed,
+  )
+  const data = requete.data
+
+  useEffect(() => {
+    setDossier('')
+    setPanne('')
+  }, [mois, branche])
+
+  if (!allowed) {
+    return (
+      <Card title="Rapport mensuel" subtitle="Accès restreint">
+        <Empty
+          title="Accès refusé"
+          hint="La permission « Consulter les rapports » est requise pour ouvrir ce document. Demandez-la au propriétaire du magasin."
+        />
+      </Card>
+    )
+  }
+
+  const plusieursBranches = (user?.branches.length ?? 0) > 1
+
+  /** Le serveur nomme la pièce (rapport-2026-09.pdf) : deux postes sur la même période écrivent la même chose. */
+  async function telecharger(format: 'pdf' | 'xlsx') {
+    setExporte(true)
+    setPanne('')
+    try {
+      setDossier(await reports.monthlyFile(format, { mois, branche: branche === 'all' ? undefined : Number(branche) }))
+    } catch (error) {
+      setDossier('')
+      setPanne(error instanceof ApiError ? error.message : "Le document n'a pas pu être préparé sur ce poste.")
+    } finally {
+      setExporte(false)
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <Card
+        title="Rapport mensuel"
+        subtitle={
+          data
+            ? `${data.perimetre.noms.join(' · ')} — du ${dateFrancaise(data.periode.debut)} au ${dateFrancaise(data.periode.fin)}`
+            : 'Le compte de résultat du mois, tel que l’établit le gérant'
+        }
+        action={
+          <div className="flex items-center gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!data || exporte}
+              icon={<Icon path={icons.download} className="h-4 w-4" />}
+              onClick={() => void telecharger('pdf')}
+            >
+              PDF
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!data || exporte}
+              icon={<Icon path={icons.download} className="h-4 w-4" />}
+              onClick={() => void telecharger('xlsx')}
+            >
+              Excel
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!data}
+              icon={<Icon path={icons.print} className="h-4 w-4" />}
+              onClick={() => setPrinting(true)}
+            >
+              Imprimer
+            </Button>
+          </div>
+        }
+      >
+        <div className="flex flex-wrap items-end gap-3 px-5 py-4">
+          <label className="w-48">
+            <span className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">Mois</span>
+            <Select value={mois} onChange={(e) => setMois(e.target.value)}>
+              {moisDisponibles.map((clef) => (
+                <option key={clef} value={clef}>
+                  {libelleDuMois(clef)}
+                </option>
+              ))}
+            </Select>
+          </label>
+          {plusieursBranches && (
+            <label className="w-52">
+              <span className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">Point de vente</span>
+              <Select value={branche} onChange={(e) => setBranche(e.target.value)}>
+                <option value="all">Toutes mes branches</option>
+                {user!.branches.map((b) => (
+                  <option key={b.id} value={String(b.id)}>
+                    {b.name}
+                  </option>
+                ))}
+              </Select>
+            </label>
+          )}
+          <p className="max-w-md pb-2 text-xs leading-relaxed text-slate-500">
+            Le coût des marchandises se lit sur le carnet : stock du début, achats du mois, stock de fin. Les tickets
+            annulés n’entrent dans aucune ligne.
+          </p>
+        </div>
+        {dossier && (
+          <p className="border-t border-slate-100 px-5 py-2.5 text-xs text-emerald-700 dark:border-slate-800 dark:text-emerald-400">
+            Document préparé : <b>{dossier}</b> — rangez-le dans vos archives ou envoyez-le à votre comptable.
+          </p>
+        )}
+        {panne && (
+          <p className="border-t border-slate-100 px-5 py-2.5 text-xs text-rose-700 dark:border-slate-800 dark:text-rose-400">
+            {panne}
+          </p>
+        )}
+      </Card>
+
+      {requete.error && !data ? (
+        <Card>
+          <ErrorState message={requete.error} onRetry={requete.refetch} />
+        </Card>
+      ) : !data ? (
+        <Card title={libelleDuMois(mois)}>
+          <Skeleton rows={7} />
+        </Card>
+      ) : (
+        <Sections data={data} />
+      )}
+
+      {printing && data && (
+        <InvoicePrintOverlay intro={`Rapport mensuel — ${libelleDuMois(mois)}`} onClose={() => setPrinting(false)}>
+          <DocumentImprimable data={data} />
+        </InvoicePrintOverlay>
+      )}
+    </div>
+  )
+}
+
+function Sections({ data }: { data: Report }) {
+  const v = data.ventes
+  const r = data.resultat
+  const inv = data.inventaire
+  const dep = data.depenses
+  const reglements = v.par_reglement.reduce((s, p) => s + num(p.total), 0)
+  const rayons = v.par_rayon.slice(0, 8)
+  const rayonMax = Math.max(...rayons.map((x) => num(x.total)), 1)
+  const caissiers = v.par_caissier.slice(0, 8)
+  const caissierMax = Math.max(...caissiers.map((x) => num(x.total)), 1)
+  const familles = dep.par_famille.slice(0, 8)
+  const familleMax = Math.max(...familles.map((x) => num(x.total)), 1)
+  const fournisseurs = data.achats.par_fournisseur.slice(0, 8)
+  const fournisseurMax = Math.max(...fournisseurs.map((x) => num(x.total)), 1)
+  const serie = v.par_jour.map((j) => ({ label: j.date.slice(8), value: num(j.total) }))
+  const benefice = num(r.benefice_net) >= 0
+
+  return (
+    <>
+      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6">
+        <Stat label="Chiffre d’affaires" value={moneyOf(v.total)} tone="blue" icon={<Icon path={icons.cash} className="h-5 w-5" />} />
+        <Stat
+          label={benefice ? 'Bénéfice net' : 'Perte nette'}
+          value={moneyOf(r.benefice_net)}
+          tone={benefice ? 'green' : 'rose'}
+          icon={<Icon path={benefice ? icons.check : icons.alert} className="h-5 w-5" />}
+        />
+        <Stat label="Marge brute" value={`${r.marge_brute} %`} tone="violet" icon={<Icon path={icons.report} className="h-5 w-5" />} />
+        <Stat
+          label="Coût des marchandises"
+          value={moneyOf(r.cout_marchandises_vendues)}
+          tone="amber"
+          icon={<Icon path={icons.truck} className="h-5 w-5" />}
+        />
+        <Stat label="Tickets encaissés" value={`${v.transactions}`} tone="blue" icon={<Icon path={icons.pos} className="h-5 w-5" />} />
+        <Stat label="Stock à la fin" value={moneyOf(inv.stock_final)} tone="green" icon={<Icon path={icons.stock} className="h-5 w-5" />} />
+      </div>
+
+      <div className="grid gap-4 xl:grid-cols-2">
+        <Card title="Compte de résultat" subtitle={`${libelleDuMois(data.periode.debut.slice(0, 7))} · ${plural(data.periode.jours, 'jour')}`}>
+          <div className="space-y-1 px-5 py-4">
+            <Ligne label="Chiffre d’affaires" value={moneyOf(r.chiffre_affaires)} />
+            <Ligne label="+ Stock du début" value={moneyOf(r.stock_initial)} />
+            <Ligne label="+ Achats du mois" value={moneyOf(r.achats)} />
+            <Ligne label="+ Autres entrées de marchandise" value={moneyOf(r.autres_entrees)} />
+            <Ligne label="Total des entrées" value={moneyOf(r.entrees_de_marchandise)} />
+            <Ligne label="− Stock de la fin" value={moneyOf(r.stock_final)} />
+            <Ligne label="= Coût des marchandises vendues" value={moneyOf(r.cout_marchandises_vendues)} strong />
+            <Ligne label="Bénéfice brut" value={moneyOf(r.benefice_brut)} strong />
+            <Ligne label="Marge brute" value={`${r.marge_brute} %`} />
+            <Ligne label="Taux de marque" value={`${r.taux_de_marque} %`} />
+            <Ligne label="− Dépenses d’exploitation" value={moneyOf(r.depenses_exploitation)} />
+            <Ligne
+              label="= Bénéfice net"
+              value={moneyOf(r.benefice_net)}
+              strong
+              tone={benefice ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}
+            />
+            <Ligne label="Marge nette" value={`${r.marge_nette} %`} />
+            <p className="mt-3 rounded-xl bg-slate-50 px-4 py-3 text-[11px] leading-relaxed text-slate-500 dark:bg-white/5">
+              Contrôle : les lignes de caisse disent {moneyOf(r.cout_direct_des_ventes)} de coût, le carnet dit{' '}
+              {moneyOf(r.cout_marchandises_vendues)}. Écart de {moneyOf(r.ecart_cout)} — une réception oubliée, de la
+              casse, ou un prix d’achat changé en cours de mois.
+            </p>
+          </div>
+        </Card>
+
+        <Card title="Ce que dit le mois" subtitle="Analyse automatique, à recopier dans le carnet">
+          <div className="px-5 py-4">
+            <ul className="space-y-2">
+              {data.analyse.map((phrase, i) => (
+                <li key={i} className="flex gap-2 text-sm text-slate-700 dark:text-slate-200">
+                  <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-brand-500" />
+                  <span className="leading-relaxed">{phrase}</span>
+                </li>
+              ))}
+            </ul>
+            <div className="mt-4 grid gap-2 sm:grid-cols-2">
+              <Petit label="Encaissé" value={moneyOf(v.encaisse)} />
+              <Petit label="Crédit accordé" value={moneyOf(v.credit_accorde)} />
+              <Petit label="Remises consenties" value={moneyOf(v.remises)} />
+              <Petit label="TVA collectée" value={moneyOf(v.taxe)} />
+              <Petit label="Moyenne par jour d’activité" value={moneyOf(v.moyenne_par_jour)} />
+              <Petit label="Retours" value={`${v.retours.nombre} · ${moneyOf(v.retours.montant)}`} />
+            </div>
+          </div>
+        </Card>
+      </div>
+
+      <div className="grid gap-4 xl:grid-cols-3">
+        <Card
+          title="Ventes jour par jour"
+          subtitle={`${plural(v.jours_actifs, 'jour d’activité', 'jours d’activité')} sur ${data.periode.jours}`}
+          className="xl:col-span-2"
+        >
+          <div className="px-4 pb-2 pt-4">
+            {num(v.total) > 0 ? (
+              <BarChart data={serie} height={190} formatter={(value) => money(value)} />
+            ) : (
+              <Empty title="Aucune vente ce mois-ci" hint="Le carreau reste vide tant que la caisse n’a rien encaissé." />
+            )}
+          </div>
+          {v.jour_record && (
+            <div className="border-t border-slate-100 px-5 py-3 text-xs text-slate-500 dark:border-white/5">
+              Meilleure journée : <span className="font-semibold text-slate-700 dark:text-slate-200">{dateFrancaise(v.jour_record.date)}</span>{' '}
+              avec <span className="font-semibold text-slate-700 dark:text-slate-200">{moneyOf(v.jour_record.total)}</span>
+            </div>
+          )}
+        </Card>
+
+        <Card title="Comment les clients paient" subtitle="Répartition des encaissements">
+          <div className="p-5">
+            {reglements > 0 ? (
+              <Donut
+                data={v.par_reglement.map((p, i) => ({
+                  label: MODES[p.mode] ?? p.mode,
+                  value: part(p.total, reglements),
+                  color: PIE[i % PIE.length],
+                }))}
+                center="Encaissements"
+              />
+            ) : (
+              <Empty title="Aucun paiement" hint="Le graphique se remplit dès la première vente." />
+            )}
+          </div>
+        </Card>
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card title="Rayons qui vendent" subtitle="Chiffre d’affaires par rayon du catalogue">
+          <div className="px-5 py-3">
+            {rayons.length ? (
+              rayons.map((rayon) => (
+                <ProgressRow
+                  key={rayon.categorie}
+                  label={rayon.categorie}
+                  sub={`${moneyOf(rayon.total)} · ${plural(num(rayon.unites), 'unité')}`}
+                  value={num(rayon.total)}
+                  max={rayonMax}
+                />
+              ))
+            ) : (
+              <Empty title="Aucun rayon concerné" hint="Rien n’a été vendu dans le catalogue ce mois-ci." />
+            )}
+          </div>
+        </Card>
+
+        <Card title="Caissiers" subtitle="Ce que chacun a encaissé dans le mois">
+          <div className="px-5 py-3">
+            {caissiers.length ? (
+              caissiers.map((c) => (
+                <ProgressRow
+                  key={c.nom}
+                  label={c.nom}
+                  sub={`${moneyOf(c.total)} · ${plural(c.transactions, 'ticket')}`}
+                  value={num(c.total)}
+                  max={caissierMax}
+                  tone="emerald"
+                />
+              ))
+            ) : (
+              <Empty title="Aucun caissier" hint="Les ventes du mois ne portent encore aucun nom." />
+            )}
+          </div>
+        </Card>
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card
+          title="Produits les plus vendus"
+          subtitle={
+            v.produit_le_plus_vendu
+              ? `${plural(v.par_produit.length, 'référence classée', 'références classées')} · le moins vendu : ${v.produit_le_moins_vendu?.nom ?? '—'}`
+              : 'Aucune référence vendue'
+          }
+        >
+          <Table
+            columns={COLONNES_PRODUIT}
+            rows={v.par_produit.slice(0, 12)}
+            rowKey={(p) => p.sku}
+            empty={<Empty title="Aucun produit vendu" hint="Le tableau se remplit avec la première référence vendue." />}
+          />
+        </Card>
+
+        <Card title="Là où la marge est la plus forte" subtitle="Au moins 10 % de marge sur la période">
+          <Table
+            columns={COLONNES_MARGE}
+            rows={data.produits.forte_marge}
+            rowKey={(p) => p.sku}
+            empty={<Empty title="Aucune marge à signaler" hint="Les prix d’achat sont trop proches des prix de vente." />}
+          />
+        </Card>
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card
+          title="Achats de la période"
+          subtitle={`${plural(data.achats.receptions, 'réception')} · ${plural(data.achats.commandes, 'bon de commande', 'bons de commande')} · ${plural(data.achats.par_fournisseur.length, 'fournisseur')}`}
+        >
+          <div className="px-5 py-3">
+            <Total label="Marchandise entrée en stock" value={moneyOf(data.achats.marchandises)} tone="text-amber-600 dark:text-amber-400" />
+            {fournisseurs.length ? (
+              fournisseurs.map((f) => (
+                <ProgressRow
+                  key={f.fournisseur}
+                  label={f.fournisseur}
+                  sub={`${moneyOf(f.total)} · ${plural(f.receptions, 'réception')}`}
+                  value={num(f.total)}
+                  max={fournisseurMax}
+                  tone="amber"
+                />
+              ))
+            ) : (
+              <Empty title="Aucune réception" hint="Aucune marchandise n’est entrée en stock sur cette période." />
+            )}
+          </div>
+        </Card>
+
+        <Card title="Dépenses" subtitle={`${plural(dep.nombre, 'ligne classée', 'lignes classées')} par nature`}>
+          <div className="px-5 py-3">
+            <Total label="Total du mois" value={moneyOf(dep.total)} tone="text-rose-600 dark:text-rose-400" />
+            {familles.length ? (
+              familles.map((f) => (
+                <ProgressRow
+                  key={f.code}
+                  label={f.libelle}
+                  sub={`${moneyOf(f.total)} · ${plural(f.nombre, 'ligne')}`}
+                  value={num(f.total)}
+                  max={familleMax}
+                  tone="rose"
+                />
+              ))
+            ) : (
+              <Empty title="Aucune dépense" hint="Rien n’est sorti de la caisse sur cette période." />
+            )}
+          </div>
+        </Card>
+      </div>
+
+      <div className="grid gap-4 xl:grid-cols-2">
+        <Card title="Mouvements de stock" subtitle={`Entrées ${moneyOf(inv.entrees)} · sorties ${moneyOf(inv.sorties)}`}>
+          <Table
+            columns={COLONNES_MOUVEMENTS}
+            rows={inv.par_nature}
+            rowKey={(m) => m.code}
+            empty={<Empty title="Aucun mouvement" hint="Le stock n’a pas bougé de la période." />}
+          />
+          <div className="grid gap-2 border-t border-slate-100 px-5 py-3 text-xs dark:border-white/5 sm:grid-cols-2">
+            <Petit label="Références en stock" value={`${inv.references_finales} (début : ${inv.references_initiales})`} />
+            <Petit label="Unités en stock" value={`${qtyOf(inv.unites_finale)} (début : ${qtyOf(inv.unites_initiales)})`} />
+            <Petit label="Écarts d’inventaire" value={moneyOf(inv.ecarts_inventaire)} />
+            <Petit label="Pertes constatées" value={moneyOf(inv.pertes_constatees)} />
+          </div>
+        </Card>
+
+        <Card
+          title="Comparaison avec la période précédente"
+          subtitle={`du ${dateFrancaise(data.comparaison.periode_precedente.debut)} au ${dateFrancaise(data.comparaison.periode_precedente.fin)}`}
+        >
+          <div className="space-y-1 px-5 py-4">
+            <Ligne label="Chiffre d’affaires" value={moneyOf(data.comparaison.ventes.actuel)} delta={data.comparaison.ventes} />
+            <Ligne label="Tickets" value={`${data.comparaison.transactions.actuel}`} delta={data.comparaison.transactions} />
+            <Ligne label="Achats" value={moneyOf(data.comparaison.achats.actuel)} delta={data.comparaison.achats} />
+            <Ligne label="Dépenses" value={moneyOf(data.comparaison.depenses.actuel)} delta={data.comparaison.depenses} />
+            <Ligne label="Bénéfice brut" value={moneyOf(data.comparaison.benefice_brut.actuel)} delta={data.comparaison.benefice_brut} />
+            <Ligne label="Bénéfice net" value={moneyOf(data.comparaison.benefice_net.actuel)} delta={data.comparaison.benefice_net} strong />
+            <Ligne label="Stock de fin" value={moneyOf(data.comparaison.stock_final.actuel)} delta={data.comparaison.stock_final} />
+          </div>
+        </Card>
+      </div>
+
+      <Alertes data={data} />
+    </>
+  )
+}
+
+const ONGLETS = [
+  { clef: 'rupture', label: 'Ruptures', note: 'Ces références sont à zéro : le client repart sans.', tone: 'red' },
+  { clef: 'dormants', label: 'Sans vente depuis 45 jours', note: 'Argent immobilisé : cet argent dort en rayon.', tone: 'amber' },
+  { clef: 'faible_rotation', label: 'Trop de stock', note: 'Plus de 90 jours de couverture : la commande était trop grosse.', tone: 'blue' },
+] as const
+
+type Onglet = (typeof ONGLETS)[number]['clef']
+
+function Alertes({ data }: { data: Report }) {
+  const [onglet, setOnglet] = useState<Onglet>('rupture')
+  const lignes = data.produits[onglet]
+  const courant = ONGLETS.find((o) => o.clef === onglet)!
+  return (
+    <Card
+      title="Marchandise à surveiller"
+      subtitle="Ce qui manque, ce qui dort, ce qui risque de dormir encore"
+      action={
+        <span className="flex flex-wrap gap-1.5">
+          {ONGLETS.map((o) => (
+            <button
+              key={o.clef}
+              onClick={() => setOnglet(o.clef)}
+              className={cx(
+                'rounded-full px-3 py-1 text-[11px] font-semibold transition',
+                onglet === o.clef
+                  ? 'bg-brand-700 text-white'
+                  : 'bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-white/10 dark:text-slate-300 dark:hover:bg-white/15',
+              )}
+            >
+              {o.label} · {data.produits[o.clef].length}
+            </button>
+          ))}
+        </span>
+      }
+    >
+      <Table
+        columns={COLONNES_ALERTE}
+        rows={lignes}
+        rowKey={(a) => `${a.sku}-${a.branche}`}
+        empty={<Empty title="Rien à signaler" hint="Aucune référence dans cette colonne." />}
+      />
+      <div className="border-t border-slate-100 px-5 py-2 text-[11px] text-slate-500 dark:border-white/5">{courant.note}</div>
+    </Card>
+  )
+}
+
+function Ligne({
+  label,
+  value,
+  strong,
+  tone,
+  delta,
+}: {
+  label: string
+  value: string
+  strong?: boolean
+  tone?: string
+  delta?: ReportEvolution | { actuel: number; precedent: number; evolution: string | null }
+}) {
+  const evolution = delta?.evolution
+  const hausse = num(evolution) >= 0
+  return (
+    <div className="flex items-center justify-between gap-3 border-b border-dashed border-slate-100 py-1.5 last:border-0 dark:border-white/5">
+      <span className={cx('text-xs', strong ? 'font-bold text-slate-800 dark:text-slate-100' : 'text-slate-500')}>{label}</span>
+      <span className="flex items-center gap-2">
+        {delta && (
+          <Badge tone={evolution === null ? 'slate' : hausse ? 'green' : 'red'}>
+            {evolution === null ? '—' : `${hausse ? '+' : ''}${evolution} %`}
+          </Badge>
+        )}
+        {delta && <span className="hidden text-[11px] text-slate-400 sm:inline">avant : {typeof delta.precedent === 'number' ? delta.precedent : moneyOf(delta.precedent)}</span>}
+        <span
+          className={cx(
+            'text-sm tabular-nums',
+            strong ? 'font-extrabold text-slate-900 dark:text-white' : 'font-semibold text-slate-700 dark:text-slate-200',
+            tone,
+          )}
+        >
+          {value}
+        </span>
+      </span>
+    </div>
+  )
+}
+
+function Petit({ label, value }: { label: string; value: ReactNode }) {
+  return (
+    <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2 dark:bg-white/5">
+      <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">{label}</span>
+      <span className="text-xs font-bold text-slate-700 tabular-nums dark:text-slate-200">{value}</span>
+    </div>
+  )
+}
+
+function Total({ label, value, tone }: { label: string; value: string; tone: string }) {
+  return (
+    <div className="mb-3 flex items-center justify-between rounded-xl bg-slate-50 px-4 py-3 dark:bg-white/5">
+      <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">{label}</span>
+      <span className={cx('text-lg font-extrabold tabular-nums', tone)}>{value}</span>
+    </div>
+  )
+}
+
+const COLONNES_PRODUIT: Column<Report['ventes']['par_produit'][number]>[] = [
+  {
+    key: 'nom',
+    label: 'Référence',
+    cell: (p) => (
+      <span>
+        <span className="block font-semibold text-slate-800 dark:text-slate-100">{p.nom}</span>
+        <span className="font-mono text-[11px] text-slate-500">{p.sku}</span>
+      </span>
+    ),
+  },
+  { key: 'unites', label: 'Unités', align: 'right', cell: (p) => qtyOf(p.unites) },
+  { key: 'total', label: 'Vendu', align: 'right', cell: (p) => <span className="font-semibold">{moneyOf(p.total)}</span> },
+]
+
+const COLONNES_MARGE: Column<Report['produits']['forte_marge'][number]>[] = [
+  {
+    key: 'nom',
+    label: 'Référence',
+    cell: (p) => (
+      <span>
+        <span className="block font-semibold text-slate-800 dark:text-slate-100">{p.nom}</span>
+        <span className="font-mono text-[11px] text-slate-500">{p.sku}</span>
+      </span>
+    ),
+  },
+  { key: 'total', label: 'Vendu', align: 'right', cell: (p) => moneyOf(p.total) },
+  { key: 'benefice', label: 'Bénéfice', align: 'right', cell: (p) => <span className="font-semibold">{moneyOf(p.benefice)}</span> },
+  { key: 'marge', label: 'Marge', align: 'right', cell: (p) => <Badge tone="green">{p.marge} %</Badge> },
+]
+
+const COLONNES_MOUVEMENTS: Column<Report['inventaire']['par_nature'][number]>[] = [
+  { key: 'nature', label: 'Nature du mouvement', cell: (m) => m.nature },
+  { key: 'quantite', label: 'Unités', align: 'right', cell: (m) => qtyOf(m.quantite) },
+  {
+    key: 'valeur',
+    label: 'Valeur',
+    align: 'right',
+    cell: (m) => (
+      <span className={cx('font-semibold', num(m.valeur) < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400')}>
+        {moneyOf(m.valeur)}
+      </span>
+    ),
+  },
+]
+
+const COLONNES_ALERTE: Column<ReportStockAlert>[] = [
+  {
+    key: 'nom',
+    label: 'Référence',
+    cell: (a) => (
+      <span>
+        <span className="block font-semibold text-slate-800 dark:text-slate-100">{a.nom}</span>
+        <span className="font-mono text-[11px] text-slate-500">
+          {a.sku} · {a.variante}
+        </span>
+      </span>
+    ),
+  },
+  { key: 'branche', label: 'Rayon', cell: (a) => <span className="text-xs text-slate-500">{a.branche}</span> },
+  { key: 'quantite', label: 'En stock', align: 'right', cell: (a) => qtyOf(a.quantite) },
+  { key: 'disponible', label: 'Disponible', align: 'right', cell: (a) => qtyOf(a.disponible) },
+  {
+    key: 'couverture',
+    label: 'Couverture',
+    align: 'right',
+    cell: (a) => (a.jours_de_couverture === undefined ? '—' : `${a.jours_de_couverture} j`),
+  },
+  { key: 'valeur', label: 'Valeur', align: 'right', cell: (a) => <span className="font-semibold">{moneyOf(a.valeur)}</span> },
+]
+
+/** La feuille que le gérant imprime et glisse dans son classeur. */
+function DocumentImprimable({ data }: { data: Report }) {
+  const r = data.resultat
+  const v = data.ventes
+  return (
+    <div className="mx-auto max-w-[820px] space-y-6 bg-white p-6 text-slate-800">
+      <header className="border-b border-slate-300 pb-3">
+        <h1 className="text-lg font-bold">Rapport mensuel</h1>
+        <p className="text-sm">
+          {data.perimetre.noms.join(' · ')} — {dateFrancaise(data.periode.debut)} au {dateFrancaise(data.periode.fin)} (
+          {data.periode.jours} jours)
+        </p>
+        <p className="text-xs text-slate-500">Édité le {new Date(data.genere_le).toLocaleString('fr-FR')}</p>
+      </header>
+
+      <Feuille titre="Compte de résultat">
+        <Case label="Chiffre d’affaires" value={moneyOf(r.chiffre_affaires)} />
+        <Case label="Stock du début" value={moneyOf(r.stock_initial)} />
+        <Case label="Achats du mois" value={moneyOf(r.achats)} />
+        <Case label="Autres entrées de marchandise" value={moneyOf(r.autres_entrees)} />
+        <Case label="Stock de la fin" value={moneyOf(r.stock_final)} />
+        <Case label="Coût des marchandises vendues" value={moneyOf(r.cout_marchandises_vendues)} gras />
+        <Case label="Bénéfice brut" value={moneyOf(r.benefice_brut)} gras />
+        <Case label="Marge brute" value={`${r.marge_brute} %`} />
+        <Case label="Taux de marque" value={`${r.taux_de_marque} %`} />
+        <Case label="Dépenses d’exploitation" value={moneyOf(r.depenses_exploitation)} />
+        <Case label="Bénéfice net" value={moneyOf(r.benefice_net)} gras />
+        <Case label="Marge nette" value={`${r.marge_nette} %`} />
+        <Case label="Écart de coût (carnet − lignes de caisse)" value={moneyOf(r.ecart_cout)} />
+      </Feuille>
+
+      <Feuille titre="Ventes">
+        <Case label="Tickets encaissés" value={`${v.transactions}`} />
+        <Case label="Encaissé" value={moneyOf(v.encaisse)} />
+        <Case label="Crédit accordé" value={moneyOf(v.credit_accorde)} />
+        <Case label="Remises" value={moneyOf(v.remises)} />
+        <Case label="Retours" value={`${v.retours.nombre} · ${moneyOf(v.retours.montant)}`} />
+        <Case label="Jours d’activité" value={`${v.jours_actifs}`} />
+        <Case label="Meilleure journée" value={v.jour_record ? `${dateFrancaise(v.jour_record.date)} · ${moneyOf(v.jour_record.total)}` : '—'} />
+        <Lignes titre="Par rayon" rows={v.par_rayon.map((x) => [x.categorie, `${moneyOf(x.total)} · ${plural(num(x.unites), 'unité')}`])} />
+        <Lignes titre="Par caissier" rows={v.par_caissier.map((x) => [x.nom, `${moneyOf(x.total)} · ${plural(x.transactions, 'ticket')}`])} />
+        <Lignes titre="Par mode de paiement" rows={v.par_reglement.map((x) => [MODES[x.mode] ?? x.mode, `${moneyOf(x.total)} · ${plural(x.nombre, 'paiement')}`])} />
+      </Feuille>
+
+      <Feuille titre="Achats et dépenses">
+        <Case label="Marchandise entrée en stock" value={moneyOf(data.achats.marchandises)} />
+        <Case label="Réceptions / bons de commande" value={`${data.achats.receptions} / ${data.achats.commandes}`} />
+        <Lignes titre="Par fournisseur" rows={data.achats.par_fournisseur.map((x) => [x.fournisseur, `${moneyOf(x.total)} · ${plural(x.receptions, 'réception')}`])} />
+        <Case label="Total des dépenses" value={moneyOf(data.depenses.total)} />
+        <Lignes titre="Par nature" rows={data.depenses.par_famille.map((x) => [x.libelle, `${moneyOf(x.total)} · ${plural(x.nombre, 'ligne')}`])} />
+      </Feuille>
+
+      <Feuille titre="Stock">
+        <Case label="Entrées de la période" value={moneyOf(data.inventaire.entrees)} />
+        <Case label="Sorties de la période" value={moneyOf(data.inventaire.sorties)} />
+        <Case label="Écarts d’inventaire" value={moneyOf(data.inventaire.ecarts_inventaire)} />
+        <Case label="Pertes constatées" value={moneyOf(data.inventaire.pertes_constatees)} />
+        <Case label="Références en stock" value={`${data.inventaire.references_finales} (${qtyOf(data.inventaire.unites_finale)} unités)`} />
+        <Lignes titre="Mouvements par nature" rows={data.inventaire.par_nature.map((x) => [x.nature, `${plural(num(x.quantite), 'unité')} · ${moneyOf(x.valeur)}`])} />
+      </Feuille>
+
+      <Feuille titre="Marchandise à surveiller">
+        <Case label="Ruptures" value={`${data.produits.rupture.length}`} />
+        <Case label="Sans vente depuis 45 jours" value={`${data.produits.dormants.length}`} />
+        <Case label="Plus de 90 jours de couverture" value={`${data.produits.faible_rotation.length}`} />
+        <Lignes
+          titre="Les dix ruptures du mois"
+          rows={data.produits.rupture.slice(0, 10).map((x) => [`${x.nom} (${x.sku})`, x.branche])}
+        />
+      </Feuille>
+
+      <Feuille titre="Analyse">
+        <ul className="list-disc space-y-1 pl-5 text-sm">
+          {data.analyse.map((phrase, i) => (
+            <li key={i}>{phrase}</li>
+          ))}
+        </ul>
+      </Feuille>
+    </div>
+  )
+}
+
+function Feuille({ titre, children }: { titre: string; children: ReactNode }) {
+  return (
+    <section>
+      <h2 className="mb-2 text-sm font-bold uppercase tracking-wide text-slate-600">{titre}</h2>
+      <div className="space-y-1">{children}</div>
+    </section>
+  )
+}
+
+function Case({ label, value, gras }: { label: string; value: string; gras?: boolean }) {
+  return (
+    <div className="flex items-center justify-between gap-4 border-b border-dashed border-slate-200 text-sm">
+      <span className={gras ? 'font-bold' : 'text-slate-600'}>{label}</span>
+      <span className={cx('tabular-nums', gras && 'font-bold')}>{value}</span>
+    </div>
+  )
+}
+
+function Lignes({ titre, rows }: { titre: string; rows: string[][] }) {
+  if (!rows.length) return null
+  return (
+    <div className="pt-2">
+      <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">{titre}</p>
+      <table className="mt-1 w-full text-sm">
+        <tbody>
+          {rows.map((row, i) => (
+            <tr key={i} className="border-b border-dashed border-slate-200">
+              <td className="py-1 pr-3">{row[0]}</td>
+              <td className="py-1 text-right tabular-nums">{row[1]}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}

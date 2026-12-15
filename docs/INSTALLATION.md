@@ -162,17 +162,22 @@ ni export préalable, ni connexion Internet.
 ### 9.1 · Distribuer une mise à jour (GitHub Releases ou Google Drive)
 
 Le même fichier `NetPharmaPlus-Setup-<version>.exe` sert à la première installation **et** aux
-mises à jour. Pour le publier :
+mises à jour. Le dépôt de distribution est `mesappfb-maker/netpharma-plus`. Pour le publier :
 
 1. Construire l'installeur et vérifier sa somme SHA-256 (voir `packaging/README.md`).
-2. Déposer **le `.exe`, le fichier `.sha256` et `LIVRAISON.md`** dans un même dossier de release :
-   - **GitHub Releases** : créer un tag `v<version>`, joindre les trois fichiers, puis copier le
+2. **Voie automatique (GitHub Releases)** : avec un jeton personnel placé uniquement dans
+   `GITHUB_TOKEN`, lancer
+   `python packaging\publier-release.py --version <version> --notes "..."`. Le script crée la
+   release `v<version>` et y joint l'installeur, `manifest.json` et `INSTALLEUR-SHA256.txt`.
+3. **Voie manuelle** : déposer **le `.exe`, le fichier `.sha256` et `LIVRAISON.md`** dans un même
+   dossier de release :
+   - **GitHub Releases** : créer un tag `v<version>`, joindre les fichiers, puis copier le
      lien direct de la release dans le message envoyé au client ;
    - **Google Drive** : déposer les trois fichiers dans un dossier partagé en lecture, puis
      partager le lien du dossier (pas un lien qui expire).
-3. Ne jamais renommer l'installeur : le nom porte la version et permet au client de vérifier
+4. Ne jamais renommer l'installeur : le nom porte la version et permet au client de vérifier
    qu'il a bien reçu la nouvelle.
-4. Communiquer au client : « Fermez la caisse, lancez le nouveau setup, rouvrez la caisse. »
+5. Communiquer au client : « Fermez la caisse, lancez le nouveau setup, rouvrez la caisse. »
    Aucune autre manipulation n'est nécessaire ; la base et les sauvegardes restent en place.
 
 Vérification côté client (facultative mais recommandée sous PowerShell) :
@@ -191,7 +196,15 @@ l'installeur s'exécute en mode silencieux (`/S`) et relance NetPharma+ ; depuis
 script attend la fermeture de la caisse sur le poste serveur (30 minutes au maximum).
 
 **Publier le manifeste** à côté de l'installeur (même dossier d'une release GitHub, d'un espace
-web ou d'un Drive partagé en lecture) :
+web ou d'un Drive partagé en lecture). Avec le dépôt `mesappfb-maker/netpharma-plus`, le script
+`packaging\publier-release.py` le fait automatiquement ; l'adresse stable à régler sur les postes
+est :
+
+```
+https://github.com/mesappfb-maker/netpharma-plus/releases/latest/download/manifest.json
+```
+
+Format du manifeste :
 
 ```json
 {

@@ -125,7 +125,17 @@ def adjust_stock(branch, variant, delta, reason, created_by=None, movement_type=
     )
 
 
-def set_stock(branch, variant, counted_quantity, reason, created_by=None):
+def set_stock(
+    branch,
+    variant,
+    counted_quantity,
+    reason,
+    created_by=None,
+    *,
+    reference_type="",
+    reference_id="",
+    idempotency_key=None,
+):
     """Inventory count: write the delta as a gain/loss movement."""
     counted = Decimal(counted_quantity)
     stock = get_stock(branch, variant, lock=True)
@@ -139,8 +149,99 @@ def set_stock(branch, variant, counted_quantity, reason, created_by=None):
         quantity=delta,
         movement_type=movement_type,
         reason=reason,
+        reference_type=reference_type,
+        reference_id=reference_id,
+        idempotency_key=idempotency_key,
         created_by=created_by,
     )
+
+
+def next_count_number(branch):
+    """Numéro lisible et unique d'une session d'inventaire tournant."""
+    import uuid
+
+    return f"INV-{branch.code}-{timezone.localtime():%Y%m%d}-{uuid.uuid4().hex[:6].upper()}"
+
+
+@transaction.atomic
+def record_count_line(session, variant, counted_quantity, user=None):
+    """Ajoute ou met à jour le comptage d'une variante dans une session en brouillon."""
+    from core.exceptions import BusinessRuleViolation
+    from inventory.models import StockCountLine, StockCountSession
+
+    locked = StockCountSession.objects.select_for_update().get(pk=session.pk)
+    if locked.status != StockCountSession.Status.DRAFT:
+        raise BusinessRuleViolation("Cet inventaire est clôturé : impossible de modifier ses lignes.")
+    counted = Decimal(counted_quantity)
+    if counted < 0:
+        raise BusinessRuleViolation("La quantité comptée ne peut pas être négative.")
+    line, _ = StockCountLine.objects.update_or_create(
+        session=locked,
+        variant=variant,
+        defaults={
+            "counted_quantity": counted,
+            "counted_by": user if getattr(user, "is_authenticated", False) else None,
+            "counted_at": timezone.now(),
+        },
+    )
+    return line
+
+
+@transaction.atomic
+def validate_count_session(session, user):
+    """Valide un inventaire tournant : le stock réel du moment devient la quantité comptée.
+
+    Renvoie ``(session, adjustments)`` où chaque ajustement contient la ligne, l'ancien stock,
+    le compté, l'écart et le mouvement créé (``None`` si l'écart est nul).
+    """
+    from core.exceptions import BusinessRuleViolation
+    from inventory.models import StockCountSession
+
+    locked = StockCountSession.objects.select_for_update().get(pk=session.pk)
+    if locked.status != StockCountSession.Status.DRAFT:
+        raise BusinessRuleViolation("Cet inventaire a déjà été validé ou annulé.")
+    lines = list(locked.lines.select_related("variant").order_by("id"))
+    if not lines:
+        raise BusinessRuleViolation("Aucune quantité comptée : impossible de valider cet inventaire.")
+    adjustments = []
+    for line in lines:
+        stock = Stock.objects.filter(branch=locked.branch, variant=line.variant).first()
+        before = stock.quantity if stock is not None else Decimal("0")
+        counted = Decimal(line.counted_quantity)
+        delta = counted - before
+        base_reason = f"Inventaire tournant {locked.number}"
+        if locked.note:
+            base_reason = f"{base_reason} — {locked.note}"
+        movement = None
+        if delta != 0:
+            movement = set_stock(
+                locked.branch,
+                line.variant,
+                counted,
+                reason=base_reason[:255],
+                created_by=user,
+                reference_type="StockCount",
+                reference_id=str(locked.pk),
+                idempotency_key=f"stock-count-{locked.pk}-{line.variant_id}",
+            )
+        line.system_quantity = before
+        line.variance = delta
+        line.save(update_fields=["system_quantity", "variance", "updated_at"])
+        adjustments.append(
+            {
+                "line": line,
+                "before": before,
+                "counted": counted,
+                "delta": delta,
+                "movement": movement,
+                "reason": base_reason,
+            }
+        )
+    locked.status = StockCountSession.Status.VALIDATED
+    locked.validated_by = user
+    locked.validated_at = timezone.now()
+    locked.save(update_fields=["status", "validated_by", "validated_at", "updated_at"])
+    return locked, adjustments
 
 
 def valuation(branch=None, company=None, branch_ids=None):

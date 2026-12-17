@@ -1,6 +1,7 @@
 """Caisse enregistreuse : totaux serveur, stock, monnaie, crédit, fidélité, annulations et retours."""
 
 import re
+from datetime import date
 from decimal import Decimal
 
 import pytest
@@ -15,10 +16,12 @@ from core import permission_codes as pc
 from core.exceptions import BusinessRuleViolation
 from customers import services as customer_services
 from customers.models import Customer, LoyaltyEntry
-from inventory.models import MovementType, Stock, StockMovement
+from inventory.models import Lot, MovementType, Stock, StockMovement
+from inventory.services import apply_movement
 from sales import services
 from sales.models import DiscountApproval, PaymentMethod, PendingBasket, Return, Sale
-from sales.models import SaleLine
+from sales.models import SaleLine, SaleLineLot
+from sales.receipts import build_ticket, ticket_payload
 
 pytestmark = pytest.mark.django_db
 
@@ -1177,3 +1180,334 @@ def test_cle_d_idempotence_de_64_caracteres_ne_collisionne_pas_lignes_et_paiemen
     voided = services.void_sale(sale, manager, "Longue clé")
     assert voided.status == Sale.Status.VOIDED
     assert Stock.objects.get(branch=branch, variant=variant).quantity == Decimal("100.000")
+
+
+# -- Lots : consommation FEFO, restitution au retour et à l'annulation ---------------------
+
+def _deux_lots(branch, variant, manager):
+    early = Lot.objects.create(
+        company=branch.company, branch=branch, variant=variant, code="LOT-A",
+        expiry_date=date(2027, 1, 31), unit_cost=Decimal("400"),
+    )
+    late = Lot.objects.create(
+        company=branch.company, branch=branch, variant=variant, code="LOT-B",
+        expiry_date=date(2027, 6, 30), unit_cost=Decimal("410"),
+    )
+    apply_movement(
+        branch=branch, variant=variant, lot=early, quantity=Decimal("3"),
+        movement_type=MovementType.PURCHASE_IN, created_by=manager,
+    )
+    apply_movement(
+        branch=branch, variant=variant, lot=late, quantity=Decimal("5"),
+        movement_type=MovementType.PURCHASE_IN, created_by=manager,
+    )
+    return early, late
+
+
+def test_la_vente_consomme_les_lots_par_peremption_et_les_garde_sur_le_ticket(branch, variant, till, manager):
+    register, session = till
+    early, late = _deux_lots(branch, variant, manager)
+    sale, _ = services.create_sale(
+        branch=branch, cashier=manager, lines=_lines(variant, "4"), payments=_cash("2400"),
+        register=register, session=session,
+    )
+    early.refresh_from_db()
+    late.refresh_from_db()
+    assert (early.quantity, late.quantity) == (Decimal("0.000"), Decimal("4.000"))
+    assert Stock.objects.get(branch=branch, variant=variant).quantity == Decimal("4.000")
+
+    line = sale.lines.get()
+    allocations = list(line.lot_lines.order_by("id").values_list("code", "quantity"))
+    assert allocations == [("LOT-A", Decimal("3.000")), ("LOT-B", Decimal("1.000"))]
+    ventes = StockMovement.objects.filter(movement_type=MovementType.SALE).order_by("id")
+    assert [(row.lot_id, row.quantity) for row in ventes] == [
+        (early.id, Decimal("-3.000")),
+        (late.id, Decimal("-1.000")),
+    ]
+
+    payload = ticket_payload(sale)
+    lots_payload = payload["lines"][0]["lots"]
+    assert [(row["code"], row["expiry_date"]) for row in lots_payload] == [
+        ("LOT-A", "2027-01-31"),
+        ("LOT-B", "2027-06-30"),
+    ]
+    ticket = build_ticket(sale)
+    assert "Lot LOT-A" in ticket
+    assert "Péremption" in ticket and "01/2027" in ticket
+
+
+def test_un_retour_remet_chaque_unite_dans_son_lot_d_origine(branch, variant, till, manager):
+    register, session = till
+    early, late = _deux_lots(branch, variant, manager)
+    sale, _ = services.create_sale(
+        branch=branch, cashier=manager, lines=_lines(variant, "4"), payments=_cash("2400"),
+        register=register, session=session,
+    )
+    line = sale.lines.get()
+    services.create_return(
+        sale, lines=[{"sale_line": line.id, "quantity": Decimal("1")}], reason="Lot rendu sans restock",
+        user=manager, restock=False,
+    )
+    early.refresh_from_db()
+    assert early.quantity == Decimal("0.000"), "sans restock, le lot ne bouge pas"
+    assert Stock.objects.get(branch=branch, variant=variant).quantity == Decimal("4.000")
+
+    services.create_return(
+        sale, lines=[{"sale_line": line.id, "quantity": Decimal("3")}], reason="Retour du reste",
+        user=manager, restock=True,
+    )
+    early.refresh_from_db()
+    late.refresh_from_db()
+    assert (early.quantity, late.quantity) == (Decimal("2.000"), Decimal("5.000"))
+    assert Stock.objects.get(branch=branch, variant=variant).quantity == Decimal("7.000")
+    assert SaleLineLot.objects.get(sale_line=line, code="LOT-A").returned_quantity == Decimal("3.000")
+
+
+def test_annuler_une_vente_rend_les_lots_et_le_stock(branch, variant, till, manager):
+    register, session = till
+    early, late = _deux_lots(branch, variant, manager)
+    sale, _ = services.create_sale(
+        branch=branch, cashier=manager, lines=_lines(variant, "4"), payments=_cash("2400"),
+        register=register, session=session,
+    )
+    services.void_sale(sale, manager, "Erreur de saisie")
+    early.refresh_from_db()
+    late.refresh_from_db()
+    assert (early.quantity, late.quantity) == (Decimal("3.000"), Decimal("5.000"))
+    assert Stock.objects.get(branch=branch, variant=variant).quantity == Decimal("8.000")
+    assert sum(
+        row.quantity for row in StockMovement.objects.filter(movement_type=MovementType.SALE_REVERSAL)
+    ) == Decimal("4.000")
+
+
+def test_un_proforma_est_numerote_imprime_puis_converti_en_facture(login, manager, branch, variant, stocked, till):
+    client = login(manager, branch)
+    created = client.post(
+        "/api/v1/proformas/", {"lines": [{"variant": variant.id, "quantity": "2"}]}, format="json"
+    )
+    assert created.status_code == 201, created.data
+    assert created.data["number"].startswith(f"{branch.code}-PF-")
+    assert created.data["total"] == "1200.00"
+    document = created.data["document"]
+    assert document["company"] and document["lines"][0]["name"] and document["lines"][0]["sku"]
+    listed = client.get("/api/v1/proformas/?status=open")
+    assert listed.status_code == 200
+    assert [row["id"] for row in listed.data["results"]] == [created.data["id"]]
+    sale = client.post(
+        "/api/v1/sales/",
+        {
+            "proforma": created.data["id"],
+            "lines": [{"variant": variant.id, "quantity": "2"}],
+            "payments": [{"method": "cash", "amount": "1200.00"}],
+        },
+        format="json",
+    )
+    assert sale.status_code == 201, sale.data
+    from sales.models import Proforma
+
+    proforma = Proforma.objects.get(pk=created.data["id"])
+    assert proforma.status == Proforma.Status.CONVERTED
+    assert proforma.sale_id == sale.data["id"]
+
+
+def test_une_facture_mise_en_attente_recoit_un_numero_et_se_modifie(login, manager, branch, variant, stocked):
+    client = login(manager, branch)
+    created = client.post(
+        "/api/v1/pending-baskets/", {"lines": [{"variant": variant.id, "quantity": "1"}]}, format="json"
+    )
+    assert created.status_code == 201, created.data
+    assert created.data["number"].startswith("AT-")
+    updated = client.patch(
+        f"/api/v1/pending-baskets/{created.data['id']}/",
+        {"lines": [{"variant": variant.id, "quantity": "3"}]},
+        format="json",
+    )
+    assert updated.status_code == 200, updated.data
+    assert updated.data["total_preview"] == "1800.00"
+    assert updated.data["number"] == created.data["number"]
+
+
+# -- Multi-devises (USD/CDF), taux du jour et monnaie mixte --------------------------------------
+
+
+@pytest.fixture
+def usd(currency, company, branch):
+    from core.models import Currency, ExchangeRate
+
+    dollar = Currency.objects.create(code="USD", name="Dollar américain", symbol="$", decimal_places=2)
+    ExchangeRate.objects.create(
+        from_currency=dollar,
+        to_currency=currency,
+        rate=Decimal("600"),
+        effective_at=timezone.localdate(),
+        is_active=True,
+    )
+    return dollar
+
+
+def test_especes_en_devise_etrangere_avec_monnaie_en_devise_du_ticket(branch, variant, stocked, till, manager, currency, usd):
+    """5 USD (3 000 XOF au taux de 600) pour un ticket de 1 200 XOF : 1 800 XOF rendus."""
+    register, session = till
+    sale, _ = services.create_sale(
+        branch=branch,
+        cashier=manager,
+        lines=_lines(variant, "2"),
+        payments=[
+            {
+                "method": PaymentMethod.CASH,
+                "amount": Decimal("5"),
+                "tendered": Decimal("5"),
+                "currency": "USD",
+                "change_currency": currency.code,
+            }
+        ],
+        register=register,
+        session=session,
+    )
+    payment = sale.payments.get()
+    assert payment.currency == usd
+    assert payment.exchange_rate == Decimal("600")
+    assert payment.amount_original == Decimal("5.00")
+    assert payment.tendered_original == Decimal("5.00")
+    assert payment.amount == Decimal("1200.00")
+    assert payment.tendered == Decimal("3000.00")
+    assert payment.change == Decimal("1800.00")
+    assert payment.change_currency == currency
+    assert payment.change_original == Decimal("1800.00")
+    assert sale.paid_total == Decimal("1200.00")
+    assert sale.change_total == Decimal("1800.00")
+    assert sale.balance_due == Decimal("0.00")
+
+
+def test_monnaie_mixte_rendue_en_dollars(branch, variant, stocked, till, manager, usd):
+    """Le client paie 5 USD, la caisse rend la monnaie en USD (3,00 USD = 1 800 XOF)."""
+    register, session = till
+    sale, _ = services.create_sale(
+        branch=branch,
+        cashier=manager,
+        lines=_lines(variant, "2"),
+        payments=[
+            {
+                "method": PaymentMethod.CASH,
+                "amount": Decimal("5"),
+                "tendered": Decimal("5"),
+                "currency": "USD",
+                "change_currency": "USD",
+            }
+        ],
+        register=register,
+        session=session,
+    )
+    payment = sale.payments.get()
+    assert payment.change_currency == usd
+    assert payment.change_rate == Decimal("600")
+    assert payment.change_original == Decimal("3.00")
+    assert sale.change_total == Decimal("1800.00")
+
+
+def test_paiement_en_devise_etrangere_sans_taux_refuse(branch, variant, stocked, till, manager):
+    from core.models import Currency
+
+    Currency.objects.create(code="EUR", name="Euro", symbol="€", decimal_places=2)
+    register, session = till
+    with pytest.raises(BusinessRuleViolation) as error:
+        services.create_sale(
+            branch=branch,
+            cashier=manager,
+            lines=_lines(variant, "2"),
+            payments=[
+                {
+                    "method": PaymentMethod.CASH,
+                    "amount": Decimal("2"),
+                    "tendered": Decimal("2"),
+                    "currency": "EUR",
+                }
+            ],
+            register=register,
+            session=session,
+        )
+    assert "Aucun taux du jour" in str(error.value)
+    assert Sale.objects.count() == 0
+
+
+def test_vente_api_en_dollars_expose_les_champs_de_devise_et_le_ticket(login, manager, branch, variant, stocked, till, usd):
+    client = login(manager, branch)
+    response = client.post(
+        "/api/v1/sales/",
+        {
+            "lines": [{"variant": variant.id, "quantity": "2"}],
+            "payments": [
+                {
+                    "method": "cash",
+                    "amount": "5.00",
+                    "tendered": "5.00",
+                    "currency": "USD",
+                    "change_currency": "USD",
+                }
+            ],
+        },
+        format="json",
+    )
+    assert response.status_code == 201, response.data
+    payment = response.data["payments"][0]
+    assert payment["currency_code"] == "USD"
+    assert payment["exchange_rate"] == "600.00000000"
+    assert payment["amount_original"] == "5.00"
+    assert payment["tendered"] == "3000.00"
+    assert payment["change_currency_code"] == "USD"
+    assert payment["change_original"] == "3.00"
+    ticket = client.get(f"/api/v1/sales/{response.data['id']}/ticket/")
+    assert ticket.status_code == 200
+    assert ticket.data["payload"]["payments"][0]["currency"] == "USD"
+    assert ticket.data["payload"]["payments"][0]["amount_original"] == "5.00"
+    assert ticket.data["payload"]["payments"][0]["change_original"] == "3.00"
+
+
+# -- QR de vérification anti-falsification -------------------------------------------------------
+
+
+def test_le_ticket_porte_un_qr_et_une_adresse_de_verification(login, manager, branch, variant, stocked, till):
+    sale, _ = services.create_sale(branch=branch, cashier=manager, lines=_lines(variant, "2"), payments=_cash("1200"))
+    assert sale.verification_token
+    ticket = login(manager, branch).get(f"/api/v1/sales/{sale.id}/ticket/")
+    assert ticket.status_code == 200
+    payload = ticket.data["payload"]
+    assert payload["verification_token"] == sale.verification_token
+    assert payload["verify_path"] == f"/verif/{sale.verification_token}/"
+    assert payload["verify_url"].startswith("http://testserver/")
+    assert "#/verif/" in payload["verify_url"]
+    assert payload["verify_qr"].startswith("data:image/svg+xml;base64,")
+    assert "Vérifier :" in ticket.data["text"]
+    from sales.receipts import build_ticket
+
+    assert build_ticket(sale, request=None)  # sans requête, le ticket texte reste imprimable
+
+
+def test_la_verification_publique_confirme_ou_infirme_un_ticket(api, manager, branch, variant, stocked, till):
+    sale, _ = services.create_sale(branch=branch, cashier=manager, lines=_lines(variant, "2"), payments=_cash("1200"))
+    found = api.get(f"/api/v1/sales/verify/{sale.verification_token}/")
+    assert found.status_code == 200
+    assert found.data["valid"] is True
+    assert found.data["number"] == sale.number
+    assert found.data["total"] == "1200.00"
+    assert found.data["voided"] is False
+    assert "customer" not in found.data
+    assert api.get("/api/v1/sales/verify/00000000000000000000000000000000/").status_code == 404
+    assert api.get("/api/v1/sales/verify/pas-un-jeton!!/").status_code == 404
+
+    services.void_sale(sale, manager, "Test de vérification")
+    voided = api.get(f"/api/v1/sales/verify/{sale.verification_token}/")
+    assert voided.status_code == 200
+    assert voided.data["valid"] is False
+    assert voided.data["voided"] is True
+
+
+def test_verification_publique_limitee_en_debit(api, settings, manager, branch, variant, stocked):
+    settings.CACHES = {"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+    from django.core.cache import cache
+
+    cache.clear()
+    for _ in range(60):
+        assert api.get("/api/v1/sales/verify/00000000000000000000000000000000/").status_code == 404
+    throttled = api.get("/api/v1/sales/verify/00000000000000000000000000000000/")
+    assert throttled.status_code == 429

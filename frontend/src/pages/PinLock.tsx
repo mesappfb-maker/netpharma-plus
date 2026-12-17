@@ -1,8 +1,9 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { Navigate, useNavigate } from 'react-router-dom'
 import { Brand } from '../components/Brand'
 import { ErrorState, Icon, icons, cx } from '../components/ui'
 import { ApiError } from '../api/client'
+import { isDesktop } from '../desktop/bridge'
 import { auth } from '../api/resources'
 import { session } from '../api/session'
 import { useAsync } from '../api/useAsync'
@@ -24,8 +25,11 @@ export default function PinLock() {
   const [shake, setShake] = useState(false)
   const [error, setError] = useState('')
   const [checking, setChecking] = useState(false)
+  // Sur téléphone, la connexion passe obligatoirement par le mot de passe : le PIN reste à la caisse.
+  const phone =
+    !isDesktop() && typeof window !== 'undefined' && window.matchMedia('(max-width: 1023px)').matches
 
-  const operators = useAsync(() => auth.pinOperators(session.branchId), [session.branchId])
+  const operators = useAsync(() => auth.pinOperators(session.branchId), [session.branchId], !phone)
 
   const list = (operators.data?.results ?? []).slice(0, 6)
   const selected = list[pick]
@@ -63,6 +67,8 @@ export default function PinLock() {
     if (code.length >= 8) return
     setCode(code + key)
   }
+
+  if (phone) return <Navigate to="/login" replace />
 
   return (
     <div className="flex min-h-full items-center justify-center bg-[#082B52] px-5 py-10 text-white">

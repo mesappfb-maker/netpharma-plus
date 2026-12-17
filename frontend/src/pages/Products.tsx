@@ -21,6 +21,8 @@ import {
 import type { Column } from '../components/ui'
 import { useApp } from '../components/AppShell'
 import { CsvImport } from '../components/CsvImport'
+import { ProductHistoryView } from '../components/ProductHistory'
+import { BarcodeLabelsModal } from '../components/BarcodeLabels'
 import { products } from '../api/resources'
 import { ApiError } from '../api/client'
 import { useAsync, useMutation } from '../api/useAsync'
@@ -52,10 +54,12 @@ export default function Products() {
 
   const [formFor, setFormFor] = useState<{ product: Product | null } | null>(null)
   const [detail, setDetail] = useState<Product | null>(null)
+  const [detailTab, setDetailTab] = useState<'fiche' | 'historique'>('fiche')
   const [variantForm, setVariantForm] = useState<{ product: Product; variant: ProductVariant | null } | null>(null)
   const [variantArchive, setVariantArchive] = useState<{ product: Product; variant: ProductVariant } | null>(null)
   const [archiveTarget, setArchiveTarget] = useState<Product | null>(null)
   const [importOpen, setImportOpen] = useState(false)
+  const [labelsOpen, setLabelsOpen] = useState(false)
 
   const [scanCode, setScanCode] = useState('')
   const [scanBusy, setScanBusy] = useState(false)
@@ -207,6 +211,9 @@ export default function Products() {
           </Button>
         </div>
         <div className="ml-auto flex items-center gap-2">
+          <Button variant="outline" onClick={() => setLabelsOpen(true)} icon={<Icon path={icons.print} className="h-4 w-4" />}>
+            Étiquettes
+          </Button>
           {canImport && (
             <Button variant="outline" onClick={() => setImportOpen(true)} icon={<Icon path={icons.plus} className="h-4 w-4" />}>
               Importer Excel / CSV
@@ -331,7 +338,7 @@ export default function Products() {
                           <Avatar product={p} />
                           <div className="min-w-0">
                             <button
-                              onClick={() => setDetail(p)}
+                              onClick={() => { setDetailTab('fiche'); setDetail(p) }}
                               className="truncate text-left text-sm font-bold text-slate-800 hover:text-brand-700 dark:text-slate-100"
                             >
                               {p.name}
@@ -375,7 +382,7 @@ export default function Products() {
                       </td>
                       <td className="px-4 py-3">
                         <div className="flex justify-end gap-1">
-                          <IconBtn title="Voir les variantes" icon={icons.box} onClick={() => setDetail(p)} />
+                          <IconBtn title="Voir les variantes" icon={icons.box} onClick={() => { setDetailTab('fiche'); setDetail(p) }} />
                           {canManage && p.status === 'active' && (
                             <IconBtn title="Archiver" icon={icons.trash} danger onClick={() => setArchiveTarget(p)} />
                           )}
@@ -438,11 +445,11 @@ export default function Products() {
       <Modal
         open={detailRow !== null}
         title={detailRow?.name ?? ''}
-        width="max-w-3xl"
+        width={detailTab === 'historique' ? 'max-w-5xl' : 'max-w-3xl'}
         onClose={() => setDetail(null)}
         footer={
           <>
-            {canManage && detailRow && (
+            {detailTab === 'fiche' && canManage && detailRow && (
               <Button
                 size="sm"
                 variant="secondary"
@@ -452,7 +459,7 @@ export default function Products() {
                 Nouvelle variante
               </Button>
             )}
-            {canManage && detailRow && (
+            {detailTab === 'fiche' && canManage && detailRow && (
               <Button
                 size="sm"
                 variant="outline"
@@ -474,6 +481,31 @@ export default function Products() {
       >
         {detailRow && (
           <div className="space-y-4">
+            <div className="flex items-center gap-1 border-b border-line dark:border-white/10">
+              {(
+                [
+                  ['fiche', 'Fiche'],
+                  ['historique', 'Historique'],
+                ] as const
+              ).map(([key, label]) => (
+                <button
+                  key={key}
+                  onClick={() => setDetailTab(key)}
+                  className={cx(
+                    'border-b-2 px-3 py-2 text-xs font-bold uppercase tracking-wide transition',
+                    detailTab === key
+                      ? 'border-brand-700 text-brand-700 dark:border-brand-300 dark:text-brand-300'
+                      : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200',
+                  )}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            {detailTab === 'historique' ? (
+              <ProductHistoryView key={detailRow.id} productId={detailRow.id} />
+            ) : (
+            <>
             <div className="grid gap-3 sm:grid-cols-4">
               <Info label="Catégorie" value={detailRow.category_name || 'Non classée'} />
               <Info label="Prix de vente" value={moneyOf(detailRow.sale_price)} />
@@ -501,6 +533,8 @@ export default function Products() {
             />
             {detailRow.variants.length === 0 && (
               <Empty title="Aucune variante active" hint="Un produit sans variante ne peut pas être vendu en caisse." />
+            )}
+            </>
             )}
           </div>
         )}
@@ -579,6 +613,8 @@ export default function Products() {
         importFile={(file, options) => products.importCsv(file, options)}
         successNote="Catalogue importé. Relancer le même fichier met à jour les prix et les fiches sans créer de doublon. Vérifiez les prix provisoires avant la première vente."
       />
+
+      <BarcodeLabelsModal open={labelsOpen} onClose={() => setLabelsOpen(false)} />
     </div>
   )
 }

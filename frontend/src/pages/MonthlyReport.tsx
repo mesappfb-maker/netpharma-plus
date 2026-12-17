@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { useEffect, useState } from 'react'
-import { Badge, Button, Card, Empty, ErrorState, Icon, Select, Skeleton, Stat, Table, cx, icons } from '../components/ui'
+import { Badge, Button, Card, Empty, ErrorState, Icon, Input, Select, Skeleton, Stat, Table, cx, icons } from '../components/ui'
 import type { Column } from '../components/ui'
 import { BarChart, Donut, ProgressRow } from '../components/Charts'
 import { InvoicePrintOverlay } from '../components/Invoice'
@@ -46,6 +46,16 @@ function clefsDesMois(count = 12) {
   })
 }
 
+/** Du 1er au dernier jour du mois, ou jusqu'à aujourd'hui si c'est le mois en cours. */
+function periodeDuMois(clef: string) {
+  const [annee, mois] = clef.split('-').map(Number)
+  const dernier = new Date(annee, mois, 0).getDate()
+  const aujourdhui = new Date()
+  const enCours = aujourdhui.getFullYear() === annee && aujourdhui.getMonth() + 1 === mois
+  const jour = enCours ? Math.min(aujourdhui.getDate(), dernier) : dernier
+  return { debut: `${clef}-01`, fin: `${clef}-${String(jour).padStart(2, '0')}` }
+}
+
 const part = (valeur: string, total: number) => (total > 0 ? Math.round((num(valeur) / total) * 100) : 0)
 
 export default function MonthlyReport() {
@@ -53,23 +63,41 @@ export default function MonthlyReport() {
   const allowed = can('report.view')
   const [moisDisponibles] = useState(clefsDesMois)
   const [mois, setMois] = useState(() => clefsDesMois()[0])
+  const [mode, setMode] = useState<'mois' | 'periode'>('mois')
+  const [debut, setDebut] = useState(() => periodeDuMois(clefsDesMois()[0]).debut)
+  const [fin, setFin] = useState(() => periodeDuMois(clefsDesMois()[0]).fin)
   const [branche, setBranche] = useState('all')
   const [printing, setPrinting] = useState(false)
   const [dossier, setDossier] = useState('')
   const [panne, setPanne] = useState('')
   const [exporte, setExporte] = useState(false)
 
+  const periodeValide = mode === 'mois' || (Boolean(debut) && Boolean(fin) && debut <= fin)
+  const filtre = () =>
+    mode === 'periode'
+      ? { debut, fin, branche: branche === 'all' ? undefined : Number(branche) }
+      : { mois, branche: branche === 'all' ? undefined : Number(branche) }
+
   const requete = useAsync(
-    () => reports.monthly({ mois, branche: branche === 'all' ? undefined : Number(branche) }),
-    [mois, branche],
-    allowed,
+    () => reports.monthly(filtre()),
+    [mode, mois, debut, fin, branche],
+    allowed && periodeValide,
   )
-  const data = requete.data
+  const data = periodeValide ? requete.data : null
 
   useEffect(() => {
     setDossier('')
     setPanne('')
-  }, [mois, branche])
+  }, [mode, mois, debut, fin, branche])
+
+  function choisirMode(suivant: string) {
+    if (suivant === 'periode') {
+      const defaut = periodeDuMois(mois)
+      setDebut(defaut.debut)
+      setFin(defaut.fin)
+    }
+    setMode(suivant === 'periode' ? 'periode' : 'mois')
+  }
 
   if (!allowed) {
     return (
@@ -86,10 +114,11 @@ export default function MonthlyReport() {
 
   /** Le serveur nomme la pièce (rapport-2026-09.pdf) : deux postes sur la même période écrivent la même chose. */
   async function telecharger(format: 'pdf' | 'xlsx') {
+    if (!periodeValide) return
     setExporte(true)
     setPanne('')
     try {
-      setDossier(await reports.monthlyFile(format, { mois, branche: branche === 'all' ? undefined : Number(branche) }))
+      setDossier(await reports.monthlyFile(format, filtre()))
     } catch (error) {
       setDossier('')
       setPanne(error instanceof ApiError ? error.message : "Le document n'a pas pu être préparé sur ce poste.")
@@ -105,14 +134,14 @@ export default function MonthlyReport() {
         subtitle={
           data
             ? `${data.perimetre.noms.join(' · ')} — du ${dateFrancaise(data.periode.debut)} au ${dateFrancaise(data.periode.fin)}`
-            : 'Le compte de résultat du mois, tel que l’établit le gérant'
+            : 'Le compte de résultat de la période, tel que l’établit le gérant'
         }
         action={
           <div className="flex items-center gap-2">
             <Button
               size="sm"
               variant="outline"
-              disabled={!data || exporte}
+              disabled={!data || exporte || requete.loading || !periodeValide}
               icon={<Icon path={icons.download} className="h-4 w-4" />}
               onClick={() => void telecharger('pdf')}
             >
@@ -121,7 +150,7 @@ export default function MonthlyReport() {
             <Button
               size="sm"
               variant="outline"
-              disabled={!data || exporte}
+              disabled={!data || exporte || requete.loading || !periodeValide}
               icon={<Icon path={icons.download} className="h-4 w-4" />}
               onClick={() => void telecharger('xlsx')}
             >
@@ -130,7 +159,7 @@ export default function MonthlyReport() {
             <Button
               size="sm"
               variant="outline"
-              disabled={!data}
+              disabled={!data || requete.loading}
               icon={<Icon path={icons.print} className="h-4 w-4" />}
               onClick={() => setPrinting(true)}
             >
@@ -140,16 +169,36 @@ export default function MonthlyReport() {
         }
       >
         <div className="flex flex-wrap items-end gap-3 px-5 py-4">
-          <label className="w-48">
-            <span className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">Mois</span>
-            <Select value={mois} onChange={(e) => setMois(e.target.value)}>
-              {moisDisponibles.map((clef) => (
-                <option key={clef} value={clef}>
-                  {libelleDuMois(clef)}
-                </option>
-              ))}
+          <label className="w-44">
+            <span className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">Période</span>
+            <Select value={mode} onChange={(e) => choisirMode(e.target.value)}>
+              <option value="mois">Mois entier</option>
+              <option value="periode">Dates personnalisées</option>
             </Select>
           </label>
+          {mode === 'mois' ? (
+            <label className="w-48">
+              <span className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">Mois</span>
+              <Select value={mois} onChange={(e) => setMois(e.target.value)}>
+                {moisDisponibles.map((clef) => (
+                  <option key={clef} value={clef}>
+                    {libelleDuMois(clef)}
+                  </option>
+                ))}
+              </Select>
+            </label>
+          ) : (
+            <>
+              <label className="w-40">
+                <span className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">Du</span>
+                <Input type="date" value={debut} onChange={(e) => setDebut(e.target.value)} />
+              </label>
+              <label className="w-40">
+                <span className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">Au</span>
+                <Input type="date" value={fin} onChange={(e) => setFin(e.target.value)} />
+              </label>
+            </>
+          )}
           {plusieursBranches && (
             <label className="w-52">
               <span className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">Point de vente</span>
@@ -163,10 +212,16 @@ export default function MonthlyReport() {
               </Select>
             </label>
           )}
-          <p className="max-w-md pb-2 text-xs leading-relaxed text-slate-500">
-            Le coût des marchandises se lit sur le carnet : stock du début, achats du mois, stock de fin. Les tickets
-            annulés n’entrent dans aucune ligne.
-          </p>
+          {mode === 'periode' && !periodeValide ? (
+            <p className="pb-2 text-xs font-medium text-rose-700 dark:text-rose-400">
+              {debut && fin ? 'Le dernier jour doit venir après le premier.' : 'Choisissez les deux dates.'}
+            </p>
+          ) : (
+            <p className="max-w-md pb-2 text-xs leading-relaxed text-slate-500">
+              Le coût des marchandises se lit sur le carnet : stock du début, achats de la période, stock de fin. Les
+              tickets annulés n’entrent dans aucune ligne.
+            </p>
+          )}
         </div>
         {dossier && (
           <p className="border-t border-slate-100 px-5 py-2.5 text-xs text-emerald-700 dark:border-slate-800 dark:text-emerald-400">
@@ -180,12 +235,19 @@ export default function MonthlyReport() {
         )}
       </Card>
 
-      {requete.error && !data ? (
+      {!periodeValide ? (
+        <Card title="Rapport mensuel">
+          <Empty
+            title="Période incomplète"
+            hint="Choisissez une date de début et une date de fin, la fin après le début."
+          />
+        </Card>
+      ) : requete.error && !data ? (
         <Card>
           <ErrorState message={requete.error} onRetry={requete.refetch} />
         </Card>
       ) : !data ? (
-        <Card title={libelleDuMois(mois)}>
+        <Card title={mode === 'periode' ? 'Rapport de la période' : libelleDuMois(mois)}>
           <Skeleton rows={7} />
         </Card>
       ) : (
@@ -193,7 +255,14 @@ export default function MonthlyReport() {
       )}
 
       {printing && data && (
-        <InvoicePrintOverlay intro={`Rapport mensuel — ${libelleDuMois(mois)}`} onClose={() => setPrinting(false)}>
+        <InvoicePrintOverlay
+          intro={
+            mode === 'periode'
+              ? `Rapport — du ${dateFrancaise(data.periode.debut)} au ${dateFrancaise(data.periode.fin)}`
+              : `Rapport mensuel — ${libelleDuMois(mois)}`
+          }
+          onClose={() => setPrinting(false)}
+        >
           <DocumentImprimable data={data} />
         </InvoicePrintOverlay>
       )}

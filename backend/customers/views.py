@@ -52,10 +52,10 @@ class CustomerViewSet(AuditedModelMixin, CSVExportMixin, ScopedQuerysetMixin, vi
     queryset = Customer.objects.select_related("company", "currency", "created_by").order_by("name")
     filterset_class = CustomerFilter
     search_fields = ["name", "phone", "email", "code", "city"]
-    ordering_fields = ["name", "created_at", "credit_balance", "credit_limit", "loyalty_points", "total_spent"]
+    ordering_fields = ["name", "code", "created_at", "credit_balance", "credit_limit", "loyalty_points", "total_spent", "last_purchase_at"]
     export_fields = [
-        "id", "code", "name", "phone", "city", "customer_type", "credit_limit", "credit_balance",
-        "loyalty_points", "status",
+        "id", "code", "name", "phone", "email", "city", "customer_type", "credit_limit", "credit_balance",
+        "loyalty_points", "total_spent", "last_purchase_at", "status",
     ]
     export_filename = "clients"
     pagination_class = DefaultPagination

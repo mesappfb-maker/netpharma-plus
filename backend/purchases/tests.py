@@ -545,3 +545,180 @@ def test_import_csv_fournisseurs_par_l_api(login, manager, branch, company):
     assert response.status_code == status.HTTP_200_OK, response.data
     assert response.data["summary"]["created"] == 1
     assert Supplier.objects.filter(name="Sahel Distribution", company=company).exists()
+
+
+def test_la_requisition_suggere_d_apres_les_ventes_et_le_stock(login, manager, branch, variant):
+    from cash import services as cash_services
+    from cash.models import CashRegister
+    from inventory.services import initial_stock
+
+    initial_stock(branch, variant, Decimal("5"), created_by=manager)
+    register = CashRegister.objects.create(company=branch.company, branch=branch, name="Caisse 1", code="C1")
+    cash_services.open_session(register, manager, Decimal("50000"))
+    client = login(manager, branch)
+    sale = client.post(
+        "/api/v1/sales/",
+        {
+            "lines": [{"variant": variant.id, "quantity": "2"}],
+            "payments": [{"method": "cash", "amount": "1200.00", "tendered": "1200.00"}],
+        },
+        format="json",
+    )
+    assert sale.status_code == 201, sale.data
+
+    response = client.get("/api/v1/requisitions/suggestions/?period=day&horizon=14")
+    assert response.status_code == 200, response.data
+    body = response.data
+    assert body["period"] == "day"
+    assert body["days"] == 1
+    assert body["horizon_days"] == 14
+    assert len(body["items"]) == 1
+    item = body["items"][0]
+    assert item["variant"] == variant.id
+    assert item["sold"] == "2.000"
+    assert item["avg_per_day"] == "2.000"
+    assert item["stock"] == "3.000"
+    assert item["coverage_days"] == 1.5
+    assert item["suggested"] == 25
+    assert body["totals"]["to_order"] == 1
+    assert body["totals"]["suggested_units"] == "25.000"
+
+
+def test_la_requisition_refuse_une_periode_invalide_et_le_caissier(login, manager, cashier, branch, variant):
+    client = login(manager, branch)
+    bad = client.get("/api/v1/requisitions/suggestions/?period=custom&date_from=2026-12-10")
+    assert bad.status_code in (400, 422), bad.data
+    inverted = client.get(
+        "/api/v1/requisitions/suggestions/?period=custom&date_from=2026-12-10&date_to=2026-12-01"
+    )
+    assert inverted.status_code in (400, 422), inverted.data
+    teller = login(cashier, branch)
+    forbidden = teller.get("/api/v1/requisitions/suggestions/?period=week")
+    assert forbidden.status_code == 403, forbidden.data
+
+
+def test_un_bon_se_commande_s_imprime_et_ne_se_commande_qu_une_fois(login, manager, company, branch, variant):
+    supplier = make_supplier(company)
+    order = make_order(company, branch, supplier, variant, quantity="4", unit_cost="500.00")
+    client = login(manager, branch)
+    doc = client.get(f"{PO_BASE}{order.id}/document/")
+    assert doc.status_code == 200, doc.data
+    assert doc.data["kind"] == "purchase_order"
+    assert doc.data["reference"] == order.reference
+    assert doc.data["supplier"] == supplier.name
+    assert doc.data["company"] == company.name
+    assert len(doc.data["lines"]) == 1
+    assert doc.data["lines"][0]["line_total"] == "2000.00"
+    assert doc.data["subtotal"] == "2000.00"
+    assert Decimal(doc.data["total"]) == Decimal("2000.00") + Decimal(doc.data["tax_total"])
+    ordered = client.post(f"{PO_BASE}{order.id}/order/")
+    assert ordered.status_code == 200, ordered.data
+    assert ordered.data["status"] == "ordered"
+    again = client.post(f"{PO_BASE}{order.id}/order/")
+    assert again.status_code == 200
+    order.save()
+    order.status = PurchaseOrder.Status.RECEIVED
+    order.save(update_fields=["status"])
+    refused = client.post(f"{PO_BASE}{order.id}/order/")
+    assert refused.status_code == 400
+
+
+def test_une_rupture_signalee_au_comptoir_remonte_dans_la_requisition(login, manager, cashier, branch, variant):
+    from purchases.models import StockRequest
+
+    teller = login(cashier, branch)
+    first = teller.post(
+        "/api/v1/requisitions/requests/",
+        {"variant": variant.id, "quantity": "3", "note": "Demandé pour un enfant"},
+        format="json",
+    )
+    assert first.status_code == 201, first.data
+    assert first.data["status"] == "open"
+    assert first.data["quantity"] == "3.000"
+    assert first.data["requested_by_name"]
+    again = teller.post(
+        "/api/v1/requisitions/requests/",
+        {"variant": variant.id, "quantity": "2.5", "note": "Revenir demain"},
+        format="json",
+    )
+    assert again.status_code == 200, again.data
+    assert again.data["id"] == first.data["id"]
+    assert again.data["quantity"] == "5.500"
+    assert StockRequest.objects.filter(variant=variant, status="open").count() == 1
+
+    # Le caissier signale mais ne lit pas la liste ; le gérant, lui, la voit.
+    assert teller.get("/api/v1/requisitions/requests/").status_code == 403
+    boss = login(manager, branch)
+    listing = boss.get("/api/v1/requisitions/requests/")
+    assert listing.status_code == 200, listing.data
+    assert listing.data["count"] == 1
+    assert listing.data["results"][0]["note"] == "Demandé pour un enfant · Revenir demain"
+
+    # Sans aucune vente sur la période, le produit demandé figure quand même dans la réquisition.
+    suggestion = boss.get("/api/v1/requisitions/suggestions/?period=day&horizon=14")
+    assert suggestion.status_code == 200, suggestion.data
+    assert len(suggestion.data["items"]) == 1
+    item = suggestion.data["items"][0]
+    assert item["variant"] == variant.id
+    assert item["sold"] == "0.000"
+    assert item["requested"] == "5.500"
+    assert item["request_note"] == "Demandé pour un enfant · Revenir demain"
+    assert item["suggested"] == 6
+
+
+def test_un_bon_de_commande_solde_les_ruptures_signalees(login, manager, cashier, company, branch, variant):
+    teller = login(cashier, branch)
+    created = teller.post(
+        "/api/v1/requisitions/requests/", {"variant": variant.id, "quantity": "4"}, format="json"
+    )
+    assert created.status_code == 201, created.data
+    boss = login(manager, branch)
+    order = boss.post(PO_BASE, entry_payload(branch, make_supplier(company), variant), format="json")
+    assert order.status_code == 201, order.data
+    assert boss.get("/api/v1/requisitions/requests/").data["count"] == 0
+    suggestion = boss.get("/api/v1/requisitions/suggestions/?period=day&horizon=14")
+    assert suggestion.data["items"] == []
+
+
+def test_une_rupture_invalide_est_refusee(login, manager, branch, variant):
+    boss = login(manager, branch)
+    negative = boss.post("/api/v1/requisitions/requests/", {"variant": variant.id, "quantity": "-2"}, format="json")
+    assert negative.status_code in (400, 422), negative.data
+    unknown = boss.post("/api/v1/requisitions/requests/", {"variant": 999999, "quantity": "1"}, format="json")
+    assert unknown.status_code in (400, 422), unknown.data
+
+
+def test_la_requisition_masque_couts_et_quantites_sans_les_permissions(login, manager, company, branch, variant):
+    from accounts.models import Role, User, UserRole
+    from core import permission_codes as pc
+    from conftest import PASSWORD
+    from purchases.models import StockRequest
+
+    StockRequest.objects.create(
+        company=company, branch=branch, variant=variant, quantity=Decimal("4"), note="Rupture"
+    )
+    role = Role.objects.create(
+        company=company, name="Lecteur rapports", slug="lecteur-rapports", permissions=[pc.REPORT_VIEW]
+    )
+    reader = User.objects.create_user("rapport@soleil.ci", PASSWORD, full_name="Lecteur", default_branch=branch)
+    reader.branches.set([branch])
+    UserRole.objects.create(user=reader, role=role)
+
+    boss = login(manager, branch)
+    full = boss.get("/api/v1/requisitions/suggestions/?period=day&horizon=14").data["items"][0]
+    assert full["stock"] == "0.000"
+    assert full["unit_cost"] not in (None, "")
+    assert full["estimated_cost"] not in (None, "")
+
+    client = login(reader, branch)
+    response = client.get("/api/v1/requisitions/suggestions/?period=day&horizon=14")
+    assert response.status_code == 200, response.data
+    item = response.data["items"][0]
+    assert item["variant"] == variant.id
+    assert item["suggested"] == 4
+    assert item["stock"] is None
+    assert item["sold"] is None
+    assert item["unit_cost"] is None
+    assert item["estimated_cost"] is None
+    assert response.data["totals"]["estimated_cost"] is None
+    assert response.data["totals"]["suggested_units"] is None

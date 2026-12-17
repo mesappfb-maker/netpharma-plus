@@ -117,6 +117,7 @@ class ProductVariantSerializer(serializers.ModelSerializer):
     category = serializers.IntegerField(source="product.category_id", read_only=True)
     stock = serializers.SerializerMethodField()
     total_stock = serializers.SerializerMethodField()
+    stock_state = serializers.SerializerMethodField()
 
     class Meta:
         model = ProductVariant
@@ -141,18 +142,35 @@ class ProductVariantSerializer(serializers.ModelSerializer):
             "status",
             "stock",
             "total_stock",
+            "stock_state",
             "created_at",
             "updated_at",
         ]
         read_only_fields = ["company", "created_at", "updated_at", "is_default"]
+
+    def _branch_stock_row(self, obj, branch):
+        rows = getattr(obj, "branch_stock_rows", None)
+        if rows is not None:
+            return rows[0] if rows else None
+        return obj.stocks.filter(branch=branch).first()
 
     def get_stock(self, obj):
         """Quantity inside the caller's active branch, when one is selected."""
         branch = self.context.get("branch")
         if branch is None:
             return None
-        row = obj.stocks.filter(branch=branch).first()
+        row = self._branch_stock_row(obj, branch)
         return str(row.quantity) if row else "0.000"
+
+    def get_stock_state(self, obj):
+        """Disponibilité lisible sans dévoiler la quantité exacte : rupture, en stock ou non suivi."""
+        if not obj.product.track_stock:
+            return "untracked"
+        branch = self.context.get("branch")
+        if branch is None:
+            return None
+        row = self._branch_stock_row(obj, branch)
+        return "out" if row is None or row.quantity <= 0 else "in"
 
     def get_total_stock(self, obj):
         from django.db.models import Sum
@@ -257,11 +275,14 @@ class ProductSerializer(serializers.ModelSerializer):
         read_only_fields = ["created_at", "updated_at", "status"]
 
     def get_variants(self, obj):
-        queryset = obj.variants.filter(status=ProductVariant.Status.ACTIVE)
+        cached = getattr(obj, "_prefetched_objects_cache", {}).get("variants")
+        queryset = cached if cached is not None else obj.variants.filter(status=ProductVariant.Status.ACTIVE)
         return ProductVariantSerializer(queryset, many=True, context=self.context).data
 
     def get_default_price(self, obj):
-        default = obj.variants.filter(is_default=True).first() or obj.variants.first()
+        cached = getattr(obj, "_prefetched_objects_cache", {}).get("variants")
+        variants = list(cached) if cached is not None else list(obj.variants.all())
+        default = next((variant for variant in variants if variant.is_default), None) or (variants[0] if variants else None)
         return str(default.price) if default else str(obj.sale_price)
 
     def to_representation(self, instance):

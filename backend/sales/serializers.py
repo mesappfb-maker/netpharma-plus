@@ -12,6 +12,7 @@ from sales.models import (
     Payment,
     PaymentMethod,
     PendingBasket,
+    Proforma,
     Return,
     ReturnLine,
     Sale,
@@ -165,6 +166,8 @@ class SaleCreateSerializer(serializers.Serializer):
         required=False, allow_blank=True, max_length=64,
         help_text="Jeton du QR de vérification, généré par le poste hors-ligne ; sinon le serveur en crée un.",
     )
+    basket = serializers.IntegerField(required=False, allow_null=True)
+    proforma = serializers.IntegerField(required=False, allow_null=True)
 
     def validate_lines(self, value):
         if not value:
@@ -275,14 +278,27 @@ class PendingBasketSerializer(serializers.ModelSerializer):
     branch = serializers.PrimaryKeyRelatedField(queryset=Branch.objects.all(), required=False, allow_null=True)
     branch_name = serializers.CharField(source="branch.name", read_only=True)
     status_label = serializers.CharField(source="get_status_display", read_only=True)
+    label = serializers.CharField(required=False, allow_blank=True, max_length=64)
+    customer_name = serializers.SerializerMethodField()
+    held_by_name = serializers.SerializerMethodField()
 
     class Meta:
         model = PendingBasket
         fields = [
-            "id", "company", "branch", "branch_name", "register", "label", "status", "status_label",
-            "customer", "held_by", "lines", "notes", "total_preview", "sale", "created_at", "updated_at",
+            "id", "company", "branch", "branch_name", "register", "number", "label", "status", "status_label",
+            "customer", "customer_name", "held_by", "held_by_name", "lines", "notes", "total_preview", "sale",
+            "created_at", "updated_at",
         ]
-        read_only_fields = ["company", "status", "held_by", "total_preview", "sale", "created_at"]
+        read_only_fields = ["company", "number", "status", "held_by", "total_preview", "sale", "created_at"]
+        # Le numéro est attribué par le serveur : le validateur d'unicité automatique de DRF
+        # exigerait sinon « branch » dans la requête.
+        validators = []
+
+    def get_customer_name(self, obj):
+        return obj.customer.name if obj.customer_id and obj.customer else ""
+
+    def get_held_by_name(self, obj):
+        return obj.held_by.full_name if obj.held_by_id and obj.held_by else ""
 
     def validate_branch(self, value):
         request = self.context.get("request")
@@ -323,13 +339,112 @@ class PendingBasketSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError({"branch": "Aucune branche active : envoyez l'en-tête X-Branch-Id."})
         attrs["branch"] = branch
         attrs["company"] = branch.company
-        label = attrs.get("label") or getattr(self.instance, "label", "")
-        clash = PendingBasket.objects.filter(
-            branch=branch, label__iexact=label, status=PendingBasket.Status.OPEN
-        ).exclude(pk=self.instance.pk if self.instance else None).exists()
-        if clash:
-            raise serializers.ValidationError({"label": "Ce repère de panier est déjà en attente ici."})
+        label = (attrs.get("label") or getattr(self.instance, "label", "") or "").strip()
+        if "label" in attrs or label:
+            attrs["label"] = label
+        if label:
+            clash = PendingBasket.objects.filter(
+                branch=branch, label__iexact=label, status=PendingBasket.Status.OPEN
+            ).exclude(pk=self.instance.pk if self.instance else None).exists()
+            if clash:
+                raise serializers.ValidationError({"label": "Ce repère de panier est déjà en attente ici."})
         return attrs
+
+
+class ProformaSerializer(serializers.ModelSerializer):
+    branch = serializers.PrimaryKeyRelatedField(queryset=Branch.objects.all(), required=False, allow_null=True)
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+    status_label = serializers.CharField(source="get_status_display", read_only=True)
+    customer_name = serializers.SerializerMethodField()
+    created_by_name = serializers.SerializerMethodField()
+    sale_number = serializers.SerializerMethodField()
+    document = serializers.SerializerMethodField()
+    lines = serializers.JSONField(required=False)
+
+    class Meta:
+        model = Proforma
+        fields = [
+            "id", "company", "branch", "branch_name", "register", "number", "status", "status_label",
+            "customer", "customer_name", "created_by", "created_by_name", "lines", "total", "notes",
+            "sale", "sale_number", "converted_at", "created_at", "updated_at", "document",
+        ]
+        read_only_fields = [
+            "company", "number", "status", "created_by", "total", "sale", "converted_at",
+            "created_at", "updated_at",
+        ]
+        validators = []
+
+    def validate_lines(self, value):
+        if not isinstance(value, list) or not value:
+            raise serializers.ValidationError("Le proforma doit contenir au moins une ligne.")
+        cleaned = []
+        for row in value:
+            if not isinstance(row, dict):
+                raise serializers.ValidationError("Chaque ligne doit être un objet.")
+            try:
+                variant_id = int(row["variant"])
+                quantity = Decimal(str(row["quantity"]))
+            except (KeyError, TypeError, ValueError):
+                raise serializers.ValidationError("Chaque ligne exige « variant » et « quantity ».")
+            if quantity <= 0:
+                raise serializers.ValidationError("La quantité doit être strictement positive.")
+            cleaned.append({"variant": variant_id, "quantity": str(quantity)})
+        return cleaned
+
+    def get_customer_name(self, obj):
+        return obj.customer.name if obj.customer_id and obj.customer else ""
+
+    def get_created_by_name(self, obj):
+        return obj.created_by.full_name if obj.created_by_id and obj.created_by else ""
+
+    def get_sale_number(self, obj):
+        return obj.sale.number if obj.sale_id and obj.sale else ""
+
+    def validate(self, attrs):
+        branch = attrs.get("branch")
+        if branch is None and self.instance is not None:
+            branch = self.instance.branch
+        if branch is None:
+            request = self.context.get("request")
+            branch = resolve_active_branch(request) if request is not None else None
+        if branch is None:
+            raise serializers.ValidationError({"branch": "Aucune branche active : envoyez l'en-tête X-Branch-Id."})
+        attrs["branch"] = branch
+        if not attrs.get("lines"):
+            raise serializers.ValidationError({"lines": "Le proforma doit contenir au moins une ligne."})
+        return attrs
+
+    def get_document(self, obj):
+        from sales.receipts import shop_timezone
+
+        company = obj.company
+        branch = obj.branch
+        return {
+            "kind": "proforma",
+            "number": obj.number,
+            "date": obj.created_at.isoformat(),
+            "timezone": shop_timezone(obj),
+            "company": company.name,
+            "company_legal_name": company.legal_name,
+            "company_address": company.address,
+            "company_city": company.city,
+            "company_phone": company.phone,
+            "company_email": company.email,
+            "company_tax_id": company.tax_id,
+            "company_logo": company.logo,
+            "branch": branch.name,
+            "branch_code": branch.code,
+            "branch_address": branch.address,
+            "branch_city": branch.city,
+            "branch_phone": branch.phone,
+            "prepared_by": obj.created_by.full_name if obj.created_by_id and obj.created_by else "",
+            "customer": obj.customer.name if obj.customer_id and obj.customer else "",
+            "lines": obj.lines,
+            "total": str(obj.total),
+            "notes": obj.notes,
+            "status": obj.status,
+            "sale_number": obj.sale.number if obj.sale_id and obj.sale else "",
+        }
 
 
 class VoidInputSerializer(serializers.Serializer):

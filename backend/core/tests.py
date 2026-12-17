@@ -238,9 +238,25 @@ def _ecrire_serveur_json(tmp_path, port: int = 8123) -> None:
 def test_l_acces_distant_exige_la_permission_et_le_profil_local(
     login, manager, super_admin, branch, settings, monkeypatch, tmp_path
 ):
-    from core import local_paths
+    from core import local_paths, remote_access
 
     monkeypatch.setattr(local_paths, "data_root", lambda: tmp_path)
+    # Le poste de test ne doit pas dépendre de la présence réelle de Tailscale sur la machine.
+    monkeypatch.setattr(
+        remote_access,
+        "status",
+        lambda force=False: {
+            "installed": False,
+            "running": False,
+            "needs_login": False,
+            "backend_state": "Absent",
+            "dns_name": None,
+            "ipv4": None,
+            "tailnet": None,
+            "version": None,
+            "error": None,
+        },
+    )
     assert login(super_admin, branch).get("/api/v1/local-server/remote-access/").status_code == 404
 
     settings.EDITION = "local"
@@ -743,3 +759,45 @@ def test_les_hotes_autorises_ne_contiennent_jamais_de_joker():
     hosts = allowed_hosts()
     assert "localhost" in hosts
     assert "*" not in hosts
+
+
+def _custom_role_user(company, branch, slug, permissions, email):
+    from accounts.models import Role, User, UserRole
+    from conftest import PASSWORD
+
+    role = Role.objects.create(company=company, name=slug.title(), slug=slug, permissions=permissions)
+    user = User.objects.create_user(email=email, password=PASSWORD, full_name=slug.title(), default_branch=branch)
+    user.branches.set([branch])
+    UserRole.objects.create(user=user, role=role)
+    return user
+
+
+def test_les_sauvegardes_exigent_la_permission_dediee(login, company, branch, super_admin, tmp_path, monkeypatch):
+    monkeypatch.setenv("NETPHARMA_DATA_DIR", str(tmp_path))
+    # Un compte qui gère les paramètres mais pas les sauvegardes ne peut ni lister ni télécharger
+    # l'archive : elle contient toute la base (empreintes de mots de passe et de PIN comprises).
+    settings_only = _custom_role_user(company, branch, "params-seuls", [pc.SETTINGS_MANAGE], "params@soleil.ci")
+    client = login(settings_only, branch)
+    assert client.get("/api/v1/backups/").status_code == 403
+    assert client.post("/api/v1/backups/", {}, format="json").status_code == 403
+
+    admin = login(super_admin, branch)
+    listing = admin.get("/api/v1/backups/")
+    assert listing.status_code == 200
+
+
+def test_le_journal_refuse_une_branche_invalide_ou_inconnue_pour_le_super_admin(
+    login, super_admin, branch, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("NETPHARMA_DATA_DIR", str(tmp_path))
+    admin = login(super_admin, branch)
+    bad = client_post(admin, "vente-super-admin-01", "toto")
+    assert bad.status_code in (400, 403, 422)
+    unknown = client_post(admin, "vente-super-admin-02", 999999)
+    assert unknown.status_code == 403
+    assert admin.get("/api/v1/outbox/journal/").data["entries"] == []
+
+
+def client_post(client, key, branch_id):
+    entry = _journal_entry(key, branch_id)
+    return client.post("/api/v1/outbox/journal/", entry, format="json")

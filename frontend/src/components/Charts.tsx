@@ -66,15 +66,16 @@ export function Donut({
   const total = data.reduce((s, d) => s + d.value, 0) || 1
   const r = (size - thickness) / 2
   const c = 2 * Math.PI * r
-  let offset = 0
   return (
     <div className="flex items-center gap-5">
       <svg width={size} height={size} className="-rotate-90">
         <circle cx={size / 2} cy={size / 2} r={r} fill="none" strokeWidth={thickness} className="stroke-slate-100 dark:stroke-white/10" />
-        {data.map((d) => {
+        {data.map((d, index) => {
           const len = (d.value / total) * c
           const dash = `${len} ${c - len}`
-          const el = (
+          // Position de départ = somme des segments précédents, calculée sans mutation pendant le rendu.
+          const start = data.slice(0, index).reduce((sum, item) => sum + (item.value / total) * c, 0)
+          return (
             <circle
               key={d.label}
               cx={size / 2}
@@ -84,11 +85,9 @@ export function Donut({
               stroke={d.color}
               strokeWidth={thickness}
               strokeDasharray={dash}
-              strokeDashoffset={-offset}
+              strokeDashoffset={-start}
             />
           )
-          offset += len
-          return el
         })}
       </svg>
       <div className="space-y-1.5">

@@ -24,7 +24,7 @@ from inventory.models import Stock
 from products import services
 from products.csv_import import import_products
 from products.filters import CategoryFilter, ProductAttributeFilter, ProductFilter, VariantFilter
-from products.models import Category, Product, ProductAttribute, ProductVariant
+from products.models import Category, Product, ProductAttribute, ProductAttributeLink, ProductVariant
 from products.serializers import (
     CategorySerializer,
     GenerateVariantsSerializer,
@@ -136,6 +136,24 @@ class ProductViewSet(ProductContextMixin, AuditedModelMixin, CSVExportMixin, Sco
     pagination_class = DefaultPagination
     audit_model_label = "Product"
 
+    def get_base_queryset(self):
+        branch = self.get_active_branch()
+        stocks = Stock.objects.filter(branch=branch) if branch is not None else Stock.objects.none()
+        variants = (
+            ProductVariant.objects.filter(status=ProductVariant.Status.ACTIVE)
+            .select_related("product", "company", "currency")
+            .prefetch_related(Prefetch("stocks", queryset=stocks, to_attr="branch_stock_rows"))
+        )
+        return (
+            Product.objects.select_related("company", "category", "tax")
+            .prefetch_related(
+                Prefetch("variants", queryset=variants),
+                Prefetch("attribute_links", queryset=ProductAttributeLink.objects.select_related("attribute")),
+            )
+            .annotate(variant_count=Count("variants"))
+            .order_by("name")
+        )
+
     @action(detail=True, methods=["post"], url_path="image", required_permissions=pc.PRODUCT_MANAGE)
     def upload_image(self, request, pk=None):
         """Vignette du produit : la photo que la caisse affiche, remplacée à chaque import.
@@ -172,6 +190,31 @@ class ProductViewSet(ProductContextMixin, AuditedModelMixin, CSVExportMixin, Sco
                 "L'export du catalogue avec les prix d'achat demande la permission « product.cost »."
             )
         return super().export(request, *args, **kwargs)
+
+    @action(detail=True, methods=["get"], url_path="history")
+    def history(self, request, pk=None):
+        """Fiche d'historique : arrivées, ventes, lots et mouvements du produit sur le point de vente."""
+        if not has_permission_code(request.user, pc.STOCK_VIEW):
+            raise InsufficientPermissions(
+                "L'historique du produit demande la permission « stock.view »."
+            )
+        from core.branch_scope import get_allowed_branch_ids
+        from branches.models import Branch
+        from products.history import build_history
+
+        product = self.get_object()
+        branch = self.get_active_branch()
+        if branch is None:
+            wanted = request.query_params.get("branch") or request.query_params.get("branche")
+            allowed = get_allowed_branch_ids(request.user)
+            candidates = Branch.objects.filter(company_id=product.company_id, id__in=allowed, is_active=True)
+            if wanted and str(wanted).isdigit():
+                branch = candidates.filter(id=int(wanted)).first()
+            else:
+                branch = candidates.order_by("-is_main", "id").first()
+        if branch is None:
+            raise InsufficientPermissions("Aucun point de vente accessible pour ce produit.")
+        return Response(build_history(product, branch, request))
 
 
 class VariantViewSet(

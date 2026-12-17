@@ -23,7 +23,7 @@ import { useApp } from '../components/AppShell'
 import { branches, products, stock, transfers } from '../api/resources'
 import { useAsync, useMutation } from '../api/useAsync'
 import type { BranchBrief, Stock as StockRow, StockMovement, StockSnapshot, StockTransfer } from '../api/types'
-import { dateTimeLabel, moneyOf, num, plural, qtyOf } from '../lib/format'
+import { dateTimeLabel, moneyOf, monthYearLabel, num, plural, qtyOf } from '../lib/format'
 
 type Tab = 'etats' | 'ajustements' | 'inventaire' | 'archives' | 'mouvements' | 'transferts'
 type Level = 'all' | 'low' | 'out'
@@ -681,6 +681,19 @@ const movementColumns: Column<StockMovement>[] = [
         <p className="font-mono text-[11px] text-slate-500">{m.sku}</p>
       </div>
     ),
+  },
+  {
+    key: 'lot',
+    label: 'Lot',
+    cell: (m) =>
+      m.lot_code ? (
+        <div>
+          <p className="font-mono text-xs text-slate-700 dark:text-slate-200">{m.lot_code}</p>
+          {m.lot_expiry_date && <p className="font-mono text-[10px] text-slate-500">{monthYearLabel(m.lot_expiry_date)}</p>}
+        </div>
+      ) : (
+        <span className="text-xs text-slate-400">—</span>
+      ),
   },
   {
     key: 'kind',

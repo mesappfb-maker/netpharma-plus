@@ -160,6 +160,7 @@ REST_FRAMEWORK = {
         "sensitive": env("THROTTLE_SENSITIVE", default="60/min"),
         "sync": env("THROTTLE_SYNC", default="120/min"),
         "licensing": env("THROTTLE_LICENSING", default="10/min"),
+        "verification": env("THROTTLE_VERIFICATION", default="60/min"),
     },
 }
 

@@ -628,14 +628,18 @@ export const api = {
 export type Paged<T> = { count: number; next: string | null; previous: string | null; results: T[] }
 
 export async function list<T>(path: string, query: Query = {}): Promise<T[]> {
-  const collected: T[] = []
-  let page = 1
-  for (;;) {
-    const body = await api.get<Paged<T>>(path, { query: { ...query, page, page_size: 100 } })
-    collected.push(...(body.results ?? []))
-    if (!body.next || collected.length >= body.count) break
-    page += 1
-  }
+  const first = await api.get<Paged<T>>(path, { query: { ...query, page: 1, page_size: 500 } })
+  const collected: T[] = [...(first.results ?? [])]
+  if (!first.next || collected.length >= first.count) return collected
+  // Le serveur peut plafonner la taille de page : on déduit la taille réellement accordée.
+  const size = Math.max(1, first.results?.length ?? 1)
+  const pages = Math.ceil(first.count / size)
+  const rest = await Promise.all(
+    Array.from({ length: Math.max(0, pages - 1) }, (_, index) =>
+      api.get<Paged<T>>(path, { query: { ...query, page: index + 2, page_size: 500 } }),
+    ),
+  )
+  for (const body of rest) collected.push(...(body.results ?? []))
   return collected
 }
 
@@ -911,7 +915,10 @@ export async function downloadFile(
   filename: string,
   options: { accept?: string; query?: Query } = {},
 ): Promise<string> {
-  const headers: Record<string, string> = { Accept: options.accept ?? 'application/zip' }
+  const attendu = options.accept ?? 'application/zip'
+  // DRF négocie l'Accept avant d'entrer dans la vue binaire : le JSON en repli garantit que la
+  // requête passe même face à un ancien serveur qui ne connaît pas application/pdf.
+  const headers: Record<string, string> = { Accept: `${attendu}, application/json;q=0.9, */*;q=0.1` }
   if (session.access) headers.Authorization = `Bearer ${session.access}`
   if (session.branchId) headers['X-Branch-Id'] = String(session.branchId)
   const response = await fetch(`${apiBase()}${path}${qs(options.query ?? {})}`, { headers })

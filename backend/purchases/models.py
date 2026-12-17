@@ -255,3 +255,35 @@ class GoodsReceiptLine(models.Model):
 
     def __str__(self):
         return f"{self.order_line.variant.sku} × {self.quantity}"
+
+
+class StockRequest(TimeStampedModel):
+    """Produit demandé au comptoir mais en rupture : remonte dans la réquisition de la branche."""
+
+    class Status(models.TextChoices):
+        OPEN = "open", "À la réquisition"
+        HANDLED = "handled", "Traitée"
+        CANCELLED = "cancelled", "Annulée"
+
+    company = models.ForeignKey("companies.Company", on_delete=models.CASCADE, related_name="stock_requests")
+    branch = models.ForeignKey("branches.Branch", on_delete=models.CASCADE, related_name="stock_requests")
+    variant = models.ForeignKey(
+        "products.ProductVariant", on_delete=models.CASCADE, related_name="stock_requests"
+    )
+    quantity = models.DecimalField(max_digits=12, decimal_places=3, validators=[MinValueValidator(Decimal("0.001"))])
+    note = models.CharField(max_length=255, blank=True)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.OPEN, db_index=True)
+    requested_by = models.ForeignKey(
+        "accounts.User", on_delete=models.SET_NULL, null=True, blank=True, related_name="stock_requests"
+    )
+    requested_by_name = models.CharField(max_length=150, blank=True)
+    handled_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = "demande de rupture"
+        verbose_name_plural = "demandes de rupture"
+        ordering = ["-created_at"]
+        indexes = [models.Index(fields=["branch", "status"])]
+
+    def __str__(self):
+        return f"{self.variant_id} × {self.quantity} ({self.branch_id})"

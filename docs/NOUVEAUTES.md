@@ -99,6 +99,91 @@ restent alignés sur 58 mm comme sur 80 mm. La facture A4 n'est pas concernée.
 - **Le logo de la pharmacie apparaît sur la facture et les tickets**, y compris sur le PDF exporté
   et après un redémarrage du moteur local sur un autre port.
 
+### Le téléphone devient un vrai poste d'inventaire
+
+Le menu **Achats & stock → Inventaire tournant** ouvre un écran pensé pour le téléphone :
+
+1. **Nouvel inventaire** : nommez le rayon ou la zone (facultatif) ; la boutique continue de vendre
+   et les caisses restent ouvertes pendant tout le comptage.
+2. **Compter** : scannez ou saisissez le **code-barres ou le SKU**, indiquez la quantité réellement
+   comptée, validez. Un même produit recompté remplace simplement le comptage précédent ; une ligne
+   peut être retirée tant que l'inventaire est en cours.
+3. **Validation définitive** : réservée au propriétaire (ou à un compte autorisé). Le stock réel du
+   moment devient la quantité comptée ; les écarts sont enregistrés en **gains ou pertes
+   d'inventaire** et inscrits au journal d'audit. Le gérant peut préparer et suivre l'inventaire,
+   mais ne valide pas les écarts définitifs.
+
+Pour un caissier ou un magasinier non autorisé, le comptage est **à l'aveugle** : le stock théorique
+et l'écart ne sont jamais affichés, seule la quantité comptée apparaît. Un inventaire peut être
+**abandonné** à tout moment sans toucher au stock.
+
+### Deux devises dans la même caisse (USD et FC)
+
+- Le taux du jour **USD → FC** se saisit dans **Paramètres → Devises** ; chaque taux porte sa date
+  d'effet et la caisse utilise le taux valable à la date de l'opération.
+- À l'encaissement, une vente libellée en FC peut être payée en **espèces USD** (ou l'inverse) : la
+  caisse convertit au taux du jour, calcule le rendu dans la devise de la vente et permet de le
+  remettre **dans l'autre devise** (rendu mixte).
+- Les **rapports** (écran, PDF, Excel) consolident ventes, paiements, retours, dépenses et coûts
+  dans la **devise de référence** de l'entreprise au taux de la date de chaque opération. Si un taux
+  manque pour une date, le rapport s'arrête avec un message clair indiquant les devises et la date à
+  corriger au lieu d'afficher un total faux.
+
+### Le ticket 80 mm se vérifie en scannant son QR code
+
+Chaque ticket porte maintenant un **QR code anti-faux**. Un client, un contrôleur ou un associé le
+scanne avec son téléphone : la page de vérification (sans connexion) affiche le numéro de la vente,
+sa date, son total, sa devise, la pharmacie, la branche et le statut **validée** ou **annulée**.
+Aucune donnée client n'y figure. La page est limitée en débit (60 vérifications par minute) et un
+code inconnu répond simplement « introuvable ».
+
+### La caisse parle à votre boutique en ligne ou à votre livreur
+
+Dans **Paramètres → Réseau & sauvegardes → Synchronisation e-commerce & livraison** :
+
+- renseignez l'**URL HTTPS** du webhook de votre boutique ou de votre plateforme de livraison ;
+- cliquez sur **Générer** pour créer un secret partagé (16 caractères minimum), puis
+  **Enregistrer** et activez l'interrupteur ;
+- chaque **vente**, **annulation** et **retour** part vers votre boutique avec une signature
+  **HMAC-SHA256** vérifiable (`X-NetPharma-Signature`, `X-NetPharma-Event`,
+  `X-NetPharma-Delivery`, `X-NetPharma-Timestamp`) ;
+- les coupures réseau sont réessayées automatiquement avec un délai progressif (30 secondes à
+  12 heures, 8 tentatives). Un refus 4xx de votre serveur (sauf 408, 425, 429) est définitif ;
+- **Envoyer un test** vérifie la liaison, **Relancer la file** force l’envoi et **Réessayer les
+  échecs** remet en file les événements refusés. Le secret n'est plus jamais relu en clair après
+  enregistrement (seuls ses 4 derniers caractères sont affichés).
+
+Les adresses sortantes doivent être en **HTTPS** (sauf `localhost` pour un essai local), ne peuvent
+pas viser le réseau interne ou les métadonnées cloud, et aucune redirection n'est suivie.
+
+### Ce que chaque rôle peut faire (et ne peut plus faire)
+
+- **Caissier** : encaisse, remet une monnaie juste, compte l'inventaire **à l'aveugle**, clôture sa
+  caisse **à l'aveugle** (l'écart et le fond attendu ne s'affichent pas ; le motif par défaut est
+  « Écart constaté à la clôture à l'aveugle »). Il ne voit ni quantités exactes, ni coûts, ni
+  marges, et ne modifie pas les prix.
+- **Gérant** : gère le catalogue, les achats, les stocks, les clients, les ventes et les rapports de
+  ses branches. Il **ne modifie pas les prix de vente** (permission `product.price` réservée) et
+  **ne valide pas** les entrées ou écarts définitifs de stock (`stock.validate`). Il ne peut plus
+  télécharger les sauvegardes sans `backup.manage`.
+- **Propriétaire (super-admin)** : tous les droits, y compris les prix, la validation définitive des
+  inventaires, les sauvegardes, l'accès distant et les réglages sensibles.
+- Une **vente annulée** exige la connexion au serveur ; une annulation hors-ligne n'est plus
+  acceptée silencieusement. Chaque action sensible (écart d'inventaire, sauvegarde, mise à jour,
+  configuration e-commerce, changement de rôle…) est inscrite dans un journal d'audit **immuable**
+  avec l'utilisateur, la date, l'ancienne et la nouvelle valeur.
+
+### Une mise à jour MAJ encore plus sûre
+
+Le bouton **MAJ** de Pilotage et la synchronisation e-commerce partagent les mêmes garde-fous
+réseau : **HTTPS obligatoire** (sauf boucle locale), refus des identifiants dans l'URL, des adresses
+internes et des redirections vers une cible interdite. Lors du redémarrage pour installer une mise
+à jour, le script attend la fermeture effective de la caisse pendant **30 minutes maximum** ; passé
+ce délai, il **abandonne sans rien installer** et l'écrit dans `updates\apply.log`. L'installeur
+téléchargé est vérifié par son **SHA-256**, son nom et son emplacement dans le dossier de
+téléchargement de l'application. La 1.0.6 prépare ainsi l'installation silencieuse de la version
+**1.1.0** dès que son manifeste sera publié.
+
 ---
 
 *Les sections suivantes décrivent les nouveautés arrivées avec la 1.0.4 ; elles restent

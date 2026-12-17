@@ -26,6 +26,7 @@ from companies.models import Company
 from core import (
     backup,
     bootstrap,
+    ecommerce,
     journal,
     module_catalog,
     netshare,
@@ -35,7 +36,7 @@ from core import (
     updates,
 )
 from core.branch_scope import get_allowed_branch_ids, get_allowed_company_ids, resolve_active_branch
-from core.mixins import AuditedModelMixin, ScopedQuerysetMixin
+from core.mixins import AuditedModelMixin, FichierBinaireMixin, ScopedQuerysetMixin
 from core.models import Currency, ExchangeRate, SystemSetting, quantize_money
 from core.pagination import DefaultPagination
 from core.permissions import IsActiveUser, IsSuperAdmin, RolePermission, ScopedDataAccess, has_permission_code
@@ -546,15 +547,21 @@ class OutboxJournalView(APIView):
 
     def _branch_id(self, request):
         """Branche de l'écriture : celle du périmètre, jamais une branche choisie par le client."""
+        raw = request.data.get("branch_id")
+        try:
+            requested = int(raw) if raw not in (None, "") else None
+        except (TypeError, ValueError):
+            raise PermissionDenied("Identifiant de branche invalide.")
         if request.user.is_super_admin:
-            return request.data.get("branch_id")
+            if requested is not None and not Branch.objects.filter(pk=requested).exists():
+                raise PermissionDenied("Branche introuvable.")
+            return requested
         active = resolve_active_branch(request)
         if active is not None:
-            if request.data.get("branch_id") not in (None, active.id):
+            if requested not in (None, active.id):
                 raise PermissionDenied("Cette branche ne fait pas partie de votre périmètre.")
             return active.id
         allowed = get_allowed_branch_ids(request.user)
-        requested = request.data.get("branch_id")
         if requested is not None:
             if requested not in allowed:
                 raise PermissionDenied("Cette branche ne fait pas partie de votre périmètre.")
@@ -606,7 +613,9 @@ class BackupListView(APIView):
     """Sauvegardes du poste : liste, déclenchement manuel, téléchargement sur clé USB."""
 
     permission_classes = [IsAuthenticated, IsActiveUser, RolePermission]
-    required_permissions = {"*": pc.SETTINGS_MANAGE}
+    # L'archive contient toute la base (y compris les empreintes de mots de passe et de PIN) et
+    # permet de la restaurer : on exige la permission dédiée, pas le simple accès aux paramètres.
+    required_permissions = {"*": pc.BACKUP_MANAGE}
 
     def get(self, request):
         return Response(
@@ -625,9 +634,9 @@ class BackupListView(APIView):
             return Response({"detail": str(exc)}, status=400)
 
 
-class BackupDetailView(APIView):
+class BackupDetailView(FichierBinaireMixin, APIView):
     permission_classes = [IsAuthenticated, IsActiveUser, RolePermission]
-    required_permissions = {"GET": pc.SETTINGS_MANAGE}
+    required_permissions = {"GET": pc.BACKUP_MANAGE}
 
     def get(self, request, name):
         try:
@@ -908,3 +917,121 @@ class UpdateView(APIView):
             )
             return Response({**updates.status(), **result})
         return Response({"detail": "Action de mise à jour inconnue."}, status=400)
+
+
+class EcommerceView(APIView):
+    """Configuration et supervision de la synchronisation sortante e-commerce / livraison.
+
+    Le secret partagé n'est jamais renvoyé en clair : on indique seulement s'il est configuré et
+    ses 4 derniers caractères. Toute action est réservée à ``settings.manage`` et inscrite à
+    l'audit (sans le secret).
+    """
+
+    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission]
+    required_permissions = {"*": pc.SETTINGS_MANAGE}
+
+    def _company(self):
+        return Company.objects.order_by("id").first()
+
+    def get(self, request):
+        company = self._company()
+        if company is None:
+            return Response({"detail": "Aucune entreprise configurée sur ce poste."}, status=400)
+        return Response(ecommerce.status_for(company))
+
+    def post(self, request):
+        company = self._company()
+        if company is None:
+            return Response({"detail": "Aucune entreprise configurée sur ce poste."}, status=400)
+        action = str(request.data.get("action") or "configure").strip().lower()
+        if action == "configure":
+            secret = request.data.get("secret") if "secret" in request.data else None
+            url = request.data.get("url") if "url" in request.data else None
+            try:
+                endpoint = ecommerce.configure_endpoint(
+                    company,
+                    enabled=bool(request.data.get("enabled")),
+                    url=None if url is None else str(url),
+                    secret=None if secret is None else str(secret),
+                    clear_secret=bool(request.data.get("clear_secret")),
+                )
+            except ecommerce.EcommerceError as exc:
+                return Response({"detail": str(exc)}, status=400)
+            record_audit(
+                action=AuditAction.SETTINGS,
+                request=request,
+                company=company,
+                model_name="EcommerceEndpoint",
+                object_id=str(endpoint.pk),
+                reason="Configuration de la synchronisation e-commerce",
+                changes={
+                    "enabled": endpoint.enabled,
+                    "url": endpoint.url,
+                    "secret_configured": bool(endpoint.secret),
+                },
+            )
+            payload = ecommerce.status_for(company)
+            payload["message"] = (
+                "Synchronisation e-commerce activée." if endpoint.enabled else "Synchronisation e-commerce désactivée."
+            )
+            return Response(payload)
+        if action == "test":
+            try:
+                event = ecommerce.send_test_event(company)
+            except ecommerce.EcommerceError as exc:
+                return Response({"detail": str(exc)}, status=400)
+            result = ecommerce.deliver_pending(limit=5)
+            record_audit(
+                action=AuditAction.SETTINGS,
+                request=request,
+                company=company,
+                model_name="EcommerceEndpoint",
+                object_id="test",
+                reason="Envoi d'un événement de test e-commerce",
+                changes={"event_id": str(event.id)},
+            )
+            payload = ecommerce.status_for(company)
+            payload["flush"] = result
+            return Response(payload)
+        if action == "flush":
+            result = ecommerce.deliver_pending(limit=100)
+            record_audit(
+                action=AuditAction.SETTINGS,
+                request=request,
+                company=company,
+                model_name="EcommerceEndpoint",
+                object_id="flush",
+                reason="Relance manuelle de la file e-commerce",
+                changes={"attempted": result["attempted"], "delivered": result["delivered"]},
+            )
+            payload = ecommerce.status_for(company)
+            payload["flush"] = result
+            return Response(payload)
+        if action == "retry":
+            try:
+                ecommerce.retry_event(company, request.data.get("event_id"))
+            except ecommerce.EcommerceError as exc:
+                return Response({"detail": str(exc)}, status=400)
+            except (ValueError, TypeError, DjangoValidationError):
+                return Response({"detail": "Identifiant d'événement invalide."}, status=400)
+            result = ecommerce.deliver_pending(limit=5)
+            payload = ecommerce.status_for(company)
+            payload["flush"] = result
+            return Response(payload)
+        if action == "retry-failed":
+            count = ecommerce.retry_failed(company)
+            result = ecommerce.deliver_pending(limit=100)
+            record_audit(
+                action=AuditAction.SETTINGS,
+                request=request,
+                company=company,
+                model_name="EcommerceEndpoint",
+                object_id="retry-failed",
+                reason="Relance des événements e-commerce en échec",
+                changes={"queued": count},
+            )
+            payload = ecommerce.status_for(company)
+            payload["flush"] = result
+            payload["requeued"] = count
+            return Response(payload)
+        return Response({"detail": "Action e-commerce inconnue."}, status=400)

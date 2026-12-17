@@ -42,6 +42,7 @@ from datetime import datetime, timezone as dt_timezone
 from pathlib import Path
 
 from core import local_paths, product
+from core.net_guard import UnsafeUrl, open_outbound, validate_outbound_url
 
 UPDATE_DIR_NAME = "updates"
 STATE_FILE = "state.json"
@@ -182,12 +183,10 @@ def _validate_source(value: str) -> str:
     clean = (value or "").strip()
     if not clean:
         return ""
-    if len(clean) > 500:
-        raise UpdateError("L'adresse du manifeste de mise à jour est trop longue.")
-    parsed = urllib.parse.urlparse(clean)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        raise UpdateError("L'adresse du manifeste doit commencer par https:// ou http://.")
-    return clean
+    try:
+        return validate_outbound_url(clean, label="L'adresse du manifeste de mise à jour")
+    except UnsafeUrl as exc:
+        raise UpdateError(str(exc)) from exc
 
 
 def configure_source(value: str) -> dict:
@@ -207,18 +206,24 @@ def configure_source(value: str) -> dict:
 
 
 def _fetch_manifest(url: str) -> dict:
+    try:
+        safe_url = validate_outbound_url(url, label="L'adresse du manifeste de mise à jour")
+    except UnsafeUrl as exc:
+        raise UpdateError(str(exc)) from exc
     request = urllib.request.Request(
-        url,
+        safe_url,
         headers={"User-Agent": USER_AGENT, "Accept": "application/json", "Cache-Control": "no-cache"},
     )
     try:
-        with urllib.request.urlopen(request, timeout=20) as response:
+        with open_outbound(request, timeout=20, label="L'adresse du manifeste de mise à jour") as response:
             code = getattr(response, "status", 200)
             if code != 200:
                 raise UpdateError(f"Le serveur de mise à jour a répondu {code}.")
             raw = response.read(MAX_MANIFEST_BYTES + 1)
     except UpdateError:
         raise
+    except UnsafeUrl as exc:
+        raise UpdateError(str(exc)) from exc
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         raise UpdateError(
             "Impossible de joindre le serveur de mise à jour. Vérifiez la connexion Internet puis réessayez."
@@ -235,9 +240,10 @@ def _fetch_manifest(url: str) -> dict:
     if version_tuple(version) is None:
         raise UpdateError("Le manifeste de mise à jour ne porte pas de numéro de version valide.")
     installer_url = urllib.parse.urljoin(url, str(payload.get("installer_url") or "").strip())
-    parsed = urllib.parse.urlparse(installer_url)
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        raise UpdateError("Le manifeste de mise à jour ne donne pas d'adresse d'installeur valide.")
+    try:
+        installer_url = validate_outbound_url(installer_url, label="L'adresse de l'installeur")
+    except UnsafeUrl as exc:
+        raise UpdateError(str(exc)) from exc
     sha256 = str(payload.get("sha256") or "").strip().lower()
     if not _SHA_RE.match(sha256):
         raise UpdateError("Le manifeste de mise à jour ne donne pas d'empreinte SHA-256 valide.")
@@ -381,7 +387,9 @@ def _download_worker(available: dict) -> None:
             available["installer_url"],
             headers={"User-Agent": USER_AGENT, "Accept": "application/octet-stream"},
         )
-        with urllib.request.urlopen(request, timeout=60) as response, open(partial, "wb") as out:
+        with open_outbound(
+            request, timeout=60, label="L'adresse de l'installeur"
+        ) as response, open(partial, "wb") as out:
             header_size = int(response.headers.get("Content-Length") or 0)
             total = expected_size or header_size
             if expected_size and header_size and header_size != expected_size:
@@ -423,7 +431,7 @@ def _download_worker(available: dict) -> None:
             pass
         message = (
             str(exc)
-            if isinstance(exc, UpdateError)
+            if isinstance(exc, (UpdateError, UnsafeUrl))
             else "Téléchargement interrompu. Vérifiez la connexion Internet puis réessayez."
         )
         with LOCK:
@@ -476,13 +484,21 @@ def _sha256_file(path: Path) -> str:
     return hasher.hexdigest().lower()
 
 
+def _batch_literal(value: str) -> str:
+    if any(ch in value for ch in ('"', "\r", "\n", "\x00")):
+        raise UpdateError("Le chemin de l'installeur contient un caractère interdit.")
+    return value.replace("%", "%%")
+
+
 def _helper_script(installer: Path, version: str) -> str:
+    installer_ref = _batch_literal(str(installer))
+    version_ref = _batch_literal(version)
     lines = [
         "@echo off",
         "setlocal",
         'set "LOG=%~dp0apply.log"',
-        f'echo [%DATE% %TIME%] Mise a jour NetPharma+ {version} : attente de la fermeture>>"%LOG%"',
-        f'if not exist "{installer}" goto :missing',
+        f'echo [%DATE% %TIME%] Mise a jour NetPharma+ {version_ref} : attente de la fermeture>>"%LOG%"',
+        f'if not exist "{installer_ref}" goto :missing',
         "set /a COUNT=0",
         ":wait",
         'tasklist /FI "IMAGENAME eq NetPharmaPlus.exe" /NH 2>nul | find /I "NetPharmaPlus.exe" >nul',
@@ -493,19 +509,24 @@ def _helper_script(installer: Path, version: str) -> str:
         ":still",
         "set /a COUNT+=1",
         "rem 900 x 2 s = 30 minutes : le temps de fermer la caisse depuis le telephone.",
-        "if %COUNT% GEQ 900 goto :install",
+        "if %COUNT% GEQ 900 goto :timeout",
         "ping -n 2 127.0.0.1 >nul",
         "goto :wait",
         ":install",
         'echo [%DATE% %TIME%] Installation silencieuse>>"%LOG%"',
-        f'start "" /wait "{installer}" /S',
+        f'start "" /wait "{installer_ref}" /S',
         'echo [%DATE% %TIME%] Installation terminee (code %ERRORLEVEL%)>>"%LOG%"',
         'set "APPEXE=%LOCALAPPDATA%\\Programs\\NetPharmaPlus\\NetPharmaPlus.exe"',
         'for /f "tokens=2,*" %%A in (\'reg query "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\NetPharmaPlus" /v InstallLocation 2^>nul ^| find /I "InstallLocation"\') do if exist "%%B\\NetPharmaPlus.exe" set "APPEXE=%%B\\NetPharmaPlus.exe"',
         'if exist "%APPEXE%" start "" "%APPEXE%"',
         "exit /b 0",
+        ":timeout",
+        'echo [%DATE% %TIME%] Fermeture trop longue : mise a jour abandonnee>>"%LOG%"',
+        'del /q "%~dp0restart.flag" 2>nul',
+        "exit /b 2",
         ":missing",
         'echo [%DATE% %TIME%] Installeur introuvable, mise a jour abandonnee>>"%LOG%"',
+        'del /q "%~dp0restart.flag" 2>nul',
         "exit /b 1",
     ]
     return "\r\n".join(lines) + "\r\n"
@@ -522,7 +543,7 @@ def _launch_helper(script: Path) -> None:
     log_path = updates_dir() / "helper.log"
     with open(log_path, "ab") as log:
         subprocess.Popen(  # noqa: S603 — commande fixe, script généré par nos soins
-            ["cmd.exe", "/c", str(script)],
+            ["cmd.exe", "/c", script.name],
             stdin=subprocess.DEVNULL,
             stdout=log,
             stderr=subprocess.STDOUT,
@@ -542,8 +563,16 @@ def prepare_restart() -> dict:
         available = state.get("available") or {}
     if not installer.is_file():
         raise UpdateError("Le fichier d'installation a disparu. Relancez la mise à jour.")
+    downloads = (updates_dir() / "telechargements").resolve()
+    try:
+        resolved = installer.resolve()
+    except OSError as exc:
+        raise UpdateError("Le fichier d'installation est introuvable. Relancez la mise à jour.") from exc
+    if resolved.parent != downloads or not resolved.name.startswith("NetPharmaPlus-Setup-"):
+        raise UpdateError("Le fichier d'installation n'est pas dans le dossier prévu. Relancez la mise à jour.")
+    installer = resolved
     expected = str(available.get("sha256") or "").lower()
-    if expected and _sha256_file(installer) != expected:
+    if not expected or _sha256_file(resolved) != expected:
         raise UpdateError("Le fichier d'installation ne correspond plus au manifeste. Relancez la mise à jour.")
     version = str(available.get("version") or "")
     folder = _ensure_dir()

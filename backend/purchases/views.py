@@ -2,23 +2,29 @@
 
 from decimal import Decimal, InvalidOperation
 
+from django.db import transaction
 from django.db.models import Prefetch
+from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.views import APIView
 
 from audit.services import record_audit
 from core import permission_codes as pc
+from core.branch_scope import resolve_active_branch
 from core.csv_views import CompanyCsvImportView
 from core.exceptions import BusinessRuleViolation
 from core.mixins import AuditedModelMixin, CSVExportMixin, ScopedQuerysetMixin
 from core.pagination import DefaultPagination
-from core.permissions import IsActiveUser, RolePermission, ScopedDataAccess
+from core.permissions import IsActiveUser, RolePermission, ScopedDataAccess, has_permission_code
 from purchases import services
 from purchases.csv_import import import_suppliers
+from purchases.requisition import build_requisition
 from purchases.filters import PurchaseOrderFilter, SupplierFilter
-from purchases.models import GoodsReceipt, PurchaseOrder, PurchaseOrderLine, Supplier
+from purchases.models import GoodsReceipt, PurchaseOrder, PurchaseOrderLine, StockRequest, Supplier
+from products.models import ProductVariant
 from purchases.serializers import (
     PurchaseOrderSerializer,
     ReceiveOrderSerializer,
@@ -91,6 +97,7 @@ class PurchaseOrderViewSet(AuditedModelMixin, CSVExportMixin, ScopedQuerysetMixi
         serializer.is_valid(raise_exception=True)
         self.perform_create(serializer)
         order = serializer.instance
+        self._close_stock_requests(order)
         if wants_receive:
             services.receive_purchase_order(
                 order,
@@ -102,6 +109,19 @@ class PurchaseOrderViewSet(AuditedModelMixin, CSVExportMixin, ScopedQuerysetMixi
             order = self.get_queryset().get(pk=order.pk)
             serializer = self.get_serializer(order)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+    @staticmethod
+    def _close_stock_requests(order):
+        """Un produit commandé solde les demandes « en rupture » encore ouvertes sur la branche."""
+        variant_ids = list(order.lines.values_list("variant_id", flat=True))
+        if not variant_ids:
+            return
+        now = timezone.now()
+        StockRequest.objects.filter(
+            branch=order.branch,
+            variant_id__in=variant_ids,
+            status=StockRequest.Status.OPEN,
+        ).update(status=StockRequest.Status.HANDLED, handled_at=now, updated_at=now)
 
     @action(detail=True, methods=["post"], required_permissions=pc.STOCK_ADJUST)
     def receive(self, request, pk=None):
@@ -137,6 +157,97 @@ class PurchaseOrderViewSet(AuditedModelMixin, CSVExportMixin, ScopedQuerysetMixi
             reason=f"Annulation de la commande {instance.reference}",
         )
 
+    @action(detail=True, methods=["post"], url_path="order")
+    def order(self, request, pk=None):
+        """Brouillon → commandée : le bon part chez le fournisseur et ne se modifie plus qu'à la marge."""
+        order = self.get_object()
+        if order.status == PurchaseOrder.Status.ORDERED:
+            return Response(self.get_serializer(order).data)
+        if order.status != PurchaseOrder.Status.DRAFT:
+            raise BusinessRuleViolation("Seul un bon en brouillon peut être marqué commandé.")
+        order.status = PurchaseOrder.Status.ORDERED
+        order.save(update_fields=["status", "updated_at"])
+        record_audit(
+            request=request,
+            action="purchase_order",
+            company=order.company,
+            branch=order.branch,
+            model_name="PurchaseOrder",
+            object_id=order.pk,
+            reason=f"Bon {order.reference} commandé au fournisseur {order.supplier.name}",
+        )
+        return Response(self.get_serializer(order).data)
+
+    @action(detail=True, methods=["get"], url_path="document", required_permissions=[pc.PURCHASE_MANAGE, pc.REPORT_VIEW])
+    def document(self, request, pk=None):
+        """Pièce imprimable du bon de commande : en-têtes, lignes, totaux, conditions et signatures."""
+        from sales.receipts import shop_timezone
+
+        order = self.get_object()
+        company = order.company
+        branch = order.branch
+        supplier = order.supplier
+        lines = []
+        for line in order.lines.select_related("variant__product").all():
+            product_name = line.variant.product.name
+            variant_name = (line.variant.name or "").strip()
+            name = (
+                f"{product_name} · {variant_name}"
+                if variant_name and variant_name.lower() not in ("standard", "par défaut", "defaut")
+                else product_name
+            )
+            lines.append(
+                {
+                    "variant": line.variant_id,
+                    "name": name,
+                    "sku": line.variant.sku,
+                    "quantity": str(line.quantity),
+                    "received_quantity": str(line.received_quantity),
+                    "unit_cost": str(line.unit_landed_cost),
+                    "discount_percent": str(line.discount_percent),
+                    "line_total": str(line.amount),
+                }
+            )
+        return Response(
+            {
+                "kind": "purchase_order",
+                "reference": order.reference,
+                "status": order.status,
+                "status_label": order.get_status_display(),
+                "date": order.order_date.isoformat(),
+                "expected_date": order.expected_date.isoformat() if order.expected_date else None,
+                "created_at": order.created_at.isoformat(),
+                "timezone": shop_timezone(order),
+                "company": company.name,
+                "company_legal_name": company.legal_name,
+                "company_address": company.address,
+                "company_city": company.city,
+                "company_phone": company.phone,
+                "company_email": company.email,
+                "company_tax_id": company.tax_id,
+                "company_logo": company.logo,
+                "branch": branch.name,
+                "branch_code": branch.code,
+                "branch_address": branch.address,
+                "branch_city": branch.city,
+                "branch_phone": branch.phone,
+                "supplier": supplier.name,
+                "supplier_code": supplier.code,
+                "supplier_contact": supplier.contact,
+                "supplier_phone": supplier.phone,
+                "supplier_email": supplier.email,
+                "supplier_address": supplier.address,
+                "payment_terms": supplier.payment_terms,
+                "prepared_by": order.created_by.full_name if order.created_by_id and order.created_by else "",
+                "lines": lines,
+                "subtotal": str(order.subtotal),
+                "tax_total": str(order.tax_total),
+                "total": str(order.total),
+                "notes": order.notes,
+                "supplier_invoice_number": order.supplier_invoice_number,
+            }
+        )
+
     def _build_received_map(self, order, validated):
         """Renvoie {line_id: quantité} ou None pour réceptionner tout le reliquat."""
         rows = validated.get("lines")
@@ -156,3 +267,132 @@ class PurchaseOrderViewSet(AuditedModelMixin, CSVExportMixin, ScopedQuerysetMixi
                 raise BusinessRuleViolation("Cette ligne n'appartient pas à la commande.")
             received[line_id] = quantity
         return received
+
+
+class RequisitionView(APIView):
+    """Réquisition des produits sur une branche : ventes de la période, stock, couverture et suggestion."""
+
+    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission, ScopedDataAccess]
+    required_permissions = {"GET": [pc.PURCHASE_MANAGE, pc.REPORT_VIEW]}
+    scope_by = "company"
+
+    def get(self, request):
+        branch = resolve_active_branch(request)
+        if branch is None:
+            raise BusinessRuleViolation("Sélectionnez une branche pour établir la réquisition.")
+        if not branch.is_active:
+            raise BusinessRuleViolation("Cette branche est inactive.")
+        return Response(
+            build_requisition(
+                branch,
+                request.query_params,
+                can_quantity=has_permission_code(request.user, pc.STOCK_QUANTITY),
+                can_cost=has_permission_code(request.user, pc.PRODUCT_COST),
+            )
+        )
+
+
+class StockRequestView(APIView):
+    """Demandes « produit demandé mais en rupture » saisies au comptoir : elles alimentent la réquisition."""
+
+    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission, ScopedDataAccess]
+    required_permissions = {"GET": [pc.PURCHASE_MANAGE, pc.REPORT_VIEW], "POST": [pc.SALE_CREATE, pc.PURCHASE_MANAGE]}
+    scope_by = "company"
+
+    @staticmethod
+    def _resolve_branch(request):
+        branch = resolve_active_branch(request)
+        if branch is None:
+            raise BusinessRuleViolation("Sélectionnez une branche pour gérer les demandes de rupture.")
+        if not branch.is_active:
+            raise BusinessRuleViolation("Cette branche est inactive.")
+        return branch
+
+    @staticmethod
+    def _row(row):
+        variant = row.variant
+        product_name = variant.product.name
+        variant_name = (variant.name or "").strip()
+        name = (
+            f"{product_name} · {variant_name}"
+            if variant_name and variant_name.lower() not in ("standard", "par défaut", "defaut")
+            else product_name
+        )
+        return {
+            "id": row.pk,
+            "variant": variant.pk,
+            "sku": variant.sku,
+            "name": name,
+            "quantity": str(row.quantity),
+            "note": row.note,
+            "status": row.status,
+            "requested_by_name": row.requested_by_name,
+            "created_at": row.created_at.isoformat(),
+        }
+
+    def get(self, request):
+        branch = self._resolve_branch(request)
+        rows = (
+            StockRequest.objects.filter(branch=branch, status=StockRequest.Status.OPEN)
+            .select_related("variant__product")
+            .order_by("-created_at", "-id")
+        )
+        return Response({"count": len(rows), "results": [self._row(row) for row in rows]})
+
+    def post(self, request):
+        branch = self._resolve_branch(request)
+        try:
+            variant_id = int(request.data.get("variant"))
+        except (TypeError, ValueError):
+            raise BusinessRuleViolation("Produit inconnu pour la demande de rupture.")
+        variant = (
+            ProductVariant.objects.select_related("product")
+            .filter(pk=variant_id, product__company=branch.company)
+            .first()
+        )
+        if variant is None:
+            raise BusinessRuleViolation("Ce produit n’appartient pas à l’entreprise de la branche.")
+        try:
+            quantity = Decimal(str(request.data.get("quantity") or "1"))
+        except (InvalidOperation, ValueError):
+            raise BusinessRuleViolation("Quantité demandée invalide.")
+        if quantity <= 0 or quantity > Decimal("100000"):
+            raise BusinessRuleViolation("La quantité demandée doit être comprise entre 1 et 100 000.")
+        quantity = quantity.quantize(Decimal("0.001"))
+        note = str(request.data.get("note") or "").strip()[:255]
+        created = False
+        with transaction.atomic():
+            existing = (
+                StockRequest.objects.select_for_update()
+                .filter(branch=branch, variant=variant, status=StockRequest.Status.OPEN)
+                .first()
+            )
+            if existing is not None:
+                existing.quantity = existing.quantity + quantity
+                if note:
+                    existing.note = (f"{existing.note} · {note}" if existing.note else note)[:255]
+                existing.save(update_fields=["quantity", "note", "updated_at"])
+                row = existing
+            else:
+                actor_name = (request.user.full_name or request.user.login_identifier or "").strip()[:150]
+                row = StockRequest.objects.create(
+                    company=branch.company,
+                    branch=branch,
+                    variant=variant,
+                    quantity=quantity,
+                    note=note,
+                    requested_by=request.user,
+                    requested_by_name=actor_name,
+                )
+                created = True
+        record_audit(
+            action="create" if created else "update",
+            request=request,
+            user=request.user,
+            company=branch.company,
+            branch=branch,
+            model_name="StockRequest",
+            object_id=row.pk,
+            reason=f"Rupture signalée : {variant.sku} × {quantity}",
+        )
+        return Response(self._row(row), status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)

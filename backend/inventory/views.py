@@ -1,5 +1,7 @@
 from decimal import Decimal
 
+from django.db import transaction
+from django.db.models import Prefetch
 from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -16,10 +18,22 @@ from core.pagination import DefaultPagination
 from core.permissions import IsActiveUser, RolePermission, ScopedDataAccess, has_permission_code
 from inventory import services
 from inventory.filters import MovementFilter, SnapshotFilter, StockFilter
-from inventory.models import MovementType, Stock, StockMovement, StockSnapshot
+from inventory.models import (
+    MovementType,
+    Stock,
+    StockCountLine,
+    StockCountSession,
+    StockMovement,
+    StockSnapshot,
+)
 from inventory.serializers import (
     BulkAdjustmentSerializer,
     StockAdjustmentSerializer,
+    StockCountCreateSerializer,
+    StockCountLineInputSerializer,
+    StockCountLineSerializer,
+    StockCountRemoveLineSerializer,
+    StockCountSessionSerializer,
     StockMovementSerializer,
     StockSerializer,
     StockSnapshotCreateSerializer,
@@ -201,9 +215,9 @@ class StockMovementViewSet(ScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):
     serializer_class = StockMovementSerializer
     permission_classes = [IsAuthenticated, IsActiveUser, RolePermission, ScopedDataAccess]
     required_permissions = {"GET": pc.STOCK_VIEW}
-    queryset = StockMovement.objects.select_related("branch", "variant", "variant__product", "created_by").order_by(
-        "-created_at"
-    )
+    queryset = StockMovement.objects.select_related(
+        "branch", "variant", "variant__product", "lot", "created_by"
+    ).order_by("-created_at")
     filterset_class = MovementFilter
     search_fields = ["variant__sku", "variant__product__name", "reason", "reference_id"]
     ordering_fields = ["created_at", "quantity"]
@@ -267,6 +281,163 @@ class StockSnapshotViewSet(BranchResolveMixin, ScopedQuerysetMixin, viewsets.Mod
             },
         )
         return Response(StockSnapshotSerializer(snapshot).data, status=status.HTTP_201_CREATED)
+
+
+class StockCountViewSet(BranchResolveMixin, ScopedQuerysetMixin, viewsets.ModelViewSet):
+    """Inventaire tournant mobile : comptage sans arrêt de la boutique, validation différée."""
+
+    serializer_class = StockCountSessionSerializer
+    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission, ScopedDataAccess]
+    required_permissions = {"GET": [pc.STOCK_COUNT, pc.STOCK_QUANTITY], "POST": pc.STOCK_COUNT}
+    queryset = (
+        StockCountSession.objects.select_related("company", "branch", "created_by", "validated_by")
+        .prefetch_related(
+            Prefetch(
+                "lines",
+                queryset=StockCountLine.objects.select_related(
+                    "variant", "variant__product", "counted_by"
+                ).order_by("variant__sku"),
+            )
+        )
+        .order_by("-created_at")
+    )
+    scope_field = "branch_id"
+    filterset_fields = ["branch", "status"]
+    pagination_class = DefaultPagination
+    search_fields = ["number", "note", "branch__name", "branch__code"]
+    ordering_fields = ["created_at", "number", "status", "validated_at"]
+    http_method_names = ["get", "post", "head", "options"]
+
+    def create(self, request, *args, **kwargs):
+        serializer = StockCountCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        branch = self.branch_or_fail(serializer.validated_data.get("branch"))
+        session = StockCountSession.objects.create(
+            company=branch.company,
+            branch=branch,
+            number=services.next_count_number(branch),
+            note=(serializer.validated_data.get("note") or "").strip(),
+            created_by=request.user,
+        )
+        record_audit(
+            request=request,
+            action="create",
+            company=branch.company,
+            branch=branch,
+            model_name="StockCountSession",
+            object_id=session.id,
+            reason=f"Inventaire tournant {session.number}",
+            changes={"number": session.number, "note": session.note},
+        )
+        return Response(self.get_serializer(session).data, status=status.HTTP_201_CREATED)
+
+    def _variant_for_session(self, session, data):
+        from products.models import ProductVariant
+
+        variant = None
+        if data.get("variant"):
+            variant = ProductVariant.objects.select_related("product").filter(pk=data["variant"]).first()
+        else:
+            from django.db.models import Q
+
+            code = (data.get("barcode") or "").strip()
+            if code:
+                variant = (
+                    ProductVariant.objects.select_related("product")
+                    .filter(company_id=session.company_id)
+                    .filter(Q(barcode__iexact=code) | Q(sku__iexact=code))
+                    .first()
+                )
+        if variant is None:
+            raise BusinessRuleViolation("Produit introuvable pour ce code-barres ou cette variante.")
+        if variant.company_id != session.company_id:
+            raise InsufficientPermissions("Cette variante n'appartient pas à l'entreprise de l'inventaire.")
+        return variant
+
+    @action(detail=True, methods=["post"], url_path="lines", required_permissions=pc.STOCK_COUNT)
+    def add_line(self, request, pk=None):
+        session = self.get_object()
+        if session.status != StockCountSession.Status.DRAFT:
+            raise BusinessRuleViolation("Cet inventaire est clôturé : impossible de modifier ses lignes.")
+        serializer = StockCountLineInputSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        variant = self._variant_for_session(session, serializer.validated_data)
+        line = services.record_count_line(
+            session, variant, serializer.validated_data["counted_quantity"], request.user
+        )
+        return Response(
+            StockCountLineSerializer(line, context=self.get_serializer_context()).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+    @action(detail=True, methods=["post"], url_path="remove-line", required_permissions=pc.STOCK_COUNT)
+    def remove_line(self, request, pk=None):
+        session = self.get_object()
+        if session.status != StockCountSession.Status.DRAFT:
+            raise BusinessRuleViolation("Cet inventaire est clôturé : impossible de modifier ses lignes.")
+        serializer = StockCountRemoveLineSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        deleted, _ = StockCountLine.objects.filter(
+            session=session, variant_id=serializer.validated_data["variant"]
+        ).delete()
+        if not deleted:
+            raise BusinessRuleViolation("Cette ligne n'existe pas dans l'inventaire.")
+        return Response({"removed": True})
+
+    @action(detail=True, methods=["post"], required_permissions=pc.STOCK_COUNT)
+    def cancel(self, request, pk=None):
+        session = self.get_object()
+        with transaction.atomic():
+            session = StockCountSession.objects.select_for_update().get(pk=session.pk)
+            if session.status != StockCountSession.Status.DRAFT:
+                raise BusinessRuleViolation("Seul un inventaire en cours peut être annulé.")
+            before = session.status
+            session.status = StockCountSession.Status.CANCELLED
+            session.save(update_fields=["status", "updated_at"])
+        record_audit(
+            request=request,
+            action="update",
+            company=session.company,
+            branch=session.branch,
+            model_name="StockCountSession",
+            object_id=session.id,
+            reason=f"Annulation de l'inventaire {session.number}",
+            changes={"status": {"before": before, "after": session.status}},
+        )
+        return Response(self.get_serializer(session).data)
+
+    @action(detail=True, methods=["post"], required_permissions=pc.STOCK_VALIDATE)
+    def validate(self, request, pk=None):
+        """Valide les comptages : écrit les écarts en gains/pertes d'inventaire et trace l'audit."""
+        session = self.get_object()
+        locked, adjustments = services.validate_count_session(session, request.user)
+        for item in adjustments:
+            line = item["line"]
+            movement = item["movement"]
+            record_audit(
+                request=request,
+                action="stock_adjustment",
+                company=locked.company,
+                branch=locked.branch,
+                model_name="StockCountSession",
+                object_id=locked.id,
+                reason=item["reason"],
+                changes={
+                    "mode": "count",
+                    "count": locked.number,
+                    "variant": line.variant.sku,
+                    "counted": str(line.counted_quantity),
+                    "system_quantity": {"before": str(item["before"])},
+                    "variance": str(item["delta"]),
+                    "quantity": {"before": str(item["before"]), "after": str(item["counted"])},
+                    "movement_id": movement.id if movement is not None else None,
+                },
+            )
+        refreshed = self.get_queryset().get(pk=locked.pk)
+        return Response(self.get_serializer(refreshed).data)
+
+    def destroy(self, request, *args, **kwargs):
+        raise BusinessRuleViolation("Annulez l'inventaire plutôt que de le supprimer : la trace reste au journal.")
 
 
 class StockInitialView(BranchResolveMixin, APIView):

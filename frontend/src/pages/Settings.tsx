@@ -25,12 +25,12 @@ import { ApiError, apiBase, checkServerIdentity, defaultApiBase, setApiBase, sid
 import { isDesktop, readAutostart, writeAutostart } from '../desktop/bridge'
 import { outbox } from '../api/offline'
 import { auth, audit, branches, companies, maintenance, platform } from '../api/resources'
-import type { NewMemberBody, PosRules, RemoteAccessState, UpdateState } from '../api/resources'
+import type { NewMemberBody, PosRules, RemoteAccessState, RevokedPasswords, UpdateState } from '../api/resources'
 import { useAsync, useMutation, type AsyncState } from '../api/useAsync'
 import { session } from '../api/session'
 import { mediaUrl } from '../lib/media'
-import { num, plural, roleHint, roleLabel } from '../lib/format'
-import type { AuditEntry, Branch, Company, PermissionOption, Role } from '../api/types'
+import { dateTimeLabel, num, plural, roleHint, roleLabel } from '../lib/format'
+import type { AuditEntry, Branch, Company, EcommerceState, PermissionOption, Role } from '../api/types'
 
 type Tab = 'general' | 'modules' | 'users' | 'currencies' | 'sync' | 'system' | 'audit' | 'security'
 type View<T> = AsyncState<T>
@@ -1076,6 +1076,10 @@ function UsersTab({
   const [deactivating, setDeactivating] = useState<PlatformUser | null>(null)
   const [reactivating, setReactivating] = useState<PlatformUser | null>(null)
   const [resetting, setResetting] = useState<PlatformUser | null>(null)
+  const [revokingAll, setRevokingAll] = useState(false)
+  const [revokedAll, setRevokedAll] = useState<RevokedPasswords | null>(null)
+  const { user: currentUser } = useApp()
+  const otherActiveCount = (usersView.data ?? []).filter((u) => u.is_active && u.id !== currentUser?.id).length
   const users = usersView.data ?? []
   const roles: RoleOption[] = (rolesView.data ?? [])
     .filter((r) => r.is_active)
@@ -1098,6 +1102,12 @@ function UsersTab({
     setResetting(null)
     setIssued({ name: member.full_name, identifier: member.login_identifier, password: result.temporary_password })
   })
+  const revokeAll = useMutation(async () => {
+    const result = await platform.revokeOtherPasswords()
+    setRevokingAll(false)
+    setRevokedAll(result)
+    usersView.refetch()
+  })
 
   const columns: Column<PlatformUser>[] = [
     {
@@ -1110,7 +1120,7 @@ function UsersTab({
         </div>
       ),
     },
-    { key: 'identifier', label: 'Identifiant de connexion', cell: (u) => <span className="text-xs">{u.login_identifier}</span> },
+    { key: 'identifier', label: 'Identifiants de connexion', cell: (u) => <span className="text-xs">{u.login_identifier}{u.username && u.username !== u.login_identifier ? <span className="block font-mono text-[10px] text-slate-500">Pseudo : {u.username}</span> : null}</span> },
     { key: 'roles', label: 'Rôles', cell: (u) => (u.roles.length ? u.roles.map((r) => roleLabel(r.slug)).join(', ') : '—') },
     { key: 'pin', label: 'PIN', cell: (u) => <Badge tone={u.has_pin ? 'green' : 'slate'}>{u.has_pin ? 'Défini' : 'Aucun'}</Badge> },
     { key: 'active', label: 'Statut', cell: (u) => <Badge tone={u.is_active ? 'green' : 'red'}>{u.is_active ? 'Actif' : 'Inactif'}</Badge> },
@@ -1157,9 +1167,19 @@ function UsersTab({
         className="xl:col-span-2"
         action={
           canUsers ? (
-            <Button size="sm" onClick={() => setEditing({ member: null })} icon={<Icon path={icons.plus} className="h-4 w-4" />}>
-              Nouveau membre
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setRevokingAll(true)}
+                title="Donner un nouveau mot de passe temporaire à tous les autres comptes actifs"
+              >
+                Révoquer les autres mots de passe
+              </Button>
+              <Button size="sm" onClick={() => setEditing({ member: null })} icon={<Icon path={icons.plus} className="h-4 w-4" />}>
+                Nouveau membre
+              </Button>
+            </div>
           ) : undefined
         }
       >
@@ -1230,6 +1250,59 @@ function UsersTab({
         onConfirm={() => resetting && void resetPassword.run(resetting)}
         onCancel={() => setResetting(null)}
       />
+
+      <ConfirmDialog
+        open={revokingAll}
+        title="Révoquer les autres mots de passe"
+        message={`Un nouveau mot de passe temporaire sera généré pour chacun des ${otherActiveCount} autre(s) compte(s) actif(s). Leurs sessions ouvertes sont fermées et chaque personne devra choisir un mot de passe personnel à sa prochaine connexion. Votre propre mot de passe n’est pas modifié.`}
+        confirmLabel={revokeAll.pending ? 'Révocation…' : 'Révoquer'}
+        onConfirm={() => void revokeAll.run({})}
+        onCancel={() => setRevokingAll(false)}
+        danger
+      />
+
+      {revokeAll.error && (
+        <p role="alert" className="text-xs font-semibold text-rose-600 dark:text-rose-300">
+          {revokeAll.error}
+        </p>
+      )}
+
+      {revokedAll && (
+        <Modal open title="Mots de passe révoqués" width="max-w-2xl" onClose={() => setRevokedAll(null)}>
+          <div className="space-y-3">
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              Ces mots de passe temporaires ne s’afficheront plus jamais. Notez-les et remettez-les à chaque personne en
+              main propre : elle devra en choisir un personnel à sa prochaine connexion.
+            </p>
+            {revokedAll.results.length === 0 ? (
+              <p className="border border-line px-3 py-2 text-xs text-slate-500 dark:border-white/10">
+                Aucun autre compte actif à révoquer.
+              </p>
+            ) : (
+              <div className="overflow-auto border border-line bg-white dark:border-white/10 dark:bg-slate-900">
+                <table className="w-full text-left text-xs">
+                  <thead className="sticky top-0 z-10 text-[10px] font-semibold uppercase tracking-[0.07em] text-teal-50">
+                    <tr>
+                      <th className="bg-teal-800 px-3 py-2 dark:bg-teal-900">Personne</th>
+                      <th className="bg-teal-800 px-3 py-2 dark:bg-teal-900">Identifiant de connexion</th>
+                      <th className="bg-teal-800 px-3 py-2 dark:bg-teal-900">Mot de passe temporaire</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {revokedAll.results.map((item) => (
+                      <tr key={item.id} className="border-t border-slate-100 dark:border-white/5">
+                        <td className="px-3 py-1.5 font-semibold">{item.full_name || '—'}</td>
+                        <td className="px-3 py-1.5">{item.login_identifier}</td>
+                        <td className="px-3 py-1.5 font-mono font-semibold">{item.temporary_password}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </Modal>
+      )}
 
       {issued && (
         <Modal open title="Identifiants à transmettre" width="max-w-lg" onClose={() => setIssued(null)}>
@@ -1647,6 +1720,7 @@ function MemberDialog({
     job_title: member?.job_title ?? '',
     phone: member?.phone ?? '',
     email: member?.email ?? '',
+    username: member?.username ?? '',
     role: String(member?.roles[0]?.id ?? ''),
     branch: String(member?.default_branch ?? currentBranchId ?? branchOptions[0]?.id ?? ''),
     pin: '',
@@ -1666,6 +1740,9 @@ function MemberDialog({
     if (phone && !MEMBER_PHONE_RE.test(phone)) next.phone = 'Numéro invalide, ex. +243 81 234 5678.'
     if (email && !MEMBER_EMAIL_RE.test(email)) next.email = 'Format d’e-mail invalide.'
     if (!phone && !email) next.phone = 'Au moins un téléphone ou un e-mail : c’est l’identifiant de connexion.'
+    const username = form.username.trim()
+    if (username && !/^[A-Za-z0-9._-]{3,48}$/.test(username))
+      next.username = '3 à 48 caractères : lettres, chiffres, point, tiret ou souligné, sans espace.'
     if (form.pin && !/^\d{4,8}$/.test(form.pin)) next.pin = '4 à 8 chiffres.'
     if (!form.role) next.role = 'Choisissez un rôle.'
     if (!form.branch) next.branch = 'Choisissez la branche.'
@@ -1682,6 +1759,7 @@ function MemberDialog({
       job_title: form.job_title.trim(),
       phone: form.phone.trim(),
       email: form.email.trim() || null,
+      username: form.username.trim() || undefined,
       roles: [Number(form.role)],
       branches: [Number(form.branch)],
       default_branch: Number(form.branch),
@@ -1744,6 +1822,13 @@ function MemberDialog({
             <Input value={form.email} onChange={set('email')} placeholder="nom@entreprise.cd" />
           </Field>
         </div>
+        <Field
+          label="Nom d’utilisateur (facultatif)"
+          error={errors.username}
+          hint="Permet de se connecter avec un pseudo simple, ex. « chérie.k ». 3 à 48 caractères sans espace."
+        >
+          <Input value={form.username} onChange={set('username')} placeholder="pseudo" autoCapitalize="none" spellCheck={false} />
+        </Field>
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Rôle" required error={errors.role} hint="Vous ne pouvez pas donner plus de droits que les vôtres.">
             <Select value={form.role} onChange={(e) => setForm((previous) => ({ ...previous, role: e.target.value }))}>
@@ -2027,6 +2112,8 @@ function SyncTab() {
 
       {can('settings.manage') && <UpdateSourceCard />}
 
+      {can('settings.manage') && <EcommerceCard />}
+
       <BackupPanel />
 
       <QueuePanel />
@@ -2130,6 +2217,275 @@ function UpdateSourceCard() {
           Depuis Pilotage, le bouton <span className="font-semibold">MAJ</span> vérifie le manifeste, télécharge
           l’installeur dans le dossier de données, contrôle son empreinte SHA-256 puis propose le redémarrage.
           Seul un gérant ou un administrateur peut lancer cette opération.
+        </p>
+      </div>
+    </Card>
+  )
+}
+
+/**
+ * Synchronisation sortante vers la boutique en ligne / le livreur : événements signés
+ * (ventes, annulations, retours) avec file de reprise. Le secret n'est jamais relu en clair.
+ */
+function EcommerceCard() {
+  const [state, setState] = useState<EcommerceState | null>(null)
+  const [url, setUrl] = useState('')
+  const [secret, setSecret] = useState('')
+  const [enabled, setEnabled] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState('')
+  const [failure, setFailure] = useState('')
+
+  useEffect(() => {
+    void maintenance
+      .ecommerce()
+      .then((next) => {
+        setState(next)
+        setUrl(next.url)
+        setEnabled(next.enabled)
+      })
+      .catch((error) => setFailure((error as ApiError).message || 'État de la synchronisation indisponible.'))
+  }, [])
+
+  function apply(next: EcommerceState) {
+    setState(next)
+    setUrl(next.url)
+    setEnabled(next.enabled)
+    setSecret('')
+  }
+
+  function generateSecret() {
+    const bytes = new Uint8Array(24)
+    crypto.getRandomValues(bytes)
+    setSecret(Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join(''))
+    setNotice('Nouveau secret généré : enregistrez-le puis reportez-le sur votre boutique en ligne.')
+  }
+
+  async function save() {
+    setBusy(true)
+    setFailure('')
+    setNotice('')
+    try {
+      const next = await maintenance.ecommerceAction({
+        action: 'configure',
+        enabled,
+        url: url.trim(),
+        ...(secret.trim() ? { secret: secret.trim() } : {}),
+      })
+      apply(next)
+      setNotice(next.message || 'Configuration enregistrée.')
+    } catch (error) {
+      setFailure((error as ApiError).message || 'Enregistrement impossible.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function runAction(
+    body: Parameters<typeof maintenance.ecommerceAction>[0],
+    describe: (next: EcommerceState) => string,
+  ) {
+    setBusy(true)
+    setFailure('')
+    setNotice('')
+    try {
+      const next = await maintenance.ecommerceAction(body)
+      apply(next)
+      setNotice(describe(next))
+    } catch (error) {
+      setFailure((error as ApiError).message || 'Opération impossible.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const stats = state?.stats
+  const events = state?.events ?? []
+
+  return (
+    <Card
+      title="Synchronisation e-commerce & livraison"
+      subtitle="Événements sortants signés (ventes, annulations, retours) vers votre boutique en ligne ou votre livreur."
+    >
+      <div className="space-y-4 px-5 py-4">
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field
+            label="URL du webhook"
+            hint="HTTPS obligatoire (localhost accepté pour un test local). Aucune redirection ni proxy."
+          >
+            <Input
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              placeholder="https://boutique.exemple.tld/webhooks/netpharma"
+              className="font-mono"
+            />
+          </Field>
+          <Field
+            label="Secret partagé"
+            hint={
+              state?.secret_configured
+                ? `Secret configuré (${state.secret_hint}) — laissez vide pour le conserver.`
+                : '16 caractères minimum. Il n’est jamais relu en clair après enregistrement.'
+            }
+          >
+            <div className="flex gap-2">
+              <Input
+                type="password"
+                value={secret}
+                onChange={(e) => setSecret(e.target.value)}
+                placeholder={state?.secret_configured ? '••••••••••••' : 'Générer ou saisir un secret'}
+                autoComplete="new-password"
+              />
+              <Button variant="secondary" onClick={generateSecret} disabled={busy} title="Générer un secret aléatoire">
+                Générer
+              </Button>
+            </div>
+          </Field>
+        </div>
+
+        <div className="flex items-center justify-between gap-3 rounded-2xl bg-slate-50 p-3 dark:bg-white/5">
+          <div>
+            <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
+              Activer la synchronisation sortante
+            </p>
+            <p className="text-[11px] leading-relaxed text-slate-500">
+              Chaque vente, annulation ou retour est mis en file puis livré avec une signature HMAC-SHA256.
+              Les échecs réseau sont réessayés automatiquement ; un refus 4xx (hors 408/425/429) est définitif.
+            </p>
+          </div>
+          <Toggle checked={enabled} onChange={setEnabled} disabled={busy} />
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            onClick={() => void save()}
+            disabled={busy || !state}
+            icon={<Icon path={icons.check} className="h-4 w-4" />}
+          >
+            {busy ? 'Enregistrement…' : 'Enregistrer'}
+          </Button>
+          <Button
+            variant="secondary"
+            onClick={() =>
+              void runAction({ action: 'test' }, (next) => {
+                const flush = next.flush
+                const delivered = flush?.delivered ?? 0
+                const attempted = flush?.attempted ?? 0
+                return delivered > 0
+                  ? `Événement de test livré (${delivered}/${attempted}).`
+                  : `Événement de test mis en file (${attempted} tentative(s)) : vérifiez l’URL et le secret.`
+              })
+            }
+            disabled={busy || !state?.enabled}
+          >
+            Envoyer un test
+          </Button>
+          <Button
+            variant="secondary"
+            onClick={() =>
+              void runAction({ action: 'flush' }, (next) => {
+                const flush = next.flush
+                return `File relancée : ${flush?.delivered ?? 0} livré(s) sur ${flush?.attempted ?? 0} tentative(s).`
+              })
+            }
+            disabled={busy || !state || (stats?.pending ?? 0) + (stats?.failed ?? 0) === 0}
+          >
+            Relancer la file
+          </Button>
+          <Button
+            variant="ghost"
+            onClick={() =>
+              void runAction({ action: 'retry-failed' }, (next) => {
+                const flush = next.flush
+                return `${next.requeued ?? 0} événement(s) remis en file ; ${flush?.delivered ?? 0} livré(s).`
+              })
+            }
+            disabled={busy || !state || (stats?.failed ?? 0) === 0}
+          >
+            Réessayer les échecs
+          </Button>
+        </div>
+
+        {stats && (
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            <Badge tone={stats.pending > 0 ? 'amber' : 'slate'}>En attente : {stats.pending}</Badge>
+            <Badge tone="green">Livrés : {stats.delivered}</Badge>
+            <Badge tone={stats.failed > 0 ? 'red' : 'slate'}>En échec : {stats.failed}</Badge>
+            {state?.last_delivery_at && (
+              <span className="text-slate-500">Dernière livraison : {dateTimeLabel(state.last_delivery_at)}</span>
+            )}
+          </div>
+        )}
+        {state?.last_error && (
+          <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 dark:bg-amber-500/15 dark:text-amber-200">
+            Dernière erreur : {state.last_error}
+          </p>
+        )}
+        {notice && (
+          <p className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+            {notice}
+          </p>
+        )}
+        {failure && (
+          <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+            {failure}
+          </p>
+        )}
+
+        {events.length > 0 && (
+          <div className="rounded-2xl border border-slate-100 dark:border-white/10">
+            <p className="border-b border-slate-100 px-3 py-2 text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:border-white/10">
+              Derniers événements
+            </p>
+            <ul className="divide-y divide-slate-100 dark:divide-white/10">
+              {events.map((event) => (
+                <li key={event.id} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs">
+                  <div className="min-w-0">
+                    <span className="font-semibold text-slate-800 dark:text-slate-100">{event.event_label}</span>{' '}
+                    <Badge tone={event.status === 'delivered' ? 'green' : event.status === 'failed' ? 'red' : 'amber'}>
+                      {event.status_label}
+                    </Badge>
+                    <p className="mt-0.5 font-mono text-[10px] text-slate-400">
+                      {event.object_id} · {event.attempts} tentative(s) · {dateTimeLabel(event.created_at)}
+                      {event.last_status_code ? ` · HTTP ${event.last_status_code}` : ''}
+                    </p>
+                    {event.last_error && (
+                      <p className="mt-0.5 break-words text-[11px] text-rose-600 dark:text-rose-300">
+                        {event.last_error}
+                      </p>
+                    )}
+                  </div>
+                  {event.status === 'failed' && (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      disabled={busy}
+                      onClick={() =>
+                        void runAction({ action: 'retry', event_id: event.id }, (next) =>
+                          next.flush && next.flush.delivered > 0
+                            ? 'Événement relancé et livré.'
+                            : 'Événement relancé : vérifiez le résultat ci-dessus.',
+                        )
+                      }
+                    >
+                      Réessayer
+                    </Button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        <p className="text-xs leading-relaxed text-slate-500">
+          En-tête d’authentification :{' '}
+          <span className="font-mono">{state?.signature_header ?? 'X-NetPharma-Signature'}</span> ={' '}
+          <span className="font-mono">
+            {state?.signature_format ??
+              "sha256=HMAC_SHA256(secret, timestamp + '.' + delivery_id + '.' + body)"}
+          </span>
+          . Chaque livraison porte aussi <span className="font-mono">X-NetPharma-Event</span>,{' '}
+          <span className="font-mono">X-NetPharma-Delivery</span> et <span className="font-mono">X-NetPharma-Timestamp</span>.
         </p>
       </div>
     </Card>
@@ -2804,7 +3160,22 @@ function AuditTab({ actions }: { actions: { code: string; label: string }[] }) {
     () => audit.list({ action: action === 'all' ? undefined : action, ordering }),
     [action, ordering],
   )
+  const [exportBusy, setExportBusy] = useState(false)
+  const [exportError, setExportError] = useState('')
   const rows = view.data ?? []
+
+  async function exportJournal() {
+    if (exportBusy) return
+    setExportBusy(true)
+    setExportError('')
+    try {
+      await audit.exportCsv({ action: action === 'all' ? undefined : action, ordering })
+    } catch {
+      setExportError('Export du journal impossible.')
+    } finally {
+      setExportBusy(false)
+    }
+  }
 
   const columns: Column<AuditEntry>[] = [
     { key: 'created_at', label: 'Date', cell: (e) => <span className="text-xs text-slate-500">{new Date(e.created_at).toLocaleString('fr-FR')}</span> },
@@ -2838,9 +3209,17 @@ function AuditTab({ actions }: { actions: { code: string; label: string }[] }) {
               <option value="created_at">Plus ancien</option>
             </Select>
           </div>
+          <Button size="sm" variant="outline" disabled={exportBusy} onClick={() => void exportJournal()}>
+            {exportBusy ? '…' : 'Exporter'}
+          </Button>
         </div>
       }
     >
+      {exportError && (
+        <p className="border-b border-rose-100 bg-rose-50 px-4 py-2 text-xs font-semibold text-rose-700 dark:border-rose-500/20 dark:bg-rose-500/10 dark:text-rose-300">
+          {exportError}
+        </p>
+      )}
       {view.loading ? (
         <Skeleton rows={6} />
       ) : view.error && !view.data ? (
@@ -2910,6 +3289,7 @@ function SecurityTab({
 }
 
 function PasswordCard() {
+  const { user } = useApp()
   const [current, setCurrent] = useState('')
   const [next, setNext] = useState('')
   const [confirm, setConfirm] = useState('')
@@ -2953,6 +3333,12 @@ function PasswordCard() {
         <Button disabled={!current || !validNext || !validConfirm || m.pending} className="w-full" onClick={submit}>
           {m.pending ? 'Mise à jour…' : 'Mettre à jour'}
         </Button>
+        {user?.is_super_admin && (
+          <p className="border-t border-slate-100 pt-3 text-[11px] leading-relaxed text-slate-500 dark:border-white/10 dark:text-slate-400">
+            Mot de passe actuel oublié ? Ouvrez « Mon compte » en haut à droite (ou l’écran de connexion) et
+            réinitialisez-le avec votre code PIN de caisse.
+          </p>
+        )}
       </div>
     </Card>
   )

@@ -16,6 +16,7 @@ from branches.models import Branch
 from core import permission_codes as pc
 from core.branch_scope import get_allowed_branch_ids
 from core.exceptions import ExportUnavailable, InvalidPeriod
+from core.mixins import FichierBinaireMixin
 from core.permissions import IsActiveUser, RolePermission
 from reports import exports, services
 
@@ -86,7 +87,7 @@ class MonthlyReportView(_RapportMensuel):
         return Response(rapport)
 
 
-class MonthlyReportPdfView(_RapportMensuel):
+class MonthlyReportPdfView(FichierBinaireMixin, _RapportMensuel):
     """La même période, en A4 signable : le gérant l'imprime, l'envoie ou la classe sans écran."""
 
     def get(self, request):
@@ -95,7 +96,7 @@ class MonthlyReportPdfView(_RapportMensuel):
                            "application/pdf")
 
 
-class MonthlyReportXlsxView(_RapportMensuel):
+class MonthlyReportXlsxView(FichierBinaireMixin, _RapportMensuel):
     """Le classeur de travail : des nombres, pas des images, pour le comptable ou le carnet Excel."""
 
     def get(self, request):
@@ -115,7 +116,11 @@ def _exporter(rendu, rapport, contexte):
 def _contexte(etablissements):
     """L'en-tête du document : une entreprise, ses coordonnées, la devise du premier établissement."""
     societe = etablissements[0].company
-    devise = (getattr(etablissements[0].effective_currency, "symbol", "") or "").strip() or "FC"
+    devise = (
+        (getattr(societe.base_currency, "symbol", "") or "").strip()
+        or (getattr(etablissements[0].effective_currency, "symbol", "") or "").strip()
+        or "FC"
+    )
     return {
         "entreprise": societe.name,
         "adresse": societe.address,

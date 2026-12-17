@@ -185,3 +185,45 @@ def test_une_mise_a_jour_appliquee_ne_redemande_pas_de_redemarrer(update_env, mo
     assert current["available"] is None
     assert current["ready_to_restart"] is False
     assert not installer.exists()
+
+
+def test_les_adresses_sortantes_dangereuses_sont_refusees(update_env, login, super_admin, branch):
+    from core import net_guard
+
+    admin = login(super_admin, branch)
+    for url in (
+        "http://exemple.com/manifest.json",  # HTTP hors boucle locale
+        "file:///C:/Windows/win.ini",
+        "https://user:motdepasse@exemple.com/manifest.json",
+        "https://exemple.com/manifest.json\nX-Inject: 1",
+    ):
+        response = admin.post("/api/v1/updates/", {"action": "source", "source": url}, format="json")
+        assert response.status_code == 400, url
+
+    # Une adresse interne (métadonnées cloud, réseau privé) est refusée à la résolution.
+    for cible in ("https://10.0.0.1/hook", "https://169.254.169.254/latest/meta-data", "https://192.168.1.10/x"):
+        with pytest.raises(net_guard.UnsafeUrl):
+            net_guard.ensure_safe_destination(cible, label="L'adresse de test")
+
+    # La boucle locale reste autorisée (tests et service local).
+    assert (
+        net_guard.ensure_safe_destination("http://127.0.0.1:8000/manifest.json")
+        == "http://127.0.0.1:8000/manifest.json"
+    )
+    assert net_guard.validate_outbound_url("http://localhost:9000/x") == "http://localhost:9000/x"
+
+
+def test_le_script_d_installation_abandonne_si_l_application_ne_se_ferme_pas(update_env):
+    installer = updates.updates_dir() / "telechargements" / "NetPharmaPlus-Setup-1.1.0.exe"
+    installer.parent.mkdir(parents=True, exist_ok=True)
+    installer.write_bytes(b"MZ")
+    script = updates._helper_script(installer, "1.1.0")
+    assert "if %COUNT% GEQ 900 goto :timeout" in script
+    assert ":timeout" in script
+    assert "mise a jour abandonnee" in script
+    assert "goto :install" in script
+    # Un chemin contenant un pour cent est echappe pour le batch.
+    escaped = updates._helper_script(Path("C:/Program Files/100%/setup.exe"), "1.1.0")
+    assert "100%%" in escaped
+    with pytest.raises(updates.UpdateError):
+        updates._batch_literal('C:\\a"b')

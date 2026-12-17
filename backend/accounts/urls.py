@@ -19,6 +19,7 @@ auth_patterns = [
     path("auth/switch-branch/", views.SwitchBranchView.as_view(), name="auth-switch-branch"),
     path("auth/password/forgot/", views.ForgotPasswordView.as_view(), name="auth-forgot-password"),
     path("auth/password/reset/", views.ResetPasswordView.as_view(), name="auth-reset-password"),
+    path("auth/password/reset-pin/", views.PinResetPasswordView.as_view(), name="auth-reset-password-pin"),
     path("auth/password/change/", views.ChangePasswordView.as_view(), name="auth-change-password"),
     path("auth/permissions/", views.PermissionCatalogView.as_view(), name="auth-permissions"),
 ]

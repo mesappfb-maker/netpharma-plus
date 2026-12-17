@@ -60,12 +60,72 @@ silencieuse depuis Pilotage, l'accès mobile complet et la marque NetPharma+ dé
 - **Clôture de caisse** : le motif reste facultatif côté formulaire pour les séances aveugles,
   aligné sur ce qu'attend l'API.
 
+### Inventaire tournant mobile, multi-devises et vérification des tickets (passe du 17 décembre 2026)
+
+- **Inventaire tournant mobile** : nouvelles tables `StockCountSession` / `StockCountLine` et API
+  `/api/v1/stock-counts/` (`create`, `lines`, `remove-line`, `cancel`, `validate`). Le caissier ou le
+  magasinier crée une session, scanne ou saisit un code-barres **ou un SKU** et enregistre la quantité
+  réellement comptée pendant que la boutique continue de vendre (aucun verrou de caisse). Le stock
+  théorique et l'écart sont masqués sans `stock.quantity` (comptage à l'aveugle) ; la validation
+  définitive exige `stock.validate` (le gérant ne l'a pas), compare au stock réel du moment, écrit des
+  mouvements `inventory_gain` / `inventory_loss` idempotents (`stock-count-<session>-<variante>`) et
+  trace chaque écart au journal d'audit (`stock_adjustment`). Écran mobile **Inventaire tournant**
+  (`/app/inventaire`) avec liste des sessions, comptage, retrait d'une ligne, abandon et validation.
+- **Multi-devises USD/CDF** : taux du jour configurable par date, paiement dans une devise différente
+  de la vente avec **rendu mixte** (le rendu est calculé dans la devise de la vente et peut être remis
+  dans une autre devise), contrôles stricts sur les paiements en devise de vente, taux résolu à la
+  date boutique. Les **rapports consolident** ventes, lignes, paiements, retours et dépenses dans la
+  devise de référence de l'entreprise au taux de la date de chaque opération ; un taux manquant
+  interrompt le rapport avec un message explicite (devises, date, « Devises ») au lieu de mélanger
+  les montants. Coût des lignes vendues converti au même taux que la ligne.
+- **Ticket 80 mm vérifiable** : chaque ticket porte un **QR code anti-faux** pointant vers
+  `/#/verif/<token>/`. La route publique `/verif/:token` interroge
+  `GET /api/v1/sales/verify/<token>/` (sans authentification, limitée à 60 requêtes/minute, 404 pour
+  un token inconnu) et affiche numéro, date, total, devise, entreprise, branche et statut d'annulation,
+  sans aucune donnée client. Le QR est généré en SVG par le serveur (`qr_data_uri`).
+- **Synchronisation sortante e-commerce / livraison** (Paramètres → Réseau & sauvegardes) : une URL
+  de webhook **HTTPS** et un secret partagé (16 caractères minimum, jamais relu en clair) par
+  entreprise ; événements `sale.created`, `sale.voided`, `sale.returned`, `test` placés dans une
+  outbox idempotente et livrés avec les en-têtes `X-NetPharma-Signature`
+  (`sha256=HMAC_SHA256(secret, timestamp + "." + delivery_id + "." + body)`), `X-NetPharma-Event`,
+  `X-NetPharma-Delivery`, `X-NetPharma-Timestamp`. Reprises avec délai progressif (30 s à 12 h,
+  8 tentatives), échec définitif sur 4xx (hors 408/425/429), aucune redirection ni proxy suivis,
+  fil d'envoi en arrière-plan, actions manuelles `test`, `flush`, `retry`, `retry-failed` (API
+  `/api/v1/ecommerce/`, `settings.manage`, auditées sans le secret) et panneau de supervision.
+- **Caisse (POS)** : une seule **longue liste de produits** remplace la grille, avec un **menu
+  déroulant de catégories** (`#pos-category`) au lieu de pastilles ; paiement dans la fenêtre
+  d'encaissement avec sélecteur de devise (espèces), montants rapides, montant exact et aperçu du
+  rendu.
+- **RBAC affiné** : `product.manage` ne donne plus le droit de modifier les prix ; `product.price`
+  pour les prix de vente/achat, `product.cost` pour les coûts et marges, `stock.quantity` pour les
+  quantités exactes et la valeur, `stock.count` pour compter, `stock.validate` pour les entrées et
+  écarts définitifs, `report.financial` pour les indicateurs financiers et le rapport mensuel,
+  `sale.view.all` pour les ventes des autres caissiers, `backup.manage` pour lister, créer et
+  télécharger les sauvegardes. Clôture de caisse **à l'aveugle** pour les non-responsables (écart et
+  fond attendu masqués, motif par défaut « Écart constaté à la clôture à l'aveugle »), annulation de
+  vente refusée hors connexion, journal d'audit rendu **immuable** au niveau du modèle (mise à jour et
+  suppression interdites), attribution des rôles et permissions encadrée.
+- **Durcissement réseau et mise à jour** : nouveau garde `core/net_guard.py` (HTTPS obligatoire sauf
+  boucle locale, refus des identifiants, caractères de contrôle et URL > 500 caractères, résolution
+  DNS limitée aux adresses publiques, revérification des redirections, aucun proxy) utilisé par les
+  mises à jour et l'e-commerce. Le script d'installation attend la fermeture de la caisse au plus
+  30 minutes puis abandonne sans rien installer (journal « mise à jour abandonnée », nettoyage du
+  drapeau) ; le chemin de l'installeur est vérifié dans `updates/telechargements`, son nom commence
+  par `NetPharmaPlus-Setup-` et son SHA-256 doit correspondre au manifeste. Les noms de branche
+  passés au journal hors-ligne sont validés (entier, branche existante) et l'écriture du journal est
+  atomique (fichier temporaire + `os.replace`). La réquisition masque coûts et quantités exactes sans
+  `product.cost` / `stock.quantity`.
+
 ### Tests
 
-- **379 tests backend**, dont `core/test_updates.py` (5 tests : vérification → téléchargement →
-  redémarrage avec faux serveur HTTP, refus d'une empreinte SHA-256 erronée, refus d'un caissier
-  sans `update.manage`, message sans source configurée, remise à zéro quand la version est déjà
-  appliquée). `npx tsc -b`, `npm run build` et `npm run build:web` passent.
+- **427 tests backend** (`pytest --create-db`), dont `core/test_updates.py` (vérification →
+  téléchargement → redémarrage avec faux serveur HTTP, empreinte SHA-256 erronée, permissions,
+  adresses sortantes dangereuses refusées, abandon du script d'installation),
+  `core/test_ecommerce.py` (livraisons signées, reprise, échec permanent, file, API, thread),
+  `inventory/test_counts.py` (comptage aveugle, SKU, validation, non-blocage pendant une vente,
+  cloisonnement), `sales/tests.py` (multi-devises, rendu, QR, vérification publique) et
+  `reports/tests.py` (consolidation en devise de référence, taux manquant). `npx tsc -b`,
+  `npm run lint`, `npm run build` et `npm run build:web` passent.
 
 ## [1.0.5] — 2026-12-12
 

@@ -457,6 +457,21 @@ def test_un_mois_sans_ecriture_imprime_quand_meme(login, branch, manager):
     assert _classeur(client, mois="2026-05").status_code == 200
 
 
+def test_les_pieces_acceptent_l_en_tete_accept_du_navigateur(login, branch, manager):
+    """Le téléchargement envoie Accept: application/pdf ou le type Excel : pas de 406 avant la vue."""
+    client = login(manager, branch)
+    pdf = client.get("/api/v1/reports/mensuel/pdf/", {"mois": "2026-05"}, HTTP_ACCEPT="application/pdf")
+    assert pdf.status_code == 200, pdf.content[:200]
+    assert pdf["Content-Type"] == "application/pdf"
+    xlsx = client.get(
+        "/api/v1/reports/mensuel/xlsx/",
+        {"mois": "2026-05"},
+        HTTP_ACCEPT="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+    assert xlsx.status_code == 200, xlsx.content[:200]
+    assert "spreadsheetml" in xlsx["Content-Type"]
+
+
 def test_le_caissier_ne_recoit_ni_pdf_ni_classeur(login, branch, cashier):
     client = login(cashier, branch)
     for piece in (_pdf, _classeur):
@@ -518,3 +533,65 @@ def test_aucun_tableau_de_parts_ne_somme_plus_de_100_pour_cent(branch, variant, 
 
     assert len(parts) == 2
     assert sum(parts) == pytest.approx(100.0, abs=0.01)
+
+
+# -- Consolidation multi-devises dans la devise de référence -------------------------------------
+
+
+def _devise_usd(company, currency, taux=Decimal("600")):
+    from core.models import Currency, ExchangeRate
+
+    dollar = Currency.objects.create(code="USD", name="Dollar américain", symbol="$", decimal_places=2)
+    ExchangeRate.objects.create(
+        from_currency=dollar,
+        to_currency=currency,
+        rate=taux,
+        effective_at=date(2026, 10, 1),
+        is_active=True,
+    )
+    return dollar
+
+
+def test_une_vente_en_dollars_est_consolidee_dans_la_devise_de_reference(branch, variant, manager, currency):
+    dollar = _devise_usd(branch.company, currency)
+    variant.currency = dollar
+    variant.cost = Decimal("0")
+    variant.save(update_fields=["currency", "cost"])
+    _stock_initial(branch, variant, manager, moment=datetime.combine(date(2026, 9, 25), time(9), tzinfo=ZoneInfo("UTC")))
+    _vente(branch, variant, manager)
+    _depense(branch, manager, "Loyer de la boutique", "loyer", Decimal("50000"))
+
+    rapport = _rapport(branch)
+
+    assert rapport["devise_reference"]["code"] == "XOF"
+    assert rapport["ventes"]["total"] == "720000.00"
+    assert rapport["ventes"]["encaisse"] == "720000.00"
+    assert rapport["ventes"]["par_reglement"][0]["total"] == "720000.00"
+    assert rapport["ventes"]["par_jour"][14]["total"] == "720000.00"
+    assert rapport["ventes"]["par_produit"][0]["total"] == "720000.00"
+    assert rapport["resultat"]["chiffre_affaires"] == "720000.00"
+    # La dépense est déjà libellée dans la devise de référence : elle ne bouge pas.
+    assert rapport["depenses"]["total"] == "50000.00"
+
+
+def test_un_taux_manquant_empeche_la_consolidation_avec_un_message_clair(branch, variant, manager, currency):
+    from core.exceptions import BusinessRuleViolation
+    from core.models import ExchangeRate
+
+    dollar = _devise_usd(branch.company, currency)
+    # Le taux ne prend effet qu'après la vente : la consolidation ne peut pas l'utiliser.
+    ExchangeRate.objects.filter(from_currency=dollar).update(effective_at=date(2026, 11, 15))
+    variant.currency = dollar
+    variant.cost = Decimal("0")
+    variant.save(update_fields=["currency", "cost"])
+    _stock_initial(branch, variant, manager, moment=datetime.combine(date(2026, 9, 25), time(9), tzinfo=ZoneInfo("UTC")))
+    _vente(branch, variant, manager)
+
+    with pytest.raises(BusinessRuleViolation) as error:
+        _rapport(branch)
+
+    message = str(error.value)
+    assert "USD" in message
+    assert "XOF" in message
+    assert "2026-10-15" in message
+    assert "Devises" in message

@@ -1,9 +1,11 @@
 """Serializers for authentication, users and roles."""
 
+import re
 from datetime import timedelta
 
 from django.contrib.auth import authenticate
 from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.utils import timezone
 from rest_framework import serializers
 from rest_framework_simplejwt.tokens import RefreshToken
@@ -174,6 +176,7 @@ class UserSerializer(serializers.ModelSerializer):
     has_pin = serializers.BooleanField(read_only=True)
     email = serializers.EmailField(required=False, allow_blank=True, allow_null=True)
     phone = serializers.CharField(required=False, allow_blank=True, max_length=20)
+    username = serializers.CharField(required=False, allow_blank=True, max_length=48)
     login_identifier = serializers.SerializerMethodField()
     generated_password = None
 
@@ -182,6 +185,7 @@ class UserSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "email",
+            "username",
             "login_identifier",
             "full_name",
             "phone",
@@ -241,6 +245,21 @@ class UserSerializer(serializers.ModelSerializer):
         if qs.exists():
             raise serializers.ValidationError("Ce numéro de téléphone identifie déjà un compte.")
         return phone
+
+    def validate_username(self, value):
+        username = str(value or "").strip()
+        if not username:
+            return ""
+        if not re.fullmatch(r"[A-Za-z0-9._-]{3,48}", username):
+            raise serializers.ValidationError(
+                "3 à 48 caractères : lettres, chiffres, point, tiret ou souligné, sans espace."
+            )
+        qs = User.objects.filter(username__iexact=username)
+        if self.instance:
+            qs = qs.exclude(pk=self.instance.pk)
+        if qs.exists():
+            raise serializers.ValidationError("Ce nom d’utilisateur est déjà pris.")
+        return username
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
@@ -535,6 +554,84 @@ class PasswordResetConfirmSerializer(serializers.Serializer):
         return user
 
 
+class PinPasswordResetSerializer(serializers.Serializer):
+    """Le propriétaire qui a oublié son mot de passe le refait avec son code PIN de caisse :
+    personne au-dessus de lui ne peut le dépanner, et ce code lui sert déjà à ouvrir la caisse."""
+
+    REFUS = "Identifiant ou code PIN incorrect."
+
+    identifier = serializers.CharField(max_length=150)
+    pin = serializers.CharField(write_only=True)
+    new_password = serializers.CharField(write_only=True)
+
+    def _log(self, user, identifier, success, reason):
+        request = self.context.get("request")
+        LoginLog.objects.create(
+            user=user,
+            identifier=identifier,
+            method="pin",
+            success=success,
+            reason=reason,
+            ip_address=client_ip(request),
+            user_agent=(request.META.get("HTTP_USER_AGENT", "") if request else "")[:255],
+        )
+
+    def validate(self, attrs):
+        identifier = str(attrs["identifier"]).strip()
+        user = User.objects.by_identifier(identifier)
+        if user is None or not user.is_active or not user.is_super_admin or not user.has_pin:
+            self._log(user if user is not None and user.is_active else None, identifier, False, "Réinitialisation refusée")
+            raise serializers.ValidationError(self.REFUS)
+        if user.pin_locked_until and user.pin_locked_until > timezone.now():
+            minutes = int((user.pin_locked_until - timezone.now()).total_seconds() // 60) + 1
+            self._log(user, identifier, False, "Compte verrouillé après cinq codes erronés")
+            raise serializers.ValidationError(
+                f"Compte verrouillé par sécurité après cinq codes erronés. Réessayez dans {minutes} minute(s)."
+            )
+        if not user.check_pin(attrs["pin"]):
+            if user.pin_locked_until and user.pin_locked_until > timezone.now():
+                self._log(user, identifier, False, "Compte verrouillé après cinq codes erronés")
+                raise serializers.ValidationError(
+                    "Cinq codes erronés d’affilée : ce compte est verrouillé 5 minutes pour éviter les essais au hasard."
+                )
+            self._log(user, identifier, False, "Code PIN de réinitialisation incorrect")
+            raise serializers.ValidationError(self.REFUS)
+        try:
+            validate_password(attrs["new_password"], user)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError({"new_password": list(exc.messages)})
+        self.user = user
+        self.identifier = identifier
+        return attrs
+
+    def save(self, **kwargs):
+        user = self.user
+        user.set_password(self.validated_data["new_password"])
+        user.must_change_password = False
+        user.password_changed_at = timezone.now()
+        user.failed_login_attempts = 0
+        user.login_locked_until = None
+        user.save(
+            update_fields=[
+                "password",
+                "must_change_password",
+                "password_changed_at",
+                "failed_login_attempts",
+                "login_locked_until",
+            ]
+        )
+        self._log(user, self.identifier, True, "Réinitialisation du mot de passe par code PIN")
+        record_audit(
+            action="password_reset",
+            request=self.context.get("request"),
+            user=user,
+            model_name="User",
+            object_id=user.pk,
+            reason="Réinitialisation par le code PIN du propriétaire",
+        )
+        return user
+
+
 class LoginSerializer(serializers.Serializer):
     """Le compte d'un caissier peut n'avoir qu'un téléphone : l'identifiant est e-mail OU téléphone."""
 
@@ -675,6 +772,7 @@ class UserSessionSerializer(serializers.ModelSerializer):
         fields = [
             "id",
             "email",
+            "username",
             "login_identifier",
             "full_name",
             "phone",

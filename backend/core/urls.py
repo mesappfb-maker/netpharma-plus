@@ -20,6 +20,7 @@ urlpatterns = [
     path("local-server/network/", views.LocalNetworkView.as_view(), name="local-network"),
     path("local-server/remote-access/", views.RemoteAccessView.as_view(), name="remote-access"),
     path("updates/", views.UpdateView.as_view(), name="updates"),
+    path("ecommerce/", views.EcommerceView.as_view(), name="ecommerce"),
     path("backups/<str:name>/", views.BackupDetailView.as_view(), name="backup-file"),
     path("backups/<str:name>/restore/", views.BackupRestoreView.as_view(), name="backup-restore"),
 ]

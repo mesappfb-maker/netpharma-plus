@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import { Button, Icon, ServerRemedy, icons } from './ui'
 
 type Props = { screen: string; title: string; children: ReactNode }
-type State = { failure: Error | null }
+type State = { failure: Error | null; screen: string }
 
 /**
  * Barrière d'écran. Sans elle, la moindre exception de rendu démonte toute l'application : sur un
@@ -12,18 +12,19 @@ type State = { failure: Error | null }
  * de répondre et le texte affiché se dicte au téléphone.
  */
 export class ScreenGuard extends Component<Props, State> {
-  state: State = { failure: null }
+  state: State = { failure: null, screen: this.props.screen }
 
-  static getDerivedStateFromError(failure: Error): State {
+  static getDerivedStateFromProps(props: Props, state: State): Partial<State> | null {
+    if (props.screen !== state.screen) return { failure: null, screen: props.screen }
+    return null
+  }
+
+  static getDerivedStateFromError(failure: Error): Partial<State> {
     return { failure }
   }
 
   componentDidCatch(failure: Error): void {
     console.error(`[caisse] écran « ${this.props.title} » :`, failure)
-  }
-
-  componentDidUpdate(previous: Props): void {
-    if (previous.screen !== this.props.screen && this.state.failure) this.setState({ failure: null })
   }
 
   render(): ReactNode {

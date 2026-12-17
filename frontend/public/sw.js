@@ -5,12 +5,22 @@
    - écritures : jamais touchées ici — elles passent par l'outbox IndexedDB du client (src/api/offline.ts)
 */
 
-const VERSION = 'netpharma-v3'
+const VERSION = 'netpharma-v4'
 const SHELL = `${VERSION}-shell`
 const API = `${VERSION}-api`
 const MEDIA = `${VERSION}-media`
 const ENTRY = '/index.html'
-const PRECACHE = [ENTRY, '/manifest.webmanifest', '/favicon.png', '/logo.png', '/icons/icon-1024.png']
+const PRECACHE = [
+  ENTRY,
+  '/manifest.webmanifest',
+  '/favicon.png',
+  '/logo.png',
+  '/logo-reversed.png',
+  '/icons/icon-180.png',
+  '/icons/icon-192.png',
+  '/icons/icon-512.png',
+  '/icons/icon-1024.png',
+]
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -70,7 +80,7 @@ async function apiRead(request) {
        réponse métier — on sert la dernière lecture connue. */
     if ([502, 503, 504].includes(response.status)) return offlineRead(request)
     return response
-  } catch (error) {
+  } catch {
     return offlineRead(request)
   }
 }
@@ -87,7 +97,7 @@ async function offlineRead(request) {
 async function navigation(request) {
   try {
     return await fetch(request)
-  } catch (error) {
+  } catch {
     return (await caches.match(ENTRY)) || Response.error()
   }
 }

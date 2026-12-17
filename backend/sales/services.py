@@ -9,7 +9,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import F, Q
 from django.utils import timezone
 
 from audit.models import AuditAction
@@ -22,7 +22,7 @@ from core import permission_codes as pc
 from core.exceptions import BusinessRuleViolation
 from core.models import SystemSetting, quantize_money
 from core.permissions import has_permission_code
-from inventory.models import MovementType
+from inventory.models import Lot, MovementType
 from inventory.services import apply_movement
 from products.models import Product, ProductVariant
 from sales.models import (
@@ -30,10 +30,12 @@ from sales.models import (
     Payment,
     PaymentMethod,
     PendingBasket,
+    Proforma,
     Return,
     ReturnLine,
     Sale,
     SaleLine,
+    SaleLineLot,
 )
 
 LOYALTY_EARN_PER = Decimal("500")
@@ -90,6 +92,106 @@ def _next_number(branch, prefix, model, day=None):
     )
     sequence = int(last[len(stem) :]) + 1 if last and last[len(stem) :].isdigit() else 1
     return f"{stem}{sequence:04d}"
+
+
+def next_proforma_number(branch, day=None):
+    """Série de proformas par branche et par jour : CODE-PF-AAAAMMJJ-0001."""
+    day = day or timezone.localdate()
+    Branch.objects.select_for_update().get(pk=branch.pk)
+    stem = f"{branch.code}-PF-{day:%y%m%d}-"
+    last = (
+        Proforma.objects.filter(branch=branch, number__startswith=stem)
+        .order_by("-number")
+        .values_list("number", flat=True)
+        .first()
+    )
+    sequence = int(last[len(stem) :]) + 1 if last and last[len(stem) :].isdigit() else 1
+    return f"{stem}{sequence:04d}"
+
+
+def next_pending_number(branch):
+    """Numéro court d'une facture mise en attente : AT-0001, AT-0002… par branche."""
+    Branch.objects.select_for_update().get(pk=branch.pk)
+    stem = "AT-"
+    highest = 0
+    for number in PendingBasket.objects.filter(branch=branch, number__startswith=stem).values_list("number", flat=True):
+        suffix = number[len(stem) :]
+        if suffix.isdigit():
+            highest = max(highest, int(suffix))
+    return f"{stem}{highest + 1:04d}"
+
+
+def build_proforma_lines(branch, lines):
+    """Instantané des lignes d'un proforma : noms, SKU, prix et totaux figés à la création."""
+    variant_ids = [int(row["variant"]) for row in lines]
+    variants = {
+        variant.id: variant
+        for variant in ProductVariant.objects.filter(id__in=variant_ids, company_id=branch.company_id).select_related("product")
+    }
+    snapshot = []
+    total = Decimal("0")
+    for row in lines:
+        variant = variants.get(int(row["variant"]))
+        if variant is None:
+            raise BusinessRuleViolation("Un produit du panier est introuvable dans votre entreprise.")
+        quantity = Decimal(str(row["quantity"]))
+        if quantity <= 0:
+            raise BusinessRuleViolation("La quantité doit être strictement positive.")
+        price = quantize_money(variant.price)
+        line_total = quantize_money(price * quantity)
+        name = variant.product.name
+        if variant.name and variant.name != variant.product.name:
+            name = f"{name} · {variant.name}"
+        snapshot.append(
+            {
+                "variant": variant.id,
+                "name": name,
+                "sku": variant.sku,
+                "quantity": str(quantity),
+                "unit_price": str(price),
+                "total": str(line_total),
+            }
+        )
+        total += line_total
+    return snapshot, quantize_money(total)
+
+
+def convert_proforma(proforma, sale, user, request=None):
+    if proforma.status != Proforma.Status.OPEN:
+        raise BusinessRuleViolation(f"Le proforma {proforma.number} n'est plus disponible.")
+    proforma.status = Proforma.Status.CONVERTED
+    proforma.sale = sale
+    proforma.converted_at = timezone.now()
+    proforma.save(update_fields=["status", "sale", "converted_at", "updated_at"])
+    record_audit(
+        action=AuditAction.UPDATE,
+        request=request,
+        user=user,
+        company=proforma.company,
+        branch=proforma.branch,
+        model_name="Proforma",
+        object_id=proforma.pk,
+        reason=f"Proforma {proforma.number} converti en {sale.number}",
+    )
+    return proforma
+
+
+def cancel_proforma(proforma, user, request=None):
+    if proforma.status == Proforma.Status.CONVERTED:
+        raise BusinessRuleViolation("Un proforma déjà converti en facture ne peut pas être annulé.")
+    proforma.status = Proforma.Status.CANCELLED
+    proforma.save(update_fields=["status", "updated_at"])
+    record_audit(
+        action=AuditAction.DELETE,
+        request=request,
+        user=user,
+        company=proforma.company,
+        branch=proforma.branch,
+        model_name="Proforma",
+        object_id=proforma.pk,
+        reason=f"Proforma {proforma.number} annulé",
+    )
+    return proforma
 
 
 def _next_sale_number(branch, day=None):
@@ -452,7 +554,7 @@ def create_sale(
 
     for row in computed:
         variant = row["variant"]
-        SaleLine.objects.create(
+        sale_line = SaleLine.objects.create(
             sale=sale,
             variant=variant,
             product_name=variant.product.name,
@@ -469,7 +571,9 @@ def create_sale(
             line_total=row["line_total"],
             position=row["position"],
         )
-        _leave_stock(sale, variant, row["quantity"], row["position"], cashier, allow_negative_for(variant, cashier))
+        _leave_stock(
+            sale, sale_line, variant, row["quantity"], row["position"], cashier, allow_negative_for(variant, cashier)
+        )
 
     _settle(sale, payments, cashier=cashier, session=session, request=request)
 
@@ -527,6 +631,9 @@ def create_sale(
                 ],
             },
         )
+    from core import ecommerce
+
+    ecommerce.notify_sale_created(sale)
     return sale, True
 
 
@@ -542,7 +649,7 @@ def variant_currency(variants, branch):
     for variant in variants.values():
         if variant.currency_id:
             return variant.currency
-    return branch.currency
+    return branch.currency or branch.company.base_currency
 
 
 def allow_negative_for(variant, user):
@@ -556,22 +663,83 @@ def allow_negative_for(variant, user):
     return has_permission_code(user, "stock.allow_negative")
 
 
-def _leave_stock(sale, variant, quantity, position, user, allow_negative):
+def _available_lots(branch, variant):
+    """Lots encore garnis, du plus proche à péremption au plus lointain (FEFO)."""
+    return list(
+        Lot.objects.select_for_update()
+        .filter(branch=branch, variant=variant, quantity__gt=Decimal("0"))
+        .order_by(F("expiry_date").asc(nulls_last=True), "id")
+    )
+
+
+def _leave_stock(sale, sale_line, variant, quantity, position, user, allow_negative):
     if variant.product.type == Product.Type.SERVICE or not variant.product.track_stock:
         return
-    apply_movement(
-        branch=sale.branch,
-        variant=variant,
-        quantity=-Decimal(quantity),
-        movement_type=MovementType.SALE,
-        reason=f"Vente {sale.number}",
-        reference_type="Sale",
-        reference_id=sale.pk,
-        created_by=user,
-        unit_cost=variant.cost,
-        allow_negative=allow_negative,
-        idempotency_key=_stock_key(sale, position),
-    )
+    quantity = Decimal(quantity)
+    remaining = quantity
+    for lot in _available_lots(sale.branch, variant):
+        if remaining <= 0:
+            break
+        take = min(lot.quantity, remaining)
+        if take <= 0:
+            continue
+        apply_movement(
+            branch=sale.branch,
+            variant=variant,
+            lot=lot,
+            quantity=-take,
+            movement_type=MovementType.SALE,
+            reason=f"Vente {sale.number}",
+            reference_type="Sale",
+            reference_id=sale.pk,
+            created_by=user,
+            unit_cost=variant.cost,
+            allow_negative=allow_negative,
+            idempotency_key=f"{_stock_key(sale, position)}-l{lot.pk}",
+        )
+        SaleLineLot.objects.create(
+            sale_line=sale_line,
+            lot=lot,
+            code=lot.code,
+            expiry_date=lot.expiry_date,
+            quantity=take,
+            unit_cost=lot.unit_cost,
+        )
+        remaining -= take
+    if remaining > 0:
+        # Le stock saisi sans lot (stock initial, entrée sans péremption) reste vendable : la
+        # part non couverte par des lots garde le mouvement historique, sans lot.
+        apply_movement(
+            branch=sale.branch,
+            variant=variant,
+            quantity=-remaining,
+            movement_type=MovementType.SALE,
+            reason=f"Vente {sale.number}",
+            reference_type="Sale",
+            reference_id=sale.pk,
+            created_by=user,
+            unit_cost=variant.cost,
+            allow_negative=allow_negative,
+            idempotency_key=_stock_key(sale, position),
+        )
+
+
+def _take_return_lots(sale_line, quantity):
+    """Répartit une quantité rendue sur les lots d'origine ; renvoie aussi le reliquat sans lot."""
+    remaining = Decimal(quantity)
+    taken = []
+    for lot_line in sale_line.lot_lines.select_for_update().order_by("id"):
+        if remaining <= 0:
+            break
+        available = lot_line.remaining_quantity
+        if available <= 0:
+            continue
+        take = min(available, remaining)
+        lot_line.returned_quantity = lot_line.returned_quantity + take
+        lot_line.save(update_fields=["returned_quantity"])
+        taken.append((lot_line, take))
+        remaining -= take
+    return taken, remaining
 
 
 def _stock_key(sale, position):
@@ -581,8 +749,11 @@ def _stock_key(sale, position):
 
 
 def _settle(sale, payments, *, cashier, session, request):
+    from sales.receipts import shop_tz
+
     sale_currency = sale.currency or sale.branch.effective_currency or sale.company.base_currency
-    sale_day = timezone.localtime(sale.occurred_at).date()
+    # Le taux du jour est celui du magasin, pas celui du serveur (UTC).
+    sale_day = timezone.localtime(sale.occurred_at, shop_tz(sale)).date()
     allocated = Decimal("0")
     cash_sum = Decimal("0")
     change_sum = Decimal("0")
@@ -631,11 +802,18 @@ def _settle(sale, payments, *, cashier, session, request):
                 )
             tendered_base = quantize_money(tendered_original * rate)
             if amount_base > remaining:
-                raise BusinessRuleViolation(
-                    f"Les paiements ({quantize_money(allocated + amount_base)}) dépassent le total de "
-                    f"{sale.number} ({sale.grand_total})."
-                )
-            applied_base = amount_base
+                # En devise étrangère, un billet (ou l'équivalent arrondi au centime) peut
+                # dépasser légèrement le reste dû : l'excédent est rendu en monnaie au lieu
+                # de refuser l'encaissement. En devise du ticket, on garde la règle stricte :
+                # « amount » est la part imputée et ne peut pas dépasser le total.
+                if pay_currency.pk == sale_currency.pk:
+                    raise BusinessRuleViolation(
+                        f"Les paiements ({quantize_money(allocated + amount_base)}) dépassent le total de "
+                        f"{sale.number} ({sale.grand_total})."
+                    )
+                applied_base = remaining
+            else:
+                applied_base = amount_base
             change_base = quantize_money(tendered_base - applied_base)
             if change_base < 0:
                 raise BusinessRuleViolation(
@@ -647,7 +825,7 @@ def _settle(sale, payments, *, cashier, session, request):
                 if change_currency is None:
                     raise BusinessRuleViolation("Devise de monnaie rendue inconnue.")
             change_rate = currency_service.rate_for_sale(sale_currency, change_currency, on_date=sale_day)
-            if change_rate is None:
+            if change_rate is None or change_rate <= 0:
                 raise BusinessRuleViolation(
                     f"Aucun taux du jour pour rendre la monnaie en {change_currency.code}."
                 )
@@ -656,7 +834,6 @@ def _settle(sale, payments, *, cashier, session, request):
             cash_sum += applied_base
             change_sum += change_base
             applied = applied_base
-            tendered_base = quantize_money(tendered_original * rate)
         else:
             if amount_base > remaining:
                 raise BusinessRuleViolation(
@@ -849,10 +1026,46 @@ def void_sale(sale, user, reason, *, request=None):
             continue
         if line.variant.product.type == Product.Type.SERVICE or not line.variant.product.track_stock:
             continue
+        restored = Decimal("0")
+        for lot_line in line.lot_lines.select_related("lot").order_by("id"):
+            qty = lot_line.remaining_quantity
+            if qty <= 0:
+                continue
+            movement = apply_movement(
+                branch=sale.branch,
+                variant=line.variant,
+                lot=lot_line.lot,
+                quantity=qty,
+                movement_type=MovementType.SALE_REVERSAL,
+                reason=f"Annulation {sale.number}",
+                reference_type="Sale",
+                reference_id=sale.pk,
+                created_by=user,
+                unit_cost=line.unit_cost,
+                allow_negative=True,
+                idempotency_key=f"sale-{sale.pk}-void-{line.position}-l{lot_line.pk}",
+            )
+            restored += qty
+            after = quantize_money(movement.balance_after, places=3) if movement.balance_after is not None else None
+            stock_rows.append(
+                {
+                    "sku": line.sku,
+                    "lot": lot_line.code,
+                    "quantity": str(qty),
+                    "movement_id": movement.pk,
+                    "stock": {
+                        "before": str(quantize_money(Decimal(movement.balance_after) - qty, places=3)),
+                        "after": str(after),
+                    },
+                }
+            )
+        remainder = Decimal(line.quantity) - restored
+        if remainder <= 0:
+            continue
         movement = apply_movement(
             branch=sale.branch,
             variant=line.variant,
-            quantity=Decimal(line.quantity),
+            quantity=remainder,
             movement_type=MovementType.SALE_REVERSAL,
             reason=f"Annulation {sale.number}",
             reference_type="Sale",
@@ -866,10 +1079,10 @@ def void_sale(sale, user, reason, *, request=None):
         stock_rows.append(
             {
                 "sku": line.sku,
-                "quantity": str(line.quantity),
+                "quantity": str(remainder),
                 "movement_id": movement.pk,
                 "stock": {
-                    "before": str(quantize_money(Decimal(movement.balance_after) - Decimal(line.quantity), places=3)),
+                    "before": str(quantize_money(Decimal(movement.balance_after) - remainder, places=3)),
                     "after": str(after),
                 },
             }
@@ -1003,6 +1216,9 @@ def void_sale(sale, user, reason, *, request=None):
             "loyalty": loyalty,
         },
     )
+    from core import ecommerce
+
+    ecommerce.notify_sale_voided(sale, void_reason)
     return sale
 
 
@@ -1076,21 +1292,44 @@ def create_return(
         ReturnLine.objects.create(return_order=return_order, sale_line=sale_line, quantity=quantity, amount=amount)
         sale_line.returned_quantity = sale_line.returned_quantity + quantity
         sale_line.save(update_fields=["returned_quantity"])
-        if restock and sale_line.variant is not None:
-            if sale_line.variant.product.type != Product.Type.SERVICE and sale_line.variant.product.track_stock:
-                apply_movement(
-                    branch=sale.branch,
-                    variant=sale_line.variant,
-                    quantity=Decimal(quantity),
-                    movement_type=MovementType.RETURN_IN,
-                    reason=f"Retour {return_order.number}",
-                    reference_type="Return",
-                    reference_id=return_order.pk,
-                    created_by=user,
-                    unit_cost=sale_line.unit_cost,
-                    allow_negative=True,
-                    idempotency_key=f"{return_order.number}-stock-{sale_line.pk}"[:64],
-                )
+        tracked = (
+            sale_line.variant is not None
+            and sale_line.variant.product.type != Product.Type.SERVICE
+            and sale_line.variant.product.track_stock
+        )
+        if tracked:
+            taken, remainder = _take_return_lots(sale_line, quantity)
+            if restock:
+                for lot_line, qty in taken:
+                    apply_movement(
+                        branch=sale.branch,
+                        variant=sale_line.variant,
+                        lot=lot_line.lot,
+                        quantity=qty,
+                        movement_type=MovementType.RETURN_IN,
+                        reason=f"Retour {return_order.number}",
+                        reference_type="Return",
+                        reference_id=return_order.pk,
+                        created_by=user,
+                        unit_cost=sale_line.unit_cost,
+                        allow_negative=True,
+                        idempotency_key=f"{return_order.number}-stock-{sale_line.pk}-l{lot_line.pk}"[:64],
+                    )
+                if remainder > 0:
+                    suffix = "-nl" if taken else ""
+                    apply_movement(
+                        branch=sale.branch,
+                        variant=sale_line.variant,
+                        quantity=remainder,
+                        movement_type=MovementType.RETURN_IN,
+                        reason=f"Retour {return_order.number}",
+                        reference_type="Return",
+                        reference_id=return_order.pk,
+                        created_by=user,
+                        unit_cost=sale_line.unit_cost,
+                        allow_negative=True,
+                        idempotency_key=f"{return_order.number}-stock-{sale_line.pk}{suffix}"[:64],
+                    )
 
     if return_order.refund_amount > 0 and return_order.refund_method == PaymentMethod.CASH:
         till = session or (sale.register.open_session if sale.register else None) \
@@ -1129,6 +1368,9 @@ def create_return(
             "restock": restock,
         },
     )
+    from core import ecommerce
+
+    ecommerce.notify_sale_returned(sale, return_order)
     return return_order, True
 
 

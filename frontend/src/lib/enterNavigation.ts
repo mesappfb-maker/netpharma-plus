@@ -1,12 +1,13 @@
 /**
- * Entrée = champ suivant, comme Tab. Le geste est attendu dans toute la gestion, mais il ne doit
- * jamais voler Entrée à un champ qui a son propre raccourci : code-barres de la caisse, recherche
- * d'un produit à scanner, validation d'un PIN. Ces champs portent `data-enter-ignore`.
+ * Entrée = contrôle suivant (champ, case, bouton), comme Tab. Le geste est attendu dans toute la
+ * gestion, mais il ne doit jamais voler Entrée à un champ qui a son propre raccourci : code-barres
+ * de la caisse, recherche d'un produit à scanner, validation d'un PIN. Ces champs portent
+ * `data-enter-ignore`. Les boutons gardent leur clic natif quand ils ont le focus.
  * Les champs d'une modale se parcourent dans leur propre modale (`data-enter-scope`), pas dans
  * l'écran resté dessous.
  */
 
-const FOCUSABLE = 'input:not([type="hidden"]):not([type="file"]), select, textarea'
+const FOCUSABLE = 'input:not([type="hidden"]):not([type="file"]), select, textarea, button'
 
 function usable(element: HTMLElement): boolean {
   if (element.hasAttribute('disabled')) return false

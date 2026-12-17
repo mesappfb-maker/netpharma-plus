@@ -1,16 +1,29 @@
 """Reusable viewset mixins: data scoping, audit trail, CSV export."""
-
 import csv
+import re
 
 from django.db import transaction
 from django.http import HttpResponse
 from rest_framework import viewsets
 from rest_framework.decorators import action
+from rest_framework.renderers import JSONRenderer
 from rest_framework.permissions import IsAuthenticated
 
 from audit.services import record_audit
 from core.branch_scope import get_allowed_branch_ids, get_allowed_company_ids
 from core.permissions import IsActiveUser, RolePermission, ScopedDataAccess
+
+
+class FichierBinaireMixin:
+    """Pièce binaire (PDF, Excel, archive) : le corps est construit à la main.
+
+    La négociation de DRF refuse un ``Accept: application/pdf`` avant d'entrer dans la vue
+    puisqu'aucun renderer JSON ne correspond ; ces réponses n'utilisent pas de renderer, on
+    choisit donc JSON sans filtrer l'en-tête du téléchargement.
+    """
+
+    def perform_content_negotiation(self, request, force=False):
+        return JSONRenderer(), "application/json"
 
 
 class ScopedQuerysetMixin:
@@ -89,6 +102,16 @@ class AuditedModelMixin:
         )
 
 
+def _csv_cell(value):
+    """Neutralise les formules tableur (=, +, -, @) sans toucher aux nombres négatifs."""
+    if value is None:
+        return ""
+    text = str(value)
+    if text[:1] in ("=", "+", "-", "@", chr(9), chr(13)) and not re.fullmatch(r"-?\d+(\.\d+)?", text):
+        return "'" + text
+    return text
+
+
 class CSVExportMixin:
     """``GET /resource/export?format=csv`` reusing the current filters."""
 
@@ -104,7 +127,7 @@ class CSVExportMixin:
         fields = list(self.export_fields)
         writer.writerow(fields)
         for obj in queryset.iterator(chunk_size=500):
-            writer.writerow([getattr(obj, f, "") for f in fields])
+            writer.writerow([_csv_cell(getattr(obj, f, "")) for f in fields])
         return response
 
 

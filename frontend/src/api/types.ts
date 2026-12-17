@@ -120,7 +120,8 @@ export type ProductVariant = {
   image_urls: string[]
   status: Status
   stock: string | null
-  total_stock: string
+  stock_state: 'untracked' | 'in' | 'out' | null
+  total_stock: string | null
 }
 
 /** Ce que l'import CSV répond, en aperçu comme en importation définitive. */
@@ -164,10 +165,12 @@ export type StockMovement = {
   variant: number
   sku: string
   product_name: string
-  lot: string
+  lot: string | null
+  lot_code?: string
+  lot_expiry_date?: string | null
   movement_type: string
   movement_type_label: string
-  quantity: string
+  quantity: string | null
   balance_after: string
   unit_cost: string
   reason: string
@@ -238,6 +241,13 @@ export type Payment = {
   change: string | null
   reference: string
   card_last4: string
+  currency_code: string | null
+  exchange_rate: string
+  amount_original: string
+  tendered_original: string
+  change_currency_code: string | null
+  change_rate: string
+  change_original: string
   created_at: string
 }
 
@@ -296,16 +306,80 @@ export type PendingBasket = {
   branch: number
   branch_name: string
   register: number | null
+  number: string
   label: string
   status: 'open' | 'converted' | 'discarded'
   status_label: string
   customer: number | null
+  customer_name: string
   held_by: number | null
+  held_by_name: string
   lines: { variant: number; quantity: string }[]
   notes: string
   total_preview: string
   sale: number | null
   created_at: string
+  updated_at: string
+}
+
+export type ProformaLine = {
+  variant: number
+  name: string
+  sku: string
+  quantity: string
+  unit_price: string
+  total: string
+}
+
+export type ProformaDocument = {
+  kind: 'proforma'
+  number: string
+  date: string
+  timezone?: string | null
+  company: string
+  company_legal_name?: string
+  company_address?: string
+  company_city?: string
+  company_phone?: string
+  company_email?: string
+  company_tax_id?: string
+  company_logo?: string
+  branch: string
+  branch_code?: string
+  branch_address?: string
+  branch_city?: string
+  branch_phone?: string
+  prepared_by: string
+  customer: string
+  lines: ProformaLine[]
+  total: string
+  notes: string
+  status: 'open' | 'converted' | 'cancelled'
+  sale_number: string
+}
+
+export type Proforma = {
+  id: number
+  company: number
+  branch: number
+  branch_name: string
+  register: number | null
+  number: string
+  status: 'open' | 'converted' | 'cancelled'
+  status_label: string
+  customer: number | null
+  customer_name: string
+  created_by: number | null
+  created_by_name: string
+  lines: ProformaLine[]
+  total: string
+  notes: string
+  sale: number | null
+  sale_number: string
+  converted_at: string | null
+  created_at: string
+  updated_at: string
+  document: ProformaDocument
 }
 
 export type CustomerBrief = {
@@ -381,7 +455,7 @@ export type CashRegister = {
   opening_float: string
   status: Status
   is_open: boolean
-  open_session: number | null
+  open_session: CashSession | null
 }
 
 export type CashSession = {
@@ -656,6 +730,7 @@ export type InvoicePayload = {
     tax_rate: string
     tax: string
     total: string
+    lots?: { code: string; expiry_date: string | null; quantity: string }[]
   }[]
   subtotal: string
   discount_total: string
@@ -667,10 +742,25 @@ export type InvoicePayload = {
   paid_total: string
   change_total: string
   credit_amount: string
-  payments: { method: string; amount: string; reference: string }[]
+  payments: {
+    method: string
+    amount: string
+    reference: string
+    currency?: string
+    exchange_rate?: string
+    amount_original?: string
+    tendered_original?: string
+    change_currency?: string
+    change_rate?: string
+    change_original?: string
+  }[]
   points_earned: number
   points_redeemed?: number
   status: string
+  verification_token?: string
+  verify_path?: string
+  verify_url?: string
+  verify_qr?: string | null
 }
 
 export type SaleTicket = {
@@ -816,4 +906,251 @@ export type Role = {
 export type PermissionOption = {
   code: string
   label: string
+}
+
+
+export type ProductHistoryLot = {
+  id: number
+  variant: number
+  variant_name: string
+  sku: string
+  code: string
+  expiry_date: string | null
+  days_to_expiry: number | null
+  quantity: string | null
+  unit_cost: string | null
+  supplier_reference: string
+  state: 'ok' | 'soon' | 'expired' | 'empty'
+}
+
+export type ProductHistoryMovement = StockMovement & {
+  variant_name: string
+  lot_code: string
+  lot_expiry_date: string | null
+  kind: 'sale' | 'return' | 'purchase' | 'transfer' | 'arrival' | 'other'
+  label: string
+  number?: string
+  sale_id?: number | null
+  sale_number?: string
+  sale_status?: string
+  customer_name?: string
+  supplier_name?: string
+}
+
+export type ProductHistory = {
+  product: { id: number; name: string; base_unit: string; track_stock: boolean; has_lots: boolean; has_expiry: boolean }
+  perimetre: { branch_id: number; branch_name: string; branch_code: string }
+  summary: {
+    stock_quantity: string | null
+    stock_value: string | null
+    total_sold: string | null
+    sale_count: number
+    last_sale: {
+      sale_id: number
+      number: string
+      occurred_at: string
+      status: string
+      quantity: string | null
+      returned_quantity: string | null
+      customer_name: string
+      variant_name: string
+      sku: string
+    } | null
+    last_arrival: {
+      movement_id: number
+      created_at: string
+      movement_type: string
+      movement_type_label: string
+      quantity: string | null
+      reason: string
+      variant_name: string
+      sku: string
+      lot_code: string
+      lot_expiry_date: string | null
+      reference_type: string
+      reference_id: string
+      supplier_name?: string
+      document_number?: string
+    } | null
+    last_movement_at: string | null
+    lots_count: number
+    lots_expired: number
+    lots_soon: number
+    next_expiry: ProductHistoryLot | null
+  }
+  lots: ProductHistoryLot[]
+  movements: { total: number; page: number; page_size: number; results: ProductHistoryMovement[] }
+  variants: { id: number; name: string; sku: string }[]
+  today: string
+}
+
+export type RequisitionLastSupplier = {
+  id: number
+  name: string
+  code: string
+  order_date: string
+  unit_cost: string
+}
+
+export type RequisitionItem = {
+  variant: number
+  sku: string
+  name: string
+  product_name: string
+  variant_name: string
+  category: string
+  barcode: string
+  sold: string
+  avg_per_day: string
+  avg_per_day_value: number
+  stock: string
+  stock_value: number
+  coverage_days: number | null
+  suggested: number
+  unit_cost: string
+  price: string
+  estimated_cost: string
+  last_sale_at: string | null
+  last_supplier: RequisitionLastSupplier | null
+  requested: string
+  request_note: string
+}
+
+export type StockRequestItem = {
+  id: number
+  variant: number
+  sku: string
+  name: string
+  quantity: string
+  note: string
+  status: string
+  requested_by_name: string
+  created_at: string
+}
+
+export type Requisition = {
+  period: 'day' | 'week' | 'month' | 'custom'
+  date_from: string
+  date_to: string
+  days: number
+  horizon_days: number
+  today: string
+  timezone: string
+  perimetre: { branch_id: number; branch_name: string; branch_code: string }
+  items: RequisitionItem[]
+  totals: { items: number; to_order: number; suggested_units: string; estimated_cost: string }
+}
+
+export type PurchaseOrderDocumentLine = {
+  variant: number
+  name: string
+  sku: string
+  quantity: string
+  received_quantity: string
+  unit_cost: string
+  discount_percent: string
+  line_total: string
+}
+
+export type PurchaseOrderDocument = {
+  kind: 'purchase_order'
+  reference: string
+  status: string
+  status_label: string
+  date: string
+  expected_date: string | null
+  created_at: string
+  timezone: string
+  company: string
+  company_legal_name?: string
+  company_address?: string
+  company_city?: string
+  company_phone?: string
+  company_email?: string
+  company_tax_id?: string
+  company_logo?: string
+  branch: string
+  branch_code?: string
+  branch_address?: string
+  branch_city?: string
+  branch_phone?: string
+  supplier: string
+  supplier_code?: string
+  supplier_contact?: string
+  supplier_phone?: string
+  supplier_email?: string
+  supplier_address?: string
+  payment_terms?: string
+  prepared_by: string
+  lines: PurchaseOrderDocumentLine[]
+  subtotal: string
+  tax_total: string
+  total: string
+  notes: string
+  supplier_invoice_number: string
+}
+
+export type StockCountLine = {
+  id: number
+  variant: number
+  sku: string
+  barcode: string
+  product_name: string
+  variant_name: string
+  counted_quantity: string
+  counted_by_name: string | null
+  counted_at: string
+  system_quantity: string | null
+  variance: string | null
+}
+
+export type StockCountSession = {
+  id: number
+  company: number
+  branch: number
+  branch_name: string
+  branch_code: string
+  number: string
+  status: 'draft' | 'validated' | 'cancelled'
+  status_label: string
+  note: string
+  created_by_name: string | null
+  created_at: string
+  validated_by_name: string | null
+  validated_at: string | null
+  line_count: number
+  lines: StockCountLine[]
+}
+
+export type EcommerceEvent = {
+  id: string
+  event_type: string
+  event_label: string
+  object_id: string
+  branch_id: number | null
+  status: 'pending' | 'delivered' | 'failed'
+  status_label: string
+  attempts: number
+  next_attempt_at: string | null
+  last_attempt_at: string | null
+  delivered_at: string | null
+  last_status_code: number | null
+  last_error: string
+  created_at: string
+}
+
+export type EcommerceState = {
+  enabled: boolean
+  url: string
+  secret_configured: boolean
+  secret_hint: string
+  last_delivery_at: string | null
+  last_error: string
+  stats: { pending: number; delivered: number; failed: number }
+  events: EcommerceEvent[]
+  signature_header: string
+  signature_format: string
+  message?: string
+  requeued?: number
+  flush?: { attempted: number; delivered: number; failed: number; pending: number }
 }

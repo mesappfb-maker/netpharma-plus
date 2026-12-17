@@ -20,6 +20,8 @@ class PaymentMethod(models.TextChoices):
 
 MOBILE_OPERATORS = [
     ("orange", "Orange Money"),
+    ("mpesa", "M-Pesa"),
+    ("airtel", "Airtel Money"),
     ("mtn", "MTN Money"),
     ("wave", "Wave"),
     ("moov", "Moov Money"),
@@ -159,6 +161,34 @@ class SaleLine(models.Model):
         return self.quantity - self.returned_quantity
 
 
+class SaleLineLot(models.Model):
+    """Lot réellement consommé par une ligne de vente, dans l'ordre de péremption.
+
+    Le lot est déduit à la vente (FEFO) et remis au stock au retour ou à l'annulation : sans cette
+    trace, le nombre du lot et le stock de la variante divergeaient dès la première vente.
+    """
+
+    sale_line = models.ForeignKey(SaleLine, on_delete=models.CASCADE, related_name="lot_lines")
+    lot = models.ForeignKey("inventory.Lot", null=True, blank=True, on_delete=models.SET_NULL, related_name="sale_lines")
+    code = models.CharField(max_length=64, blank=True)
+    expiry_date = models.DateField(null=True, blank=True)
+    quantity = models.DecimalField(max_digits=14, decimal_places=3)
+    returned_quantity = models.DecimalField(max_digits=14, decimal_places=3, default=Decimal("0"))
+    unit_cost = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0"))
+
+    class Meta:
+        verbose_name = "lot vendu"
+        verbose_name_plural = "lots vendus"
+        ordering = ["id"]
+
+    def __str__(self):
+        return f"{self.sale_line.sku} — {self.code or 'sans lot'} x{self.quantity}"
+
+    @property
+    def remaining_quantity(self):
+        return self.quantity - self.returned_quantity
+
+
 class Payment(models.Model):
     """Tender allocated to a sale; several rows per sale for split payments."""
 
@@ -221,6 +251,7 @@ class PendingBasket(TimeStampedModel):
     register = models.ForeignKey(
         "cash.CashRegister", null=True, blank=True, on_delete=models.SET_NULL, related_name="pending_baskets"
     )
+    number = models.CharField(max_length=32, blank=True, default="", db_index=True, help_text="Ex: AT-0001.")
     label = models.CharField(max_length=64, help_text="Repère affiché au guichet, ex: 'Panier 2'.")
     status = models.CharField(max_length=12, choices=Status.choices, default=Status.OPEN, db_index=True)
     customer = models.ForeignKey(
@@ -244,12 +275,59 @@ class PendingBasket(TimeStampedModel):
             models.UniqueConstraint(
                 Lower("label"), models.F("branch"), condition=models.Q(status="open"),
                 name="uniq_open_basket_label_per_branch",
-            )
+            ),
+            models.UniqueConstraint(
+                fields=["branch", "number"], condition=~models.Q(number=""),
+                name="uniq_pending_number_per_branch",
+            ),
         ]
         indexes = [models.Index(fields=["branch", "status"], name="basket_branch_status_idx")]
 
     def __str__(self):
-        return f"{self.label} ({self.branch.code})"
+        return f"{self.number or self.label} ({self.branch.code})"
+
+
+class Proforma(TimeStampedModel):
+    """Devis / facture proforma remis au client, convertible en vente au moment de l'encaissement."""
+
+    class Status(models.TextChoices):
+        OPEN = "open", "En cours"
+        CONVERTED = "converted", "Converti en facture"
+        CANCELLED = "cancelled", "Annulé"
+
+    company = models.ForeignKey("companies.Company", on_delete=models.PROTECT, related_name="proformas")
+    branch = models.ForeignKey("branches.Branch", on_delete=models.CASCADE, related_name="proformas")
+    register = models.ForeignKey(
+        "cash.CashRegister", null=True, blank=True, on_delete=models.SET_NULL, related_name="proformas"
+    )
+    number = models.CharField(max_length=32, db_index=True, help_text="Ex: MP-PF-261216-0001.")
+    status = models.CharField(max_length=12, choices=Status.choices, default=Status.OPEN, db_index=True)
+    customer = models.ForeignKey(
+        "customers.Customer", null=True, blank=True, on_delete=models.SET_NULL, related_name="proformas"
+    )
+    created_by = models.ForeignKey(
+        "accounts.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="proformas"
+    )
+    lines = models.JSONField(
+        default=list,
+        help_text="Instantané des lignes : [{'variant': id, 'name', 'sku', 'quantity', 'unit_price', 'total'}].",
+    )
+    total = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+    notes = models.CharField(max_length=255, blank=True)
+    sale = models.ForeignKey(Sale, null=True, blank=True, on_delete=models.SET_NULL, related_name="proformas")
+    converted_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = "proforma"
+        verbose_name_plural = "proformas"
+        ordering = ["-created_at"]
+        constraints = [
+            models.UniqueConstraint(fields=["company", "number"], name="uniq_proforma_number_per_company"),
+        ]
+        indexes = [models.Index(fields=["branch", "status"], name="proforma_branch_status_idx")]
+
+    def __str__(self):
+        return f"{self.number} ({self.branch.code})"
 
 
 class Return(TimeStampedModel):

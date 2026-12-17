@@ -20,8 +20,9 @@ from django.db.models.functions import Coalesce, TruncDate
 from django.utils import timezone
 
 from cash.models import Expense
-from core.exceptions import InvalidPeriod
-from core.models import quantize_money
+from core import currency as currency_engine
+from core.exceptions import BusinessRuleViolation, InvalidPeriod
+from core.models import Currency, quantize_money
 from inventory.models import MovementType, Stock, StockMovement
 from purchases.models import GoodsReceipt, PurchaseOrder
 from sales.models import Payment, Return, Sale, SaleLine
@@ -71,6 +72,74 @@ def _pourcent(numerateur, denominateur) -> str:
     if denominateur == 0:
         return zero()
     return str((Decimal(numerateur) * 100 / denominateur).quantize(Decimal("0.01")))
+
+
+def _devise_reference(branch_ids):
+    """Devise de consolidation du rapport : la devise de base de l'entreprise du périmètre."""
+    from branches.models import Branch
+
+    row = (
+        Branch.objects.filter(id__in=branch_ids)
+        .select_related("company__base_currency", "currency")
+        .order_by("id")
+        .first()
+    )
+    if row is None:
+        return None
+    return row.company.base_currency or row.effective_currency
+
+
+class _Convertisseur:
+    """Convertit chaque flux vers la devise de référence au taux du jour de l'opération.
+
+    Le cache évite de relire la table des taux pour chaque ligne : un rapport d'un mois ne fait
+    qu'une requête par couple (devise, jour). Un taux manquant n'est jamais remplacé par 1 en
+    silence : le rapport s'arrête avec un message qui indique quel taux saisir.
+    """
+
+    def __init__(self, reference, fuseau):
+        self.reference = reference
+        self.zone = ZoneInfo(fuseau)
+        self._rates: dict[tuple[int, date], Decimal] = {}
+        self._codes: dict[int, str] = {}
+
+    def jour(self, moment) -> date:
+        if isinstance(moment, datetime):
+            if timezone.is_aware(moment):
+                return timezone.localtime(moment, self.zone).date()
+            return moment.date()
+        return moment
+
+    def _code(self, currency_id) -> str:
+        key = int(currency_id)
+        if key not in self._codes:
+            currency = Currency.objects.filter(pk=key).first()
+            self._codes[key] = currency.code if currency else str(key)
+        return self._codes[key]
+
+    def taux(self, currency_id, moment) -> Decimal:
+        if self.reference is None or not currency_id or int(currency_id) == int(self.reference.pk):
+            return Decimal("1")
+        day = self.jour(moment)
+        key = (int(currency_id), day)
+        if key not in self._rates:
+            rate = currency_engine.rate_for(int(currency_id), self.reference.pk, day)
+            if rate is None:
+                code = self._code(currency_id)
+                raise BusinessRuleViolation(
+                    f"Aucun taux de change {code} → {self.reference.code} au {day.isoformat()} : "
+                    "renseignez-le dans Paramètres → Devises pour consolider le rapport dans la "
+                    f"devise de référence ({self.reference.code})."
+                )
+            self._rates[key] = Decimal(rate)
+        return self._rates[key]
+
+    def convertir(self, montant, currency_id, moment) -> Decimal:
+        return Decimal(montant or 0) * self.taux(currency_id, moment)
+
+
+def _devise_operation(currency_id, branch_currency_id, company_base_currency_id):
+    return currency_id or branch_currency_id or company_base_currency_id
 
 
 MOIS_FRANCAIS = (
@@ -163,24 +232,54 @@ def _requete_ventes(branch_ids, t0, t1):
     ).exclude(status=Sale.Status.VOIDED)
 
 
-def _section_ventes(branch_ids, t0, t1, fuseau):
+def _section_ventes(branch_ids, t0, t1, fuseau, conv: _Convertisseur):
     zone = ZoneInfo(fuseau)
     ventes = _requete_ventes(branch_ids, t0, t1)
-    agrégats = ventes.aggregate(
-        total=Coalesce(Sum("grand_total"), Decimal("0")),
-        transactions=Count("id"),
-        encaisse=Coalesce(Sum("paid_total"), Decimal("0")),
-        credit=Coalesce(Sum("credit_amount"), Decimal("0")),
-        remises=Coalesce(Sum("discount_total"), Decimal("0")),
-        taxes=Coalesce(Sum("tax_total"), Decimal("0")),
+    sale_rows = list(
+        ventes.values(
+            "id",
+            "occurred_at",
+            "currency_id",
+            "branch__currency_id",
+            "branch__company__base_currency_id",
+            "grand_total",
+            "paid_total",
+            "credit_amount",
+            "discount_total",
+            "tax_total",
+            "cashier__full_name",
+        )
     )
-    par_jour = {
-        row["jour"]: row
-        for row in ventes.annotate(jour=TruncDate("occurred_at", tzinfo=zone))
-        .values("jour")
-        .annotate(total=Sum("grand_total"), nombre=Count("id"))
-        .order_by("jour")
-    }
+    meta: dict[int, tuple[int | None, datetime]] = {}
+    total = Decimal("0")
+    encaisse = Decimal("0")
+    credit = Decimal("0")
+    remises = Decimal("0")
+    taxes = Decimal("0")
+    par_jour: dict[date, dict] = {}
+    caissiers: dict[str, dict] = {}
+    for row in sale_rows:
+        cid = _devise_operation(
+            row["currency_id"], row["branch__currency_id"], row["branch__company__base_currency_id"]
+        )
+        moment = row["occurred_at"]
+        meta[row["id"]] = (cid, moment)
+        rate = conv.taux(cid, moment)
+        grand = Decimal(row["grand_total"] or 0) * rate
+        total += grand
+        encaisse += Decimal(row["paid_total"] or 0) * rate
+        credit += Decimal(row["credit_amount"] or 0) * rate
+        remises += Decimal(row["discount_total"] or 0) * rate
+        taxes += Decimal(row["tax_total"] or 0) * rate
+        jour = conv.jour(moment)
+        bucket = par_jour.setdefault(jour, {"total": Decimal("0"), "nombre": 0})
+        bucket["total"] += grand
+        bucket["nombre"] += 1
+        nom = row["cashier__full_name"] or "—"
+        caissier = caissiers.setdefault(nom, {"total": Decimal("0"), "nombre": 0})
+        caissier["total"] += grand
+        caissier["nombre"] += 1
+
     jours = []
     curseur = t0.date()
     while curseur <= t1.date():
@@ -194,67 +293,88 @@ def _section_ventes(branch_ids, t0, t1, fuseau):
         )
         curseur += timedelta(days=1)
 
-    lignes = SaleLine.objects.filter(sale__in=ventes)
-    rayon = (
-        lignes.values("variant__product__category__name")
-        .annotate(total=Sum("line_total"), unites=Sum("quantity"))
-        .order_by("-total")
+    lignes = list(
+        SaleLine.objects.filter(sale_id__in=list(meta)).values(
+            "sale_id",
+            "variant__product__category__name",
+            "sku",
+            "product_name",
+            "line_total",
+            "quantity",
+        )
     )
-    caissiers = (
-        ventes.values("cashier__full_name")
-        .annotate(total=Sum("grand_total"), nombre=Count("id"))
-        .order_by("-total")
-    )
-    reglements = (
-        Payment.objects.filter(sale__in=ventes)
-        .values("method")
-        .annotate(total=Sum("amount"), nombre=Count("id"))
-        .order_by("-total")
-    )
-    par_produit = list(
-        lignes.values("sku", "product_name")
-        .annotate(total=Sum("line_total"), unites=Sum("quantity"))
-        .order_by("-total")
-    )
-    retours = Return.objects.filter(
+    rayon: dict[str, dict] = {}
+    produits: dict[tuple[str, str], dict] = {}
+    for row in lignes:
+        cid, moment = meta[row["sale_id"]]
+        rate = conv.taux(cid, moment)
+        montant = Decimal(row["line_total"] or 0) * rate
+        unites = Decimal(row["quantity"] or 0)
+        categorie = row["variant__product__category__name"] or "Sans rayon"
+        bucket = rayon.setdefault(categorie, {"total": Decimal("0"), "unites": Decimal("0")})
+        bucket["total"] += montant
+        bucket["unites"] += unites
+        clef = (row["sku"], row["product_name"])
+        produit = produits.setdefault(clef, {"sku": row["sku"], "product_name": row["product_name"], "total": Decimal("0"), "unites": Decimal("0")})
+        produit["total"] += montant
+        produit["unites"] += unites
+    par_produit = sorted(produits.values(), key=lambda item: -item["total"])
+
+    reglements: dict[str, dict] = {}
+    for row in Payment.objects.filter(sale_id__in=list(meta)).values("sale_id", "method", "amount"):
+        cid, moment = meta[row["sale_id"]]
+        montant = Decimal(row["amount"] or 0) * conv.taux(cid, moment)
+        bucket = reglements.setdefault(row["method"], {"total": Decimal("0"), "nombre": 0})
+        bucket["total"] += montant
+        bucket["nombre"] += 1
+
+    retours_total = Decimal("0")
+    retours_nombre = 0
+    for retour in Return.objects.filter(
         branch_id__in=branch_ids, created_at__gte=t0, created_at__lte=t1
-    ).aggregate(montant=Coalesce(Sum("refund_amount"), Decimal("0")), nombre=Count("id"))
+    ).select_related("sale__currency", "sale__branch__company__base_currency"):
+        cid = _devise_operation(
+            retour.sale.currency_id,
+            retour.sale.branch.currency_id,
+            retour.sale.branch.company.base_currency_id,
+        )
+        retours_total += conv.convertir(retour.refund_amount, cid, retour.created_at)
+        retours_nombre += 1
 
     serie = [Decimal(item["total"]) for item in jours]
     actif = sum(1 for item in serie if item > 0)
     meilleur = max(serie, default=Decimal("0"))
     jour_pic = jours[serie.index(meilleur)]["date"] if serie and meilleur > 0 else None
-    total = Decimal(agrégats["total"])
     return {
         "total": _argent(total),
-        "transactions": agrégats["transactions"],
-        "encaisse": _argent(agrégats["encaisse"]),
-        "credit_accorde": _argent(agrégats["credit"]),
-        "remises": _argent(agrégats["remises"]),
-        "taxe": _argent(agrégats["taxes"]),
+        "transactions": len(sale_rows),
+        "encaisse": _argent(encaisse),
+        "credit_accorde": _argent(credit),
+        "remises": _argent(remises),
+        "taxe": _argent(taxes),
         "moyenne_par_jour": _argent(total / actif if actif else Decimal("0")),
         "jours_actifs": actif,
         "jour_record": {"date": jour_pic, "total": _argent(meilleur)} if jour_pic else None,
         "par_jour": jours,
         "par_rayon": [
             {
-                "categorie": row["variant__product__category__name"] or "Sans rayon",
-                "total": _argent(row["total"]),
-                "unites": _parts(row["unites"]),
+                "categorie": categorie,
+                "total": _argent(valeur["total"]),
+                "unites": _parts(valeur["unites"]),
             }
-            for row in rayon
+            for categorie, valeur in sorted(rayon.items(), key=lambda item: -item[1]["total"])
         ],
         "par_caissier": [
             {
-                "nom": row["cashier__full_name"] or "—",
-                "total": _argent(row["total"]),
-                "transactions": row["nombre"],
+                "nom": nom,
+                "total": _argent(valeur["total"]),
+                "transactions": valeur["nombre"],
             }
-            for row in caissiers
+            for nom, valeur in sorted(caissiers.items(), key=lambda item: -item[1]["total"])
         ],
         "par_reglement": [
-            {"mode": row["method"], "total": _argent(row["total"]), "nombre": row["nombre"]}
-            for row in reglements
+            {"mode": mode, "total": _argent(valeur["total"]), "nombre": valeur["nombre"]}
+            for mode, valeur in sorted(reglements.items(), key=lambda item: -item[1]["total"])
         ],
         "par_produit": [
             {
@@ -267,7 +387,7 @@ def _section_ventes(branch_ids, t0, t1, fuseau):
         ],
         "produit_le_plus_vendu": _tete(par_produit, 0),
         "produit_le_moins_vendu": _tete(par_produit, -1) if len(par_produit) > 1 else None,
-        "retours": {"montant": _argent(retours["montant"]), "nombre": retours["nombre"]},
+        "retours": {"montant": _argent(retours_total), "nombre": retours_nombre},
     }
 
 
@@ -283,16 +403,29 @@ def _tete(par_produit, index):
     }
 
 
-def _couts_aux_ventes(branch_ids, t0, t1):
+def _couts_aux_ventes(branch_ids, t0, t1, conv: _Convertisseur):
     """Ce qu'ont coûté les marchandises effectivement vendues sur la période (le CMV direct)."""
-    return quantize_money(
-        SaleLine.objects.filter(sale__in=_requete_ventes(branch_ids, t0, t1)).aggregate(
-            cout=Coalesce(
-                Sum(ExpressionWrapper(F("quantity") * F("unit_cost"), output_field=DEUX_PLACES)),
-                Decimal("0"),
-            )
-        )["cout"]
-    )
+    meta = {
+        row["id"]: (
+            _devise_operation(
+                row["currency_id"], row["branch__currency_id"], row["branch__company__base_currency_id"]
+            ),
+            row["occurred_at"],
+        )
+        for row in _requete_ventes(branch_ids, t0, t1).values(
+            "id",
+            "occurred_at",
+            "currency_id",
+            "branch__currency_id",
+            "branch__company__base_currency_id",
+        )
+    }
+    total = Decimal("0")
+    for row in SaleLine.objects.filter(sale_id__in=list(meta)).values("sale_id", "quantity", "unit_cost"):
+        cid, moment = meta[row["sale_id"]]
+        cout = Decimal(row["quantity"] or 0) * Decimal(row["unit_cost"] or 0)
+        total += cout * conv.taux(cid, moment)
+    return quantize_money(total)
 
 
 def _achats_valorises(branch_ids, t0, t1):
@@ -525,18 +658,30 @@ def _etats_de_stock(branch_ids, t1, fuseau):
     }
 
 
-def _section_depenses(branch_ids, t0, t1):
+def _section_depenses(branch_ids, t0, t1, conv: _Convertisseur):
     depenses = Expense.objects.filter(branch_id__in=branch_ids, created_at__gte=t0, created_at__lte=t1)
-    lignes = list(depenses.values("category", "label", "amount", "created_at"))
+    lignes = []
+    for depense in depenses.values(
+        "category",
+        "label",
+        "amount",
+        "created_at",
+        "branch__currency_id",
+        "branch__company__base_currency_id",
+    ):
+        cid = _devise_operation(None, depense["branch__currency_id"], depense["branch__company__base_currency_id"])
+        lignes.append(
+            {**depense, "montant_reference": conv.convertir(depense["amount"], cid, depense["created_at"])}
+        )
     totaux = {}
     for depense in lignes:
         clef, libelle_famille = famille_de_depense(depense["category"], depense["label"])
         bucket = totaux.setdefault(clef, {"libelle": libelle_famille, "total": Decimal("0"), "nombre": 0})
-        bucket["total"] += Decimal(depense["amount"])
+        bucket["total"] += depense["montant_reference"]
         bucket["nombre"] += 1
     rangees = sorted(totaux.items(), key=lambda item: -item[1]["total"])
     return {
-        "total": _argent(sum((Decimal(d["amount"]) for d in lignes), Decimal("0"))),
+        "total": _argent(sum((d["montant_reference"] for d in lignes), Decimal("0"))),
         "nombre": len(lignes),
         "par_famille": [
             {"code": clef, "libelle": valeur["libelle"], "total": _argent(valeur["total"]), "nombre": valeur["nombre"]}
@@ -547,7 +692,7 @@ def _section_depenses(branch_ids, t0, t1):
                 "date": timezone.localtime(depense["created_at"]).strftime("%d/%m/%Y"),
                 "libelle": depense["label"],
                 "famille": famille_de_depense(depense["category"], depense["label"])[1],
-                "montant": _argent(depense["amount"]),
+                "montant": _argent(depense["montant_reference"]),
             }
             for depense in sorted(lignes, key=lambda d: d["created_at"], reverse=True)[:60]
         ],
@@ -653,27 +798,39 @@ def _phrases(ventes, resultat, inventaire, comparaison):
 
 
 def rapport(branch_ids, debut, fin):
-    """Rapport complet d'une période inclusive, calculé sur le périmètre de branches donné."""
+    """Rapport complet d'une période inclusive, calculé sur le périmètre de branches donné.
+
+    Tous les montants sont consolidés dans la devise de référence (devise de base de l'entreprise) :
+    chaque vente, ligne, règlement, retour et dépense est converti au taux du jour de l'opération
+    dans le fuseau du magasin.
+    """
     branch_ids = list(branch_ids)
     _controler_periode(debut, fin)
     fuseau = _fuseau(branch_ids)
+    reference = _devise_reference(branch_ids)
+    conv = _Convertisseur(reference, fuseau)
     t0, t1 = bornes(debut, fin, fuseau)
-    ventes = _section_ventes(branch_ids, t0, t1, fuseau)
-    ventes["cout_direct"] = _argent(_couts_aux_ventes(branch_ids, t0, t1))
+    ventes = _section_ventes(branch_ids, t0, t1, fuseau, conv)
+    ventes["cout_direct"] = _argent(_couts_aux_ventes(branch_ids, t0, t1, conv))
     achats = _section_achats(branch_ids, t0, t1)
     inventaire = _section_inventaire(branch_ids, t0, t1, fuseau)
-    depenses = _section_depenses(branch_ids, t0, t1)
+    depenses = _section_depenses(branch_ids, t0, t1, conv)
     compte = _resultat(ventes, achats, inventaire, depenses)
-    analyse_produits = _produits(branch_ids, t0, t1, ventes, inventaire)
+    analyse_produits = _produits(branch_ids, t0, t1, ventes, inventaire, conv)
 
     duree = (fin - debut).days + 1
     precedent_fin = debut - timedelta(days=1)
     precedent_debut = precedent_fin - timedelta(days=duree - 1)
     comparaison = _comparaison(
-        branch_ids, fuseau, compte, ventes, achats, inventaire, depenses, precedent_debut, precedent_fin
+        branch_ids, fuseau, compte, ventes, achats, inventaire, depenses, precedent_debut, precedent_fin, conv
     )
     return {
         "perimetre": {"branches": branch_ids, "fuseau": fuseau},
+        "devise_reference": (
+            {"code": reference.code, "symbol": reference.symbol, "nom": reference.name}
+            if reference is not None
+            else None
+        ),
         "periode": {"debut": debut.isoformat(), "fin": fin.isoformat(), "jours": duree},
         "genere_le": timezone.localtime().isoformat(),
         "ventes": ventes,
@@ -687,24 +844,38 @@ def rapport(branch_ids, debut, fin):
     }
 
 
-def _produits(branch_ids, t0, t1, ventes, inventaire):
+def _produits(branch_ids, t0, t1, ventes, inventaire, conv: _Convertisseur):
     """Les produits qui méritent une décision : forte marge, pertes valorisées, et les alertes de stock."""
-    lignes = (
-        SaleLine.objects.filter(sale__in=_requete_ventes(branch_ids, t0, t1))
-        .values("sku", "product_name")
-        .annotate(
-            ventes=Sum("line_total"),
-            unites=Sum("quantity"),
-            cout=Coalesce(
-                Sum(ExpressionWrapper(F("quantity") * F("unit_cost"), output_field=DEUX_PLACES)),
-                Decimal("0"),
-            ),
-        )
+    agrégats: dict[tuple[str, str], dict] = {}
+    lignes = SaleLine.objects.filter(sale__in=_requete_ventes(branch_ids, t0, t1)).values(
+        "sku",
+        "product_name",
+        "quantity",
+        "unit_cost",
+        "line_total",
+        "sale__occurred_at",
+        "sale__currency_id",
+        "sale__branch__currency_id",
+        "sale__branch__company__base_currency_id",
     )
-    forte_marge = []
     for row in lignes:
-        total = Decimal(row["ventes"] or 0)
-        cout = Decimal(row["cout"] or 0)
+        cid = _devise_operation(
+            row["sale__currency_id"],
+            row["sale__branch__currency_id"],
+            row["sale__branch__company__base_currency_id"],
+        )
+        rate = conv.taux(cid, row["sale__occurred_at"])
+        bucket = agrégats.setdefault(
+            (row["sku"], row["product_name"]),
+            {"sku": row["sku"], "product_name": row["product_name"], "ventes": Decimal("0"), "cout": Decimal("0"), "unites": Decimal("0")},
+        )
+        bucket["ventes"] += Decimal(row["line_total"] or 0) * rate
+        bucket["cout"] += Decimal(row["quantity"] or 0) * Decimal(row["unit_cost"] or 0) * rate
+        bucket["unites"] += Decimal(row["quantity"] or 0)
+    forte_marge = []
+    for row in agrégats.values():
+        total = row["ventes"]
+        cout = row["cout"]
         if total <= 0 or cout <= 0:
             continue
         marge = (total - cout) * 100 / total
@@ -729,22 +900,39 @@ def _produits(branch_ids, t0, t1, ventes, inventaire):
     }
 
 
-def _comparaison(branch_ids, fuseau, compte, ventes, achats, inventaire, depenses, precedent_debut, precedent_fin):
+def _comparaison(
+    branch_ids, fuseau, compte, ventes, achats, inventaire, depenses, precedent_debut, precedent_fin, conv: _Convertisseur
+):
     """Mêmes agrégats sur la période d'avant, pour que le gérant voie le sens de l'histoire."""
     p0, p1 = bornes(precedent_debut, precedent_fin, fuseau)
-    ventes_p = _requete_ventes(branch_ids, p0, p1).aggregate(v=Coalesce(Sum("grand_total"), Decimal("0")), n=Count("id"))
+    ventes_p_total = Decimal("0")
+    ventes_p_count = 0
+    for row in _requete_ventes(branch_ids, p0, p1).values(
+        "occurred_at",
+        "currency_id",
+        "branch__currency_id",
+        "branch__company__base_currency_id",
+        "grand_total",
+    ):
+        cid = _devise_operation(
+            row["currency_id"], row["branch__currency_id"], row["branch__company__base_currency_id"]
+        )
+        ventes_p_total += Decimal(row["grand_total"] or 0) * conv.taux(cid, row["occurred_at"])
+        ventes_p_count += 1
     achats_p = _achats_valorises(branch_ids, p0, p1)
-    depenses_p = quantize_money(
-        Expense.objects.filter(branch_id__in=branch_ids, created_at__gte=p0, created_at__lte=p1).aggregate(
-            v=Coalesce(Sum("amount"), Decimal("0"))
-        )["v"]
-    )
+    depenses_p = Decimal("0")
+    for row in Expense.objects.filter(
+        branch_id__in=branch_ids, created_at__gte=p0, created_at__lte=p1
+    ).values("amount", "created_at", "branch__currency_id", "branch__company__base_currency_id"):
+        cid = _devise_operation(None, row["branch__currency_id"], row["branch__company__base_currency_id"])
+        depenses_p += conv.convertir(row["amount"], cid, row["created_at"])
+    depenses_p = quantize_money(depenses_p)
     stock_debut_p = _valeur_stock(branch_ids, p0)["valeur"]
     stock_fin_p = _valeur_stock(branch_ids, p1)["valeur"]
     cmv_p = quantize_money(
         Decimal(stock_debut_p) + achats_p + _autres_entrees(branch_ids, p0, p1) - Decimal(stock_fin_p)
     )
-    benefice_brut_p = quantize_money(ventes_p["v"] - cmv_p)
+    benefice_brut_p = quantize_money(ventes_p_total - cmv_p)
     benefice_net_p = quantize_money(benefice_brut_p - depenses_p)
 
     def comparer(actuel, precedent):
@@ -757,7 +945,7 @@ def _comparaison(branch_ids, fuseau, compte, ventes, achats, inventaire, depense
         }
 
     tickets = Decimal(ventes["transactions"])
-    tickets_precedents = Decimal(ventes_p["n"])
+    tickets_precedents = Decimal(ventes_p_count)
     comparaison_tickets = {
         "actuel": int(tickets),
         "precedent": int(tickets_precedents),
@@ -766,7 +954,7 @@ def _comparaison(branch_ids, fuseau, compte, ventes, achats, inventaire, depense
 
     return {
         "periode_precedente": {"debut": precedent_debut.isoformat(), "fin": precedent_fin.isoformat()},
-        "ventes": comparer(ventes["total"], ventes_p["v"]),
+        "ventes": comparer(ventes["total"], ventes_p_total),
         "transactions": comparaison_tickets,
         "achats": comparer(achats["marchandises"], achats_p),
         "depenses": comparer(depenses["total"], depenses_p),

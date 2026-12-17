@@ -1,8 +1,9 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
-import { Badge, Icon, icons, cx, Button, ServerRemedy } from './ui'
+import { Badge, Icon, icons, cx, Button, Modal, ServerRemedy } from './ui'
 import { AlertsBell } from './AlertsBell'
+import { PasswordModal } from './PasswordModal'
 import { ScreenGuard } from './ScreenGuard'
 import { useAlerts } from '../lib/useAlerts'
 import { auth } from '../api/resources'
@@ -38,6 +39,8 @@ type AppState = {
   quarantined: number
   can: (...codes: string[]) => boolean
   logout: () => void
+  /** Met à jour le profil en mémoire et dans la session (ex. mot de passe temporaire levé). */
+  setUserPatch: (patch: Partial<SessionUser>) => void
 }
 
 const Ctx = createContext<AppState | null>(null)
@@ -74,8 +77,10 @@ const GROUPS: { label: string; icon: string; items: NavItem[] }[] = [
     icon: icons.truck,
     items: [
       { to: '/app/achats', label: 'Fournisseurs & achats', icon: icons.truck, codes: ['supplier.manage', 'purchase.manage'] },
+      { to: '/app/requisition', label: 'Réquisition des produits', icon: icons.list, codes: ['purchase.manage', 'report.view'] },
       { to: '/app/entrees', label: 'Entrées de stock', icon: icons.download, codes: ['purchase.manage'] },
       { to: '/app/stocks', label: 'Stocks & transferts', icon: icons.stock, codes: ['stock.view'] },
+      { to: '/app/inventaire', label: 'Inventaire tournant', icon: icons.scan, codes: ['stock.count', 'stock.quantity'] },
     ],
   },
   {
@@ -201,6 +206,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
         session.clear()
         purgeApiCache()
         void auth.logout(refresh).catch(() => undefined)
+      },
+      setUserPatch: (patch) => {
+        if (!user) return
+        const next = { ...user, ...patch }
+        session.setUser(next)
+        setUser(next)
       },
     }),
     [user, branch, theme, net, server, pendingSync],
@@ -335,10 +346,19 @@ function Sidebar() {
   )
 }
 
-function Topbar() {
+function Topbar({
+  sidebarOpen,
+  onToggleSidebar,
+  onShowShortcuts,
+}: {
+  sidebarOpen: boolean
+  onToggleSidebar: () => void
+  onShowShortcuts: () => void
+}) {
   const { branch, setBranch, user, theme, toggleTheme, net, server, pendingSync, quarantined, can, logout } = useApp()
   const navigate = useNavigate()
   const location = useLocation()
+  const [accountOpen, setAccountOpen] = useState(false)
   const title = NAV.find((n) => location.pathname.startsWith(n.to))?.label ?? 'NetPharma+'
   const [openBranches, setOpenBranches] = useState(false)
   const branches = user?.branches ?? []
@@ -355,7 +375,18 @@ function Topbar() {
   })
 
   return (
+    <>
     <header className="sticky top-0 z-30 flex flex-wrap items-center gap-2 border-b border-line bg-white px-3 py-2 sm:gap-3 sm:px-4 sm:py-2.5 dark:border-white/10 dark:bg-slate-950">
+      <button
+        type="button"
+        onClick={onToggleSidebar}
+        title={`${sidebarOpen ? 'Masquer' : 'Afficher'} le menu latéral (Ctrl+B)`}
+        aria-label={sidebarOpen ? 'Masquer le menu latéral' : 'Afficher le menu latéral'}
+        aria-pressed={!sidebarOpen}
+        className="hidden border border-slate-300 p-1.5 text-slate-500 transition hover:text-slate-800 lg:inline-flex dark:border-white/10 dark:text-slate-300"
+      >
+        <Icon path={icons.list} className="h-4 w-4" />
+      </button>
       <div className="mr-auto min-w-0">
         <h1 className="truncate text-[17px] font-semibold tracking-tight text-slate-900 dark:text-white">{title}</h1>
         <p className="hidden text-[11px] uppercase tracking-[0.08em] text-slate-500 sm:block">
@@ -430,6 +461,16 @@ function Topbar() {
       />
 
       <button
+        type="button"
+        onClick={onShowShortcuts}
+        className="border border-slate-300 px-1.5 py-1.5 font-mono text-[11px] font-semibold text-slate-500 transition hover:text-slate-800 dark:border-white/10 dark:text-slate-300"
+        title="Raccourcis clavier (F1)"
+        aria-label="Afficher les raccourcis clavier"
+      >
+        F1
+      </button>
+
+      <button
         onClick={toggleTheme}
         className="border border-slate-300 p-1.5 text-slate-500 transition hover:text-slate-800 dark:border-white/10 dark:text-slate-300"
         title={theme === 'light' ? 'Passer en thème sombre' : 'Passer en thème clair'}
@@ -438,15 +479,23 @@ function Topbar() {
       </button>
 
       <div className="flex items-center gap-2 border border-slate-300 px-2 py-1 dark:border-white/10">
-        <span className="grid h-7 w-7 place-items-center bg-slate-800 text-xs font-bold text-white dark:bg-slate-700">
-          {initials(user?.full_name ?? '')}
-        </span>
-        <div className="hidden text-left sm:block">
-          <p className="text-xs font-bold text-slate-700 dark:text-slate-200">{user?.full_name}</p>
-          <p className="text-[10px] text-slate-400">
-            {user?.is_super_admin ? 'Propriétaire' : roleLabels(user?.roles ?? []) || 'Utilisateur'}
-          </p>
-        </div>
+        <button
+          type="button"
+          onClick={() => setAccountOpen(true)}
+          className="flex items-center gap-2 text-left transition hover:opacity-80"
+          title="Mon compte — changer mon mot de passe"
+        >
+          <span className="grid h-7 w-7 place-items-center bg-slate-800 text-xs font-bold text-white dark:bg-slate-700">
+            {initials(user?.full_name ?? '')}
+          </span>
+          <span className="hidden text-left sm:block">
+            <span className="block text-xs font-bold text-slate-700 dark:text-slate-200">{user?.full_name}</span>
+            <span className="block text-[10px] text-slate-400">
+              {user?.is_super_admin ? 'Propriétaire' : roleLabels(user?.roles ?? []) || 'Utilisateur'}
+              {user?.must_change_password ? ' · mot de passe temporaire' : ''}
+            </span>
+          </span>
+        </button>
         <button
           onClick={() => {
             logout()
@@ -459,6 +508,8 @@ function Topbar() {
         </button>
       </div>
     </header>
+    <PasswordModal open={accountOpen} onClose={() => setAccountOpen(false)} />
+    </>
   )
 }
 export function MobileNav() {
@@ -645,10 +696,116 @@ function IncompatibleServerBar({ label }: { label: string }) {
   )
 }
 
+const ALT_ROUTES: Record<string, string> = {
+  p: '/app/pos',
+  d: '/app/dashboard',
+  v: '/app/ventes',
+  c: '/app/clients',
+  a: '/app/achats',
+  q: '/app/requisition',
+  e: '/app/entrees',
+  s: '/app/stocks',
+  r: '/app/rapports',
+  g: '/app/parametres',
+}
+
+const SHORTCUTS: { keys: string; label: string }[] = [
+  { keys: 'F1', label: 'Afficher ou masquer cette aide' },
+  { keys: 'F2 ou Ctrl+K', label: 'Aller à la recherche de l’écran' },
+  { keys: 'Tab / Maj+Tab', label: 'Champ ou bouton suivant / précédent' },
+  { keys: 'Entrée', label: 'Champ suivant ; valider un dialogue ou une ligne' },
+  { keys: 'Flèches', label: 'Parcourir les listes et les produits' },
+  { keys: 'Échap', label: 'Fermer une fenêtre' },
+  { keys: 'Ctrl+B', label: 'Masquer ou afficher le menu latéral' },
+  { keys: 'Alt+P', label: 'Caisse (POS)' },
+  { keys: 'Alt+D', label: 'Tableau de bord' },
+  { keys: 'Alt+V', label: 'Ventes & retours' },
+  { keys: 'Alt+C', label: 'Clients & crédit' },
+  { keys: 'Alt+A', label: 'Fournisseurs & achats' },
+  { keys: 'Alt+Q', label: 'Réquisition des produits' },
+  { keys: 'Alt+E', label: 'Entrées de stock' },
+  { keys: 'Alt+S', label: 'Stocks & transferts' },
+  { keys: 'Alt+R', label: 'Rapports' },
+  { keys: 'Alt+G', label: 'Paramètres' },
+  { keys: 'Ctrl+R (caisse)', label: 'Signaler le produit sélectionné en rupture' },
+  { keys: 'F8 (caisse)', label: 'Ouvrir l’encaissement' },
+]
+
+function focusSearch() {
+  const target =
+    document.querySelector<HTMLInputElement>('[data-shortcut-search]') ||
+    document.querySelector<HTMLInputElement>('main input[type="search"]')
+  if (target) {
+    target.focus()
+    target.select()
+  }
+}
+
 export function AppShell() {
-  const { branch, server } = useApp()
+  const { branch, user, server } = useApp()
   const location = useLocation()
+  const navigate = useNavigate()
   const mainRef = useRef<HTMLElement>(null)
+  const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const [passwordOpen, setPasswordOpen] = useState(false)
+  const [sidebarOpen, setSidebarOpen] = useState(() => {
+    try {
+      return window.localStorage.getItem('netpharma.sidebar') !== 'closed'
+    } catch {
+      return true
+    }
+  })
+  const toggleSidebar = () => {
+    setSidebarOpen((open) => {
+      const next = !open
+      try {
+        window.localStorage.setItem('netpharma.sidebar', next ? 'open' : 'closed')
+      } catch {
+        /* stockage local indisponible : le choix vit pour la session */
+      }
+      return next
+    })
+  }
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing) return
+      const target = event.target as HTMLElement | null
+      const inField =
+        !!target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      if (event.key === 'F1') {
+        event.preventDefault()
+        setShortcutsOpen((open) => !open)
+        return
+      }
+      if (
+        event.key === 'F2' ||
+        ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'k')
+      ) {
+        event.preventDefault()
+        focusSearch()
+        return
+      }
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'b') {
+        event.preventDefault()
+        toggleSidebar()
+        return
+      }
+      if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !inField) {
+        const route = ALT_ROUTES[event.key.toLowerCase()]
+        if (!route) return
+        const item = NAV.find((entry) => entry.to === route)
+        if (!item) return
+        event.preventDefault()
+        if (session.can(...item.codes)) navigate(item.to)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [navigate])
   // Changer d'écran doit rendre le haut de la page : sinon le caissier arrive au milieu d'un
   // formulaire parce que l'écran précédent était défilé.
   useEffect(() => {
@@ -663,11 +820,24 @@ export function AppShell() {
 
   return (
     <div className="flex h-full bg-paper text-slate-900 dark:bg-slate-950 dark:text-slate-100">
-      <Sidebar />
+      {sidebarOpen && <Sidebar />}
       <div className="flex min-w-0 flex-1 flex-col">
         {foreign && <IncompatibleServerBar label={foreign} />}
-        <Topbar />
+        <Topbar sidebarOpen={sidebarOpen} onToggleSidebar={toggleSidebar} onShowShortcuts={() => setShortcutsOpen(true)} />
         <MobileNav />
+        {user?.must_change_password && (
+          <div className="flex flex-wrap items-center gap-2 border-b border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 sm:px-4 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+            <Icon path={icons.alert} className="h-4 w-4 shrink-0" />
+            <span>Mot de passe temporaire : choisissez-en un personnel pour sécuriser votre compte.</span>
+            <button
+              type="button"
+              onClick={() => setPasswordOpen(true)}
+              className="underline decoration-amber-700 underline-offset-2 hover:no-underline dark:decoration-amber-300"
+            >
+              Changer mon mot de passe
+            </button>
+          </div>
+        )}
         {!branch && (
           <div className="flex items-center gap-2 bg-brand-500/15 px-4 py-2 text-xs font-semibold text-brand-800 dark:text-brand-200">
             <Icon path={icons.alert} className="h-4 w-4" />
@@ -681,6 +851,25 @@ export function AppShell() {
         </main>
         <SyncBar />
       </div>
+      <PasswordModal open={passwordOpen} onClose={() => setPasswordOpen(false)} />
+      <Modal
+        open={shortcutsOpen}
+        title="Raccourcis clavier"
+        subtitle="Tout NetPharma+ se pilote sans souris : Tab pour circuler, Entrée pour valider, flèches pour choisir."
+        width="max-w-xl"
+        onClose={() => setShortcutsOpen(false)}
+      >
+        <div className="grid gap-x-6 gap-y-1 sm:grid-cols-2">
+          {SHORTCUTS.map((shortcut) => (
+            <div key={shortcut.keys} className="flex items-start justify-between gap-3 border-b border-slate-100 py-1.5 text-xs dark:border-white/5">
+              <span className="text-slate-600 dark:text-slate-300">{shortcut.label}</span>
+              <kbd className="shrink-0 border border-slate-300 bg-slate-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-slate-700 dark:border-white/15 dark:bg-white/5 dark:text-slate-200">
+                {shortcut.keys}
+              </kbd>
+            </div>
+          ))}
+        </div>
+      </Modal>
     </div>
   )
 }

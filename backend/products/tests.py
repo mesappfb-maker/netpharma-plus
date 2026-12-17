@@ -1,6 +1,7 @@
 """Catalogue : regles metier, unicite et archivage des produits."""
 
 import io
+from datetime import date, timedelta
 from decimal import Decimal
 
 import pytest
@@ -8,6 +9,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from PIL import Image
 from rest_framework import status
 
+from inventory.models import Stock
 from products.models import Category, Product, ProductVariant
 
 pytestmark = pytest.mark.django_db
@@ -125,6 +127,21 @@ def test_le_stock_affiche_suiv_la_branche_active(login, manager, branch, branch2
     with_second = login(manager, branch2).get("/api/v1/variants/")
     assert with_first.data["results"][0]["stock"] == "100.000"
     assert with_second.data["results"][0]["stock"] == "0.000"
+
+
+def test_le_caissier_voit_la_disponibilite_sans_la_quantite_exacte(login, cashier, branch, product, variant, stocked):
+    """Le caissier lit « en stock » ou « rupture », jamais la quantité exacte."""
+    client = login(cashier, branch)
+    response = client.get("/api/v1/variants/")
+    assert response.status_code == 200
+    row = response.data["results"][0]
+    assert row["stock"] is None
+    assert row["stock_state"] == "in"
+
+    Stock.objects.filter(branch=branch, variant=variant).update(quantity=Decimal("0"))
+    empty = client.get("/api/v1/variants/").data["results"][0]
+    assert empty["stock"] is None
+    assert empty["stock_state"] == "out"
 
 
 def test_le_catalogue_se_filtre_par_unite_de_base(login, manager, branch, product):
@@ -523,3 +540,78 @@ def test_la_vignette_refuse_une_image_de_plus_de_2_mo(login, manager, branch, pr
     response = _upload_image(client, product.id, PNG_BYTES + b"\x00" * (2 * 1024 * 1024))
     assert response.status_code == status.HTTP_400_BAD_REQUEST
     assert response.data["error"]["code"] == "file_too_large"
+
+
+def test_l_historique_du_produit_retrace_arrivees_ventes_lots_et_mouvements(login, manager, branch, product, variant):
+    from cash import services as cash_services
+    from cash.models import CashRegister
+    from customers.models import Customer
+    from inventory.models import Lot, MovementType
+    from inventory.services import apply_movement
+    from sales import services as sale_services
+    from sales.models import PaymentMethod
+
+    early = Lot.objects.create(
+        company=branch.company, branch=branch, variant=variant, code="LOT-A",
+        expiry_date=date.today() + timedelta(days=10), unit_cost=Decimal("400"),
+    )
+    late = Lot.objects.create(
+        company=branch.company, branch=branch, variant=variant, code="LOT-B",
+        expiry_date=date.today() + timedelta(days=200), unit_cost=Decimal("410"),
+    )
+    apply_movement(
+        branch=branch, variant=variant, lot=early, quantity=Decimal("3"),
+        movement_type=MovementType.PURCHASE_IN, created_by=manager, reason="Achat BC-001",
+    )
+    apply_movement(
+        branch=branch, variant=variant, lot=late, quantity=Decimal("5"),
+        movement_type=MovementType.PURCHASE_IN, created_by=manager, reason="Achat BC-001",
+    )
+    product.tax = None
+    product.save(update_fields=["tax"])
+    register = CashRegister.objects.create(company=branch.company, branch=branch, name="Caisse 1", code="C1")
+    session = cash_services.open_session(register, manager, Decimal("10000"))
+    customer = Customer.objects.create(company=branch.company, name="Awa Doumbia", phone="0700112233")
+    sale, _ = sale_services.create_sale(
+        branch=branch, cashier=manager, customer=customer, register=register, session=session,
+        lines=[{"variant": variant.id, "quantity": Decimal("4"), "discount_total": Decimal("0")}],
+        payments=[{"method": PaymentMethod.CASH, "amount": Decimal("2400.00"), "tendered": Decimal("2400.00")}],
+    )
+    client = login(manager, branch)
+    response = client.get(f"/api/v1/products/{product.id}/history/")
+    assert response.status_code == 200, response.data
+    data = response.data
+    assert data["perimetre"]["branch_id"] == branch.id
+    summary = data["summary"]
+    assert summary["stock_quantity"] == "4.000"
+    assert summary["total_sold"] == "4.000"
+    assert summary["sale_count"] == 1
+    assert summary["last_sale"]["number"] == sale.number
+    assert summary["last_sale"]["customer_name"] == "Awa Doumbia"
+    assert summary["last_arrival"]["lot_code"] == "LOT-B"
+    assert summary["last_arrival"]["quantity"] == "5.000"
+    assert summary["lots_count"] == 1
+    assert summary["lots_soon"] == 0, "LOT-A est vidé, il ne compte plus comme actif"
+    assert summary["next_expiry"]["code"] == "LOT-B"
+
+    lots = {row["code"]: row for row in data["lots"]}
+    assert lots["LOT-A"]["state"] == "empty"
+    assert lots["LOT-B"]["state"] == "ok"
+    assert lots["LOT-B"]["quantity"] == "4.000"
+
+    journal = data["movements"]
+    assert journal["total"] == 4
+    first = journal["results"][0]
+    assert first["sale_number"] == sale.number
+    assert first["kind"] == "sale"
+    assert first["customer_name"] == "Awa Doumbia"
+    assert first["lot_code"] in {"LOT-A", "LOT-B"}
+
+    filtered = client.get(f"/api/v1/products/{product.id}/history/?nature=sale&variant={variant.id}")
+    assert filtered.status_code == 200, filtered.data
+    assert filtered.data["movements"]["total"] == 2
+    assert all(row["movement_type"] == "sale" for row in filtered.data["movements"]["results"])
+
+    invalid = client.get(f"/api/v1/products/{product.id}/history/?date_from=hier")
+    assert invalid.status_code == 400 or invalid.status_code == 422
+

@@ -12,6 +12,7 @@ import {
   Modal,
   Select,
   Skeleton,
+  Stat,
   Table,
   cx,
   icons,
@@ -35,6 +36,7 @@ const CUSTOMER_STATUS_LABELS: Partial<Record<Status, string>> = {
 }
 
 type Scope = 'all' | 'debt' | 'clean' | 'points'
+type TypeFilter = 'all' | 'individual' | 'company'
 type MovementKind = 'credit' | 'repay' | 'loyalty'
 type FormValues = {
   name: string
@@ -99,15 +101,6 @@ const ACCRUAL_LABELS: Record<LoyaltyEntry['accrual'], string> = {
 }
 
 const decimal = (value: string) => num(value).toFixed(2)
-
-const initials = (name: string) =>
-  name
-    .split(' ')
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((word) => word[0])
-    .join('')
-    .toUpperCase()
 
 const CREDIT_COLUMNS: Column<CreditMovement>[] = [
   {
@@ -205,39 +198,16 @@ const SALE_COLUMNS: Column<Sale>[] = [
   },
 ]
 
-const DEBTOR_COLUMNS: Column<Customer>[] = [
-  {
-    key: 'name',
-    label: 'Client',
-    cell: (c) => (
-      <div>
-        <p className="font-semibold text-slate-800 dark:text-slate-100">{c.name}</p>
-        <p className="text-[11px] text-slate-500">{c.phone || c.code}</p>
-      </div>
-    ),
-  },
-  { key: 'debt', label: 'Dû', align: 'right', cell: (c) => <span className="font-bold text-rose-600">{moneyOf(c.credit_balance)}</span> },
-  {
-    key: 'limit',
-    label: 'Plafond',
-    align: 'right',
-    cell: (c) => <span className="text-xs text-slate-500">{moneyOf(c.credit_limit)}</span>,
-  },
-  {
-    key: 'last',
-    label: 'Dernier achat',
-    align: 'right',
-    cell: (c) => <span className="text-xs text-slate-500">{c.last_purchase_at ? dateTimeLabel(c.last_purchase_at) : '—'}</span>,
-  },
-]
-
 export default function Customers() {
   const { branch, can } = useApp()
   const [query, setQuery] = useState('')
   const [search, setSearch] = useState('')
   const [scope, setScope] = useState<Scope>('all')
+  const [typeFilter, setTypeFilter] = useState<TypeFilter>('all')
   const [ordering, setOrdering] = useState('name')
   const [version, setVersion] = useState(0)
+  const [exportBusy, setExportBusy] = useState(false)
+  const [exportError, setExportError] = useState('')
 
   const [selectedId, setSelectedId] = useState<number | null>(null)
   const [movement, setMovement] = useState<MovementKind | null>(null)
@@ -271,8 +241,9 @@ export default function Customers() {
         ordering,
         debtor: scope === 'debt' ? true : scope === 'clean' ? false : undefined,
         has_points: scope === 'points' ? true : undefined,
+        customer_type: typeFilter === 'all' ? undefined : typeFilter,
       }),
-    [branchId, search, ordering, scope, version],
+    [branchId, search, ordering, scope, typeFilter, version],
     live,
   )
   const debtors = useAsync(() => customers.debtors(), [branchId, version], live)
@@ -514,25 +485,30 @@ export default function Customers() {
 
   return (
     <div className="space-y-4">
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        <Card title="Clients enregistrés">
-          <p className="px-5 pb-5 pt-1 text-2xl font-extrabold text-slate-900 dark:text-white">
-            {people.loading ? '…' : money(rows.length, { symbol: false })}
-          </p>
-        </Card>
-        <Card title="Encours des débiteurs" subtitle={`${debtorRows.length} client${debtorRows.length > 1 ? 's' : ''} à découvert`}>
-          <p className="px-5 pb-5 pt-1 text-2xl font-extrabold text-rose-600">{debtors.loading ? '…' : money(totalDebt)}</p>
-        </Card>
-        <Card title="Plafonds accordés" subtitle="Somme des plafonds des clients filtrés">
-          <p className="px-5 pb-5 pt-1 text-2xl font-extrabold text-slate-900 dark:text-white">{money(totalLimit)}</p>
-        </Card>
-        <Card title="Points fidélité" subtitle="Cumul des soldes affichés">
-          <p className="px-5 pb-5 pt-1 text-2xl font-extrabold text-brand-700 dark:text-brand-300">
-            {money(totalPoints, { symbol: false })}
-          </p>
-        </Card>
+      <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+        <Stat
+          label="Clients enregistrés"
+          value={people.loading ? '…' : money(rows.length, { symbol: false })}
+          caption={search || typeFilter !== 'all' || scope !== 'all' ? 'Selon la recherche et les filtres' : 'Entreprise entière'}
+        />
+        <Stat
+          label="Encours des débiteurs"
+          value={debtors.loading ? '…' : money(totalDebt)}
+          caption={`${debtorRows.length} client${debtorRows.length > 1 ? 's' : ''} à découvert`}
+        />
+        <Stat
+          label="Plafonds accordés"
+          value={money(totalLimit)}
+          caption="Somme des plafonds affichés"
+        />
+        <Stat
+          label="Points fidélité"
+          value={money(totalPoints, { symbol: false })}
+          caption="Cumul des soldes affichés"
+        />
       </div>
 
+      <div className="sticky top-[57px] z-20 -mx-1 space-y-2 border-b border-slate-200 bg-paper/95 px-1 py-2 backdrop-blur dark:border-white/10 dark:bg-slate-950/95">
       <div className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-[220px] flex-1">
           <Icon path={icons.search} className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -543,16 +519,15 @@ export default function Customers() {
             className="pl-10"
           />
         </div>
-        <div className="w-48">
-          <Select value={scope} onChange={(e) => setScope(e.target.value as Scope)}>
-            <option value="all">Tous les clients</option>
-            <option value="debt">Avec une dette</option>
-            <option value="clean">Sans dette</option>
-            <option value="points">Avec des points</option>
+        <div className="w-40">
+          <Select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value as TypeFilter)} aria-label="Type de client">
+            <option value="all">Tous types</option>
+            <option value="individual">Particuliers</option>
+            <option value="company">Sociétés</option>
           </Select>
         </div>
-        <div className="w-52">
-          <Select value={ordering} onChange={(e) => setOrdering(e.target.value)}>
+        <div className="w-48">
+          <Select value={ordering} onChange={(e) => setOrdering(e.target.value)} aria-label="Tri">
             {ORDERINGS.map((o) => (
               <option key={o.value} value={o.value}>
                 {o.label}
@@ -562,11 +537,25 @@ export default function Customers() {
         </div>
         <Button
           variant="outline"
-          disabled
-          title="L’exportation des clients arrive avec la prochaine version"
+          disabled={exportBusy}
+          onClick={() => {
+            setExportBusy(true)
+            setExportError('')
+            void customers
+              .exportCsv({
+                search: search || undefined,
+                ordering,
+                debtor: scope === 'debt' ? true : scope === 'clean' ? false : undefined,
+                has_points: scope === 'points' ? true : undefined,
+                customer_type: typeFilter === 'all' ? undefined : typeFilter,
+              })
+              .catch((cause) => setExportError(cause instanceof ApiError ? cause.message : 'Export impossible.'))
+              .finally(() => setExportBusy(false))
+          }}
+          title="Télécharger la liste filtrée au format CSV (Excel)"
           icon={<Icon path={icons.download} className="h-4 w-4" />}
         >
-          Exporter
+          {exportBusy ? 'Export…' : 'Exporter'}
         </Button>
         <Button
           variant="outline"
@@ -586,6 +575,33 @@ export default function Customers() {
           Nouveau client
         </Button>
       </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1.5">
+        {(
+          [
+            ['all', 'Tous'],
+            ['debt', 'Avec dette'],
+            ['clean', 'Sans dette'],
+            ['points', 'Avec points'],
+          ] as [Scope, string][]
+        ).map(([value, label]) => (
+          <button
+            key={value}
+            type="button"
+            onClick={() => setScope(value)}
+            className={cx(
+              'border px-2.5 py-1 text-[11px] font-bold transition',
+              scope === value
+                ? 'border-teal-700 bg-teal-700 text-white'
+                : 'border-slate-300 bg-white text-slate-600 hover:border-teal-600 dark:border-white/15 dark:bg-white/5 dark:text-slate-300',
+            )}
+          >
+            {label}
+          </button>
+        ))}
+        {exportError && <span className="ml-2 text-xs font-semibold text-rose-600">{exportError}</span>}
+      </div>
 
       {people.loading ? (
         <Card>
@@ -604,80 +620,94 @@ export default function Customers() {
           />
         </Card>
       ) : (
-        <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-          {rows.map((c) => {
-            const balance = num(c.credit_balance)
-            const limit = num(c.credit_limit)
-            const usage = limit > 0 ? Math.round((balance / limit) * 100) : balance > 0 ? 100 : 0
-            return (
-              <button
-                key={c.id}
-                onClick={() => setSelectedId(c.id)}
-                className={cx(
-                  'border border-slate-200 bg-white p-4 text-left transition hover:border-brand-500',
-                  'dark:border-white/10 dark:bg-slate-900',
-                )}
-              >
-                <div className="flex items-center gap-3">
-                  <span className="grid h-11 w-11 place-items-center bg-slate-800 text-sm font-bold text-white dark:bg-slate-700">
-                    {initials(c.name)}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-bold text-slate-900 dark:text-white">{c.name}</p>
-                    <p className="text-[11px] text-slate-500">{c.code || c.phone || '—'}</p>
-                  </div>
-                  {usage >= 80 ? <Badge tone="red">Crédit tendu</Badge> : balance > 0 ? <Badge tone="amber">Dette</Badge> : <Badge tone="green">À jour</Badge>}
-                </div>
-
-                <div className="mt-3 grid grid-cols-3 gap-2 text-center">
-                  <Mini label="Achats" value={moneyOf(c.total_spent)} />
-                  <Mini label="Dette" value={money(balance, { symbol: false })} tone={balance > 0 ? 'text-rose-600' : 'text-slate-500'} />
-                  <Mini label="Points" value={money(num(c.loyalty_points), { symbol: false })} tone="text-brand-700 dark:text-brand-300" />
-                </div>
-
-                <div className="mt-3">
-                  <ProgressRow
-                    label="Plafond de crédit"
-                    sub={limit > 0 ? `${usage} % utilisé` : 'Aucun plafond'}
-                    value={balance}
-                    max={limit}
-                    tone={usage >= 80 ? 'rose' : usage >= 50 ? 'amber' : 'emerald'}
-                  />
-                </div>
-                <p className="mt-1 text-[11px] text-slate-400">
-                  {c.last_purchase_at ? `Dernier achat le ${dateTimeLabel(c.last_purchase_at)}` : 'Aucun achat enregistré'}
-                </p>
-              </button>
-            )
-          })}
+        <div className="max-h-[calc(100vh-17rem)] min-h-[240px] overflow-auto border border-slate-300 bg-white dark:border-white/10 dark:bg-slate-900">
+          <table className="w-full min-w-[960px] border-collapse text-left">
+            <thead className="sticky top-0 z-10">
+              <tr className="bg-teal-800 text-[10px] font-semibold uppercase tracking-[0.07em] text-teal-50 dark:bg-teal-900">
+                <th className="w-9 border-b border-teal-950/40 px-2 py-1.5 text-center">#</th>
+                <th className="w-28 border-b border-l border-teal-950/40 px-2 py-1.5">Code</th>
+                <SortHead label="Client" field="name" ordering={ordering} onSort={setOrdering} />
+                <th className="w-24 border-b border-l border-teal-950/40 px-2 py-1.5">Type</th>
+                <th className="w-32 border-b border-l border-teal-950/40 px-2 py-1.5">Téléphone</th>
+                <SortHead label="Crédit dû" field="credit_balance" ordering={ordering} onSort={setOrdering} right />
+                <SortHead label="Plafond" field="credit_limit" ordering={ordering} onSort={setOrdering} right />
+                <th className="w-24 border-b border-l border-teal-950/40 px-2 py-1.5 text-right">Utilisation</th>
+                <SortHead label="Dernier achat" field="last_purchase_at" ordering={ordering} onSort={setOrdering} />
+                <th className="w-24 border-b border-l border-teal-950/40 px-2 py-1.5">État</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((c, index) => {
+                const balance = num(c.credit_balance)
+                const limit = num(c.credit_limit)
+                const usage = limit > 0 ? Math.round((balance / limit) * 100) : balance > 0 ? 100 : 0
+                return (
+                  <tr
+                    key={c.id}
+                    onClick={() => setSelectedId(c.id)}
+                    title="Cliquer pour ouvrir la fiche client"
+                    className={cx(
+                      'cursor-pointer border-b border-slate-200 text-xs odd:bg-white even:bg-slate-50/70 hover:bg-teal-50 dark:border-white/10 dark:odd:bg-slate-900 dark:even:bg-slate-900/60 dark:hover:bg-teal-900/20',
+                      balance > 0 && 'text-slate-800 dark:text-slate-100',
+                    )}
+                  >
+                    <td className="px-2 py-1.5 text-center font-mono text-[10px] text-slate-400">{index + 1}</td>
+                    <td className="border-l border-slate-100 px-2 py-1.5 font-mono text-[11px] text-slate-600 dark:border-white/5 dark:text-slate-300">
+                      {c.code || '—'}
+                    </td>
+                    <td className="max-w-[260px] border-l border-slate-100 px-2 py-1.5 dark:border-white/5">
+                      <p className="truncate font-bold text-slate-800 dark:text-slate-100">{c.name}</p>
+                      <p className="truncate text-[10px] text-slate-500">{[c.area, c.city].filter(Boolean).join(' · ') || '—'}</p>
+                    </td>
+                    <td className="border-l border-slate-100 px-2 py-1.5 dark:border-white/5">
+                      <span className="text-[11px] text-slate-600 dark:text-slate-300">
+                        {c.customer_type === 'company' ? 'Société' : 'Particulier'}
+                      </span>
+                    </td>
+                    <td className="border-l border-slate-100 px-2 py-1.5 font-mono text-[11px] text-slate-600 dark:border-white/5 dark:text-slate-300">
+                      {c.phone || '—'}
+                    </td>
+                    <td className="border-l border-slate-100 px-2 py-1.5 text-right font-mono dark:border-white/5">
+                      {balance > 0 ? (
+                        <span className="font-bold text-rose-600 dark:text-rose-400">{moneyOf(c.credit_balance)}</span>
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
+                    </td>
+                    <td className="border-l border-slate-100 px-2 py-1.5 text-right font-mono text-[11px] text-slate-600 dark:border-white/5 dark:text-slate-300">
+                      {limit > 0 ? moneyOf(c.credit_limit) : '—'}
+                    </td>
+                    <td className="border-l border-slate-100 px-2 py-1.5 dark:border-white/5">
+                      <div className="flex items-center justify-end gap-1.5">
+                        <div className="h-1.5 w-14 overflow-hidden bg-slate-200 dark:bg-white/10">
+                          <div
+                            className={cx('h-full', usage >= 80 ? 'bg-rose-500' : usage >= 50 ? 'bg-amber-500' : 'bg-teal-600')}
+                            style={{ width: `${Math.min(100, usage)}%` }}
+                          />
+                        </div>
+                        <span className="w-9 text-right font-mono text-[10px] text-slate-500">{limit > 0 ? `${usage} %` : '—'}</span>
+                      </div>
+                    </td>
+                    <td className="border-l border-slate-100 whitespace-nowrap px-2 py-1.5 text-[11px] text-slate-500 dark:border-white/5">
+                      {c.last_purchase_at ? dateTimeLabel(c.last_purchase_at) : '—'}
+                    </td>
+                    <td className="border-l border-slate-100 px-2 py-1.5 dark:border-white/5">
+                      {usage >= 80 && limit > 0 ? (
+                        <Badge tone="red">Crédit tendu</Badge>
+                      ) : balance > 0 ? (
+                        <Badge tone="amber">Dette</Badge>
+                      ) : (
+                        <Badge tone="green">À jour</Badge>
+                      )}
+                    </td>
+                  </tr>
+                )
+              })}
+            </tbody>
+          </table>
         </div>
       )}
 
-      <Card
-        title="Créances en cours"
-        subtitle="Soldes des clients à découvert, les plus élevés en premier"
-        action={
-          debtors.data && debtors.data.length > 0 ? (
-            <Badge tone="red">{money(totalDebt)}</Badge>
-          ) : (
-            <Badge tone="green">Aucune créance</Badge>
-          )
-        }
-      >
-        {debtors.loading ? (
-          <Skeleton rows={3} />
-        ) : debtors.error ? (
-          <ErrorState message={debtors.error} onRetry={debtors.refetch} />
-        ) : (
-          <Table
-            columns={DEBTOR_COLUMNS}
-            rows={debtorRows}
-            rowKey={(c) => c.id}
-            onRowClick={(c) => setSelectedId(c.id)}
-            empty={<Empty title="Aucun client à découvert" hint="Toutes les créances sont soldées." />}
-          />
-        )}
-      </Card>
 
       <Modal
         open={selectedId !== null}
@@ -743,7 +773,7 @@ export default function Customers() {
         ) : customer ? (
           <div className="space-y-4">
             {(creditMut.error || repayMut.error || loyaltyMut.error || archiveMut.error) && (
-              <p className="rounded-xl bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-700 dark:text-rose-300">
+              <p className="border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-300">
                 {creditMut.error ?? repayMut.error ?? loyaltyMut.error ?? archiveMut.error}
               </p>
             )}
@@ -755,7 +785,7 @@ export default function Customers() {
               <Info label="Fidélité" value={`${customer.loyalty_points.toLocaleString('fr-FR')} pts`} />
             </div>
 
-            <div className="rounded-2xl border border-slate-200 p-4 dark:border-white/10">
+            <div className="border border-slate-200 p-3.5 dark:border-white/10">
               <p className="text-xs font-bold uppercase tracking-wide text-slate-400">Crédit client</p>
               <div className="mt-2">
                 <ProgressRow
@@ -771,7 +801,7 @@ export default function Customers() {
               </p>
             </div>
 
-            <div className="rounded-2xl border border-slate-200 p-4 dark:border-white/10">
+            <div className="border border-slate-200 p-3.5 dark:border-white/10">
               <p className="text-xs font-bold uppercase tracking-wide text-slate-400">Statistiques de vente</p>
               <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
                 {stats === null
@@ -1090,12 +1120,33 @@ export default function Customers() {
   )
 }
 
-function Mini({ label, value, tone }: { label: string; value: string; tone?: string }) {
+function SortHead({
+  label,
+  field,
+  ordering,
+  onSort,
+  right,
+}: {
+  label: string
+  field: string
+  ordering: string
+  onSort: (value: string) => void
+  right?: boolean
+}) {
+  const active = ordering === field || ordering === `-${field}`
+  const desc = ordering === `-${field}`
   return (
-    <div className="rounded-xl bg-slate-50 py-2 dark:bg-white/5">
-      <p className="text-[10px] uppercase tracking-wide text-slate-400">{label}</p>
-      <p className={cx('text-sm font-bold', tone ?? 'text-slate-800 dark:text-slate-100')}>{value}</p>
-    </div>
+    <th className={cx('border-b border-l border-teal-950/40 px-2 py-1.5', right && 'text-right')}>
+      <button
+        type="button"
+        onClick={() => onSort(active ? (desc ? field : `-${field}`) : field)}
+        className="inline-flex items-center gap-1 uppercase tracking-[0.07em] hover:text-white"
+        title={`Trier par ${label.toLowerCase()}`}
+      >
+        {label}
+        <span className={cx('text-[8px]', active ? 'text-teal-100' : 'text-teal-400/60')}>{active ? (desc ? '▼' : '▲') : '↕'}</span>
+      </button>
+    </th>
   )
 }
 

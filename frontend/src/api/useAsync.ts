@@ -44,7 +44,13 @@ export function useAsync<T>(loader: (signal: AbortSignal) => Promise<T>, deps: u
 
   useEffect(() => {
     if (!enabled) return
+    // subscribe rappelle immédiatement l'état courant : ne réagir qu'aux vrais retours en ligne.
+    let first = true
     return network.subscribe((state) => {
+      if (first) {
+        first = false
+        return
+      }
       if (state === 'online') setNonce((value) => value + 1)
     })
   }, [enabled])

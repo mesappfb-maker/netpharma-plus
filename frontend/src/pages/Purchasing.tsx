@@ -21,9 +21,11 @@ import {
 import type { Column } from '../components/ui'
 import { useApp } from '../components/AppShell'
 import { CsvImport } from '../components/CsvImport'
+import { InvoicePrintOverlay } from '../components/Invoice'
+import { PurchaseOrderDocument } from '../components/PurchaseOrderDocument'
 import { ApiError } from '../api/client'
 import { products, purchases } from '../api/resources'
-import type { BranchBrief, ProductVariant, PurchaseOrder, Supplier } from '../api/types'
+import type { BranchBrief, ProductVariant, PurchaseOrder, PurchaseOrderDocument as OrderDocument, Supplier } from '../api/types'
 import { useAsync, useMutation } from '../api/useAsync'
 import { dateLabel, money, moneyOf, num, personLabel, qtyOf } from '../lib/format'
 import { mediaUrl } from '../lib/media'
@@ -214,6 +216,36 @@ export default function Purchasing() {
   })
 
   const [orderActionError, setOrderActionError] = useState('')
+  const [orderDoc, setOrderDoc] = useState<OrderDocument | null>(null)
+  const [docOrderId, setDocOrderId] = useState<number | null>(null)
+  const [orderingId, setOrderingId] = useState<number | null>(null)
+
+  async function printOrder(order: PurchaseOrder) {
+    if (docOrderId !== null) return
+    setOrderActionError('')
+    setDocOrderId(order.id)
+    try {
+      setOrderDoc(await purchases.document(order.id))
+    } catch (cause) {
+      setOrderActionError(cause instanceof ApiError ? cause.message : 'Pièce du bon indisponible.')
+    } finally {
+      setDocOrderId(null)
+    }
+  }
+
+  async function confirmOrder(order: PurchaseOrder) {
+    if (orderingId !== null) return
+    setOrderActionError('')
+    setOrderingId(order.id)
+    try {
+      await purchases.markOrdered(order.id)
+      ordersView.refetch()
+    } catch (cause) {
+      setOrderActionError(cause instanceof ApiError ? cause.message : 'Passage en commandé impossible.')
+    } finally {
+      setOrderingId(null)
+    }
+  }
 
   const cancel = useMutation(async (id: number) => {
     // Le serveur annule par statut (jamais de suppression) et refuse une commande déjà réceptionnée.
@@ -349,6 +381,26 @@ export default function Purchasing() {
         const cancellable = order.status !== 'received' && order.status !== 'cancelled'
         return (
           <div className="flex justify-end gap-1.5">
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={docOrderId === order.id}
+              title="Aperçu et impression du bon de commande (A4)"
+              onClick={() => void printOrder(order)}
+            >
+              {docOrderId === order.id ? '…' : 'Imprimer'}
+            </Button>
+            {order.status === 'draft' && mayPurchase && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={orderingId === order.id}
+                title="Passer le brouillon au statut « commandée » : l’engagement auprès du fournisseur est inscrit au journal d’audit"
+                onClick={() => void confirmOrder(order)}
+              >
+                {orderingId === order.id ? 'Envoi…' : 'Commander'}
+              </Button>
+            )}
             <Button
               size="sm"
               variant={receivable && mayReceive ? 'success' : 'secondary'}
@@ -744,6 +796,11 @@ export default function Purchasing() {
           })
         }}
       />
+      {orderDoc && (
+        <InvoicePrintOverlay intro="Bon de commande — aperçu avant impression." onClose={() => setOrderDoc(null)}>
+          <PurchaseOrderDocument doc={orderDoc} />
+        </InvoicePrintOverlay>
+      )}
     </div>
   )
 }

@@ -15,6 +15,7 @@ export type BranchBrief = {
 export type SessionUser = {
   id: number
   email: string | null
+  username?: string
   login_identifier: string
   full_name: string
   phone: string

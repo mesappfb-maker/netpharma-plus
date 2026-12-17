@@ -3,6 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { moneyOf, num, qtyOf } from '../lib/format'
 import { mediaUrl } from '../lib/media'
 import { Button, Icon, Select, icons } from './ui'
+import { CompanyIdentity } from './CompanyIdentity'
 import type { InvoicePayload } from '../api/types'
 
 export type { InvoicePayload }
@@ -99,24 +100,14 @@ export function InvoiceDocument({ payload }: { payload: InvoicePayload }) {
   return (
     <div className="mx-auto w-full max-w-[760px] bg-white px-10 py-9 text-slate-800 print:max-w-none print:p-0">
       <div className="flex items-start justify-between gap-8">
-        <div className="flex items-start gap-4">
-          {payload.company_logo ? (
-            <img src={mediaUrl(payload.company_logo)} alt="" className="h-14 w-14 border border-slate-200 object-contain p-1" />
-          ) : (
-            <span className="grid h-14 w-14 place-items-center border border-brand-800 bg-brand-800 font-mono text-lg font-semibold text-white">
-              {(payload.company || '?').slice(0, 2).toUpperCase()}
-            </span>
-          )}
-          <div className="leading-5">
-            <p className="text-[17px] font-semibold tracking-tight text-slate-900">{payload.company}</p>
-            {payload.company_legal_name && <p className="text-[11px] text-slate-500">{payload.company_legal_name}</p>}
-            {headOffice && <p className="text-[11px] text-slate-500">{headOffice}</p>}
-            <p className="text-[11px] text-slate-500">
-              {[payload.company_phone && `Tél. ${payload.company_phone}`, payload.company_email].filter(Boolean).join(' · ')}
-            </p>
-            {payload.company_tax_id && <p className="text-[11px] text-slate-500">NIF / RCCM : {payload.company_tax_id}</p>}
-          </div>
-        </div>
+        <CompanyIdentity
+          company={payload.company}
+          legalName={payload.company_legal_name}
+          addressLine={headOffice}
+          contactLine={[payload.company_phone && `Tél. ${payload.company_phone}`, payload.company_email].filter(Boolean).join(' · ')}
+          taxId={payload.company_tax_id}
+          logo={payload.company_logo}
+        />
         <div className="shrink-0 text-right">
           <p className="text-[10px] font-semibold uppercase tracking-[0.28em] text-slate-400">Facture</p>
           <p className="mt-1 font-mono text-[15px] font-semibold text-slate-900">{payload.number}</p>
@@ -336,18 +327,49 @@ function InvoiceTicket({ payload, width }: { payload: InvoicePayload; width: str
       </div>
 
       <div className="mt-2 space-y-0.5 text-[10px]">
-        {payload.payments.map((payment, index) => (
-          <div key={index} className="flex justify-between gap-2">
-            <span>{PAYMENT_LABELS[payment.method] ?? payment.method}</span>
-            <span className="tabular-nums">{moneyOf(payment.amount)}</span>
-          </div>
-        ))}
-        {num(payload.change_total) > 0 && (
-          <div className="flex justify-between gap-2">
-            <span>Monnaie rendue</span>
-            <span className="tabular-nums">{moneyOf(payload.change_total)}</span>
-          </div>
-        )}
+        {payload.payments.map((payment, index) => {
+          const foreign =
+            payment.currency && payload.currency && payment.currency !== payload.currency && num(payment.amount_original ?? '0') > 0
+          return (
+            <div key={index} className="flex justify-between gap-2">
+              <span>
+                {PAYMENT_LABELS[payment.method] ?? payment.method}
+                {foreign ? ` (${moneyOf(payment.amount_original ?? '0')} ${payment.currency})` : ''}
+              </span>
+              <span className="tabular-nums">{moneyOf(payment.amount)}</span>
+            </div>
+          )
+        })}
+        {num(payload.change_total) > 0 &&
+          (() => {
+            const foreignChange = payload.payments.find(
+              (payment) =>
+                payment.change_currency &&
+                payload.currency &&
+                payment.change_currency !== payload.currency &&
+                num(payment.change_original ?? '0') > 0,
+            )
+            if (foreignChange) {
+              return (
+                <>
+                  <div className="flex justify-between gap-2">
+                    <span>Monnaie rendue ({foreignChange.change_currency})</span>
+                    <span className="tabular-nums">{moneyOf(foreignChange.change_original ?? '0')}</span>
+                  </div>
+                  <div className="flex justify-between gap-2 text-slate-500">
+                    <span>Soit</span>
+                    <span className="tabular-nums">{moneyOf(payload.change_total)}</span>
+                  </div>
+                </>
+              )
+            }
+            return (
+              <div className="flex justify-between gap-2">
+                <span>Monnaie rendue</span>
+                <span className="tabular-nums">{moneyOf(payload.change_total)}</span>
+              </div>
+            )
+          })()}
         {num(payload.credit_amount) > 0 && (
           <div className="flex justify-between gap-2 font-semibold">
             <span>Dû par le client</span>
@@ -358,6 +380,16 @@ function InvoiceTicket({ payload, width }: { payload: InvoicePayload; width: str
 
       {payload.points_earned > 0 && (
         <p className="mt-1 text-[10px] font-semibold">+{payload.points_earned} points de fidélité</p>
+      )}
+
+      {payload.verify_qr && (
+        <div className="mt-2 border-t border-dashed border-slate-400 pt-2 text-center">
+          <img src={payload.verify_qr} alt="QR de vérification du ticket" className="mx-auto h-28 w-28" />
+          <p className="mt-0.5 text-[9px] font-semibold text-slate-700">Scanner pour vérifier l’authenticité</p>
+          {payload.verify_url && (
+            <p className="break-all text-[8px] text-slate-500">{payload.verify_url}</p>
+          )}
+        </div>
       )}
 
       <div className="mt-2 border-t border-dashed border-slate-400 pt-1 text-center text-[10px]">

@@ -629,3 +629,110 @@ def test_la_reinitialisation_refuse_un_mot_de_passe_trop_court(login, super_admi
     response = client.post(f"/api/v1/users/{cashier.id}/reset_password/", {"password": "court"}, format="json")
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY, response.content
     assert "password" in str(response.data)
+
+
+def test_un_membre_peut_se_connecter_avec_son_nom_d_utilisateur(
+    login, super_admin, api, branch, cashier, django_capture_on_commit_callbacks
+):
+    client = login(super_admin, branch)
+    role = cashier.role_assignments.get().role
+    with django_capture_on_commit_callbacks(execute=True):
+        response = _member(client, branch, role, username="cherie.k", phone="+243 81 999 00 11")
+    assert response.status_code == status.HTTP_201_CREATED, response.content
+    assert response.data["username"] == "cherie.k"
+    created = User.objects.get(username="cherie.k")
+    created.set_password("Pass#2026-test")
+    created.save(update_fields=["password"])
+    for typed in ["cherie.k", "CHERIE.K"]:
+        logged = api.post("/api/v1/auth/login/", {"identifier": typed, "password": "Pass#2026-test"}, format="json")
+        assert logged.status_code == status.HTTP_200_OK, (typed, logged.content)
+        assert logged.data["user"]["username"] == "cherie.k"
+
+
+def test_le_nom_d_utilisateur_est_unique_et_valide(login, super_admin, branch, cashier):
+    client = login(super_admin, branch)
+    role = cashier.role_assignments.get().role
+    first = _member(client, branch, role, username="cherie.k", phone="+243 81 999 00 11")
+    assert first.status_code == status.HTTP_201_CREATED, first.content
+    duplicate = _member(client, branch, role, username="Cherie.K", phone="+243 81 999 00 12")
+    assert duplicate.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY, duplicate.content
+    assert "déjà pris" in _error_on(duplicate, "username")
+    invalid = _member(client, branch, role, username="chérie k!", phone="+243 81 999 00 13")
+    assert invalid.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY, invalid.content
+    assert "caractères" in _error_on(invalid, "username")
+
+
+def test_le_proprietaire_reinitialise_son_mot_de_passe_avec_son_code_pin(api, login, super_admin, cashier):
+    super_admin.set_pin("2468")
+    super_admin.save(update_fields=["pin_hash", "pin_updated_at"])
+    client = login(super_admin)
+    too_short = api.post(
+        "/api/v1/auth/password/reset-pin/",
+        {"identifier": super_admin.email, "pin": "2468", "new_password": "court"},
+        format="json",
+    )
+    assert too_short.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY, too_short.content
+    assert "new_password" in str(too_short.data)
+
+    for identifier, pin in [(super_admin.email, "0000"), (cashier.email, "1357")]:
+        refused = api.post(
+            "/api/v1/auth/password/reset-pin/",
+            {"identifier": identifier, "pin": pin, "new_password": "Nouveau#2026-test"},
+            format="json",
+        )
+        assert refused.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY, refused.content
+        assert "incorrect" in str(refused.data).lower()
+
+    done = api.post(
+        "/api/v1/auth/password/reset-pin/",
+        {"identifier": super_admin.email, "pin": "2468", "new_password": "Nouveau#2026-test"},
+        format="json",
+    )
+    assert done.status_code == status.HTTP_200_OK, done.content
+    assert client.get("/api/v1/auth/me/").status_code == 401, "les sessions ouvertes tombent avec l'ancien mot de passe"
+    old = api.post(
+        "/api/v1/auth/login/", {"identifier": super_admin.email, "password": "Pass#2026-test"}, format="json"
+    )
+    assert old.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
+    fresh = api.post(
+        "/api/v1/auth/login/",
+        {"identifier": super_admin.email, "password": "Nouveau#2026-test"},
+        format="json",
+    )
+    assert fresh.status_code == status.HTTP_200_OK, fresh.content
+    assert fresh.data["user"]["must_change_password"] is False
+
+
+def test_le_proprietaire_revoque_les_mots_de_passe_des_autres_comptes(
+    login, api, super_admin, manager, cashier, branch
+):
+    cashier_client = login(cashier, branch)
+    client = login(super_admin, branch)
+    response = client.post("/api/v1/users/revoke-passwords/", {}, format="json")
+    assert response.status_code == status.HTTP_200_OK, response.content
+    assert response.data["count"] == 2
+    ids = {item["id"] for item in response.data["results"]}
+    assert ids == {manager.id, cashier.id}
+
+    super_admin.refresh_from_db()
+    assert super_admin.check_password("Pass#2026-test"), "le propriétaire garde son propre mot de passe"
+    assert cashier_client.get("/api/v1/auth/me/").status_code == 401, "la session du caissier est révoquée"
+
+    for member in (manager, cashier):
+        member.refresh_from_db()
+        assert member.must_change_password is True
+        assert not member.check_password("Pass#2026-test")
+        issued = next(item for item in response.data["results"] if item["id"] == member.id)
+        logged = api.post(
+            "/api/v1/auth/login/",
+            {"identifier": member.login_identifier, "password": issued["temporary_password"]},
+            format="json",
+        )
+        assert logged.status_code == status.HTTP_200_OK, logged.content
+        assert logged.data["user"]["must_change_password"] is True
+
+
+def test_un_caissier_ne_peut_pas_revoquer_les_mots_de_passe(login, cashier, branch):
+    client = login(cashier, branch)
+    response = client.post("/api/v1/users/revoke-passwords/", {}, format="json")
+    assert response.status_code == status.HTTP_403_FORBIDDEN, response.content

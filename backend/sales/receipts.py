@@ -75,7 +75,43 @@ def line_label(line):
     return name or variant or "Article"
 
 
-def build_ticket(sale, width=32, escpos=False):
+def _expiry_label(value):
+    return value.strftime("%m/%Y") if value else ""
+
+
+def _lot_lines(line):
+    return list(line.lot_lines.all())
+
+
+def verify_path(sale):
+    token = (sale.verification_token or "").strip()
+    return f"/verif/{token}/" if token else ""
+
+
+def verify_url(sale, request=None):
+    """Adresse publique du QR de vérification (page SPA en ancre + jeton du ticket)."""
+    token = (sale.verification_token or "").strip()
+    if not token:
+        return ""
+    path = verify_path(sale)
+    if request is None:
+        return path
+    origin = request.build_absolute_uri("/").rstrip("/")
+    return f"{origin}/#{path}"
+
+
+def _qr_data_uri(url):
+    if not url:
+        return None
+    try:
+        from core.remote_access import qr_data_uri
+
+        return qr_data_uri(url)
+    except Exception:
+        return None
+
+
+def build_ticket(sale, width=32, escpos=False, request=None):
     """Thermal receipt of a sale; `escpos=True` embeds the printer control bytes."""
 
     def style(text, bold=False, center=False):
@@ -104,6 +140,19 @@ def build_ticket(sale, width=32, escpos=False):
             lines.append(part if index else _row(part, _money(line.line_total), width))
         if line.discount_total:
             lines.append(_row("   remise", f"-{_money(line.discount_total)}", width))
+        lot_lines = _lot_lines(line)
+        for lot_line in lot_lines:
+            parts = []
+            if len(lot_lines) > 1:
+                qty_lot = f"{lot_line.quantity.normalize():f}"
+                parts.append(f"{qty_lot} ×")
+            if lot_line.code:
+                parts.append(f"Lot {lot_line.code}")
+            expiry = _expiry_label(lot_line.expiry_date)
+            if expiry:
+                parts.append(f"Péremption {expiry}")
+            if parts:
+                lines.extend(_wrapped("   " + " · ".join(parts), width))
 
     lines.append(style("-" * width))
     lines.append(_row("Sous-total", _money(sale.subtotal), width))
@@ -120,11 +169,35 @@ def build_ticket(sale, width=32, escpos=False):
         lines.append(_row("TVA", _money(sale.tax_total), width))
     lines.append(style(_row("TOTAL", _money(sale.grand_total), width), bold=True))
     for payment in sale.payments.all():
-        lines.append(_row(payment.get_method_display(), _money(payment.amount), width))
+        label = payment.get_method_display()
+        if payment.currency_id and sale.currency_id and payment.currency_id != sale.currency_id:
+            label = f"{label} ({_money(payment.amount_original)} {payment.currency.code})"
+        lines.append(_row(label, _money(payment.amount), width))
         if payment.reference:
             lines.append(_row("   réf", payment.reference, width))
     if sale.change_total:
-        lines.append(_row("Monnaie rendue", _money(sale.change_total), width))
+        foreign_change = next(
+            (
+                payment
+                for payment in sale.payments.all()
+                if payment.change > 0
+                and payment.change_currency_id
+                and sale.currency_id
+                and payment.change_currency_id != sale.currency_id
+            ),
+            None,
+        )
+        if foreign_change is not None:
+            lines.append(
+                _row(
+                    f"Monnaie ({foreign_change.change_currency.code})",
+                    _money(foreign_change.change_original),
+                    width,
+                )
+            )
+            lines.append(_row("Monnaie rendue", _money(sale.change_total), width))
+        else:
+            lines.append(_row("Monnaie rendue", _money(sale.change_total), width))
     if sale.credit_amount:
         lines.append(_row("Dû par le client", _money(sale.credit_amount), width))
     lines.append(style("-" * width))
@@ -133,17 +206,21 @@ def build_ticket(sale, width=32, escpos=False):
     if sale.status != sale.Status.COMPLETED:
         lines.append(style(f"** {sale.get_status_display().upper()} **", bold=True, center=True))
     lines.append(style("Merci de votre visite", center=True))
+    target = verify_url(sale, request=request)
+    if target:
+        lines.extend(_wrapped(f"Vérifier : {target}", width))
     body = "\n".join(lines)
     if not escpos:
         return body
     return INIT + body + "\n\n" + FEED_TWO + CUT
 
 
-def ticket_payload(sale):
+def ticket_payload(sale, request=None):
     """Structured ticket for the browser print driver and the offline queue."""
     company = sale.company
     branch = sale.branch
     approval = sale.approvals.order_by("-created_at").first()
+    target = verify_url(sale, request=request)
     return {
         "number": sale.number,
         "date": sale.occurred_at.isoformat(),
@@ -177,6 +254,14 @@ def ticket_payload(sale):
                 "tax_rate": str(line.tax_rate),
                 "tax": str(line.tax_amount),
                 "total": str(line.line_total),
+                "lots": [
+                    {
+                        "code": lot_line.code,
+                        "expiry_date": lot_line.expiry_date.isoformat() if lot_line.expiry_date else None,
+                        "quantity": str(lot_line.quantity),
+                    }
+                    for lot_line in line.lot_lines.all()
+                ],
             }
             for line in sale.lines.all()
         ],
@@ -200,10 +285,25 @@ def ticket_payload(sale):
         "change_total": str(sale.change_total),
         "credit_amount": str(sale.credit_amount),
         "payments": [
-            {"method": payment.method, "amount": str(payment.amount), "reference": payment.reference}
+            {
+                "method": payment.method,
+                "amount": str(payment.amount),
+                "reference": payment.reference,
+                "currency": payment.currency.code if payment.currency_id else "",
+                "exchange_rate": str(payment.exchange_rate),
+                "amount_original": str(payment.amount_original),
+                "tendered_original": str(payment.tendered_original),
+                "change_currency": payment.change_currency.code if payment.change_currency_id else "",
+                "change_rate": str(payment.change_rate),
+                "change_original": str(payment.change_original),
+            }
             for payment in sale.payments.all()
         ],
         "points_earned": sale.points_earned,
         "points_redeemed": sale.points_redeemed,
         "status": sale.status,
+        "verification_token": sale.verification_token or "",
+        "verify_path": verify_path(sale),
+        "verify_url": target,
+        "verify_qr": _qr_data_uri(target),
     }

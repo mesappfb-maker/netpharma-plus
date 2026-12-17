@@ -1,10 +1,12 @@
 """API des ventes : encaissement, annulation, ticket, retours et paniers en attente."""
 
 from django.core.exceptions import PermissionDenied
+from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
+from rest_framework.throttling import ScopedRateThrottle
 from rest_framework.views import APIView
 
 from audit.models import AuditAction
@@ -18,8 +20,8 @@ from core.models import SystemSetting, quantize_money
 from core.pagination import DefaultPagination
 from core.permissions import IsActiveUser, RolePermission, ScopedDataAccess, has_permission_code
 from sales import services
-from sales.filters import PaymentFilter, PendingBasketFilter, ReturnFilter, SaleFilter
-from sales.models import Payment, PendingBasket, Return, Sale
+from sales.filters import PaymentFilter, PendingBasketFilter, ProformaFilter, ReturnFilter, SaleFilter
+from sales.models import Payment, PendingBasket, Proforma, Return, Sale
 from sales.receipts import build_ticket, ticket_payload
 from sales.serializers import (
     DiscountApprovalInputSerializer,
@@ -27,6 +29,7 @@ from sales.serializers import (
     PaymentSerializer,
     PendingBasketSerializer,
     PosRulesInputSerializer,
+    ProformaSerializer,
     ReturnCreateSerializer,
     ReturnSerializer,
     SaleCreateSerializer,
@@ -132,6 +135,12 @@ class SaleViewSet(BranchSelectionMixin, ScopedQuerysetMixin, CSVExportMixin, vie
             if basket is None:
                 raise BusinessRuleViolation("Panier en attente introuvable pour cette branche.")
             services.convert_basket(basket, sale, request.user, request=request)
+        proforma_id = request.data.get("proforma")
+        if proforma_id:
+            proforma = Proforma.objects.filter(pk=proforma_id, branch=branch).first()
+            if proforma is None:
+                raise BusinessRuleViolation("Proforma introuvable pour cette branche.")
+            services.convert_proforma(proforma, sale, request.user, request=request)
 
         output = SaleSerializer(sale, context={"request": request}).data
         return Response(output, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
@@ -161,7 +170,49 @@ class SaleViewSet(BranchSelectionMixin, ScopedQuerysetMixin, CSVExportMixin, vie
     def ticket(self, request, pk=None):
         """Receipt ready for a thermal printer: ESC/POS bytes plus a plain text fallback."""
         sale = self.get_object()
-        return Response({"text": build_ticket(sale), "escpos_base64": _escpos_base64(sale), "payload": ticket_payload(sale)})
+        return Response(
+            {
+                "text": build_ticket(sale, request=request),
+                "escpos_base64": _escpos_base64(sale, request=request),
+                "payload": ticket_payload(sale, request=request),
+            }
+        )
+
+
+class VerifySaleView(APIView):
+    """Contrôle public d'un ticket par son jeton QR : aucune donnée client n'est exposée."""
+
+    permission_classes = [AllowAny]
+    throttle_classes = [ScopedRateThrottle]
+    throttle_scope = "verification"
+
+    def get(self, request, token):
+        from django.shortcuts import get_object_or_404
+
+        if not isinstance(token, str) or len(token) > 64 or not token.replace("-", "").isalnum():
+            return Response({"detail": "Ticket introuvable."}, status=status.HTTP_404_NOT_FOUND)
+        sale = get_object_or_404(
+            Sale.objects.select_related("company", "branch", "currency"),
+            verification_token=token,
+        )
+        voided = sale.status == Sale.Status.VOIDED
+        return Response(
+            {
+                "valid": sale.status == Sale.Status.COMPLETED,
+                "status": sale.status,
+                "status_label": sale.get_status_display(),
+                "voided": voided,
+                "voided_at": sale.voided_at.isoformat() if sale.voided_at else None,
+                "number": sale.number,
+                "date": sale.occurred_at.isoformat(),
+                "total": str(sale.grand_total),
+                "currency": sale.currency.code if sale.currency_id else "",
+                "currency_symbol": sale.currency.symbol if sale.currency_id else "",
+                "company": sale.company.name,
+                "branch": sale.branch.name,
+                "checked_at": timezone.now().isoformat(),
+            }
+        )
 
 
 def _register_model():
@@ -176,10 +227,10 @@ def _session_model():
     return CashSession
 
 
-def _escpos_base64(sale):
+def _escpos_base64(sale, request=None):
     import base64
 
-    return base64.b64encode(build_ticket(sale, escpos=True).encode("utf-8", "replace")).decode("ascii")
+    return base64.b64encode(build_ticket(sale, escpos=True, request=request).encode("utf-8", "replace")).decode("ascii")
 
 
 class ReturnViewSet(BranchSelectionMixin, ScopedQuerysetMixin, viewsets.ModelViewSet):
@@ -239,17 +290,35 @@ class PendingBasketViewSet(BranchSelectionMixin, AuditedModelMixin, ScopedQuerys
     audit_model_label = "PendingBasket"
 
     def perform_create(self, serializer):
+        from django.db import transaction
+
         branch = self.pick_branch(serializer.validated_data["branch"].id)
         customer_id = self.request.data.get("customer")
         register = self.pick_scoped(_register_model(), self.request.data.get("register"), branch, "Tiroir")
-        return serializer.save(
-            branch=branch,
-            company=branch.company,
-            register=register,
-            held_by=self.request.user,
-            customer=self.pick_customer(customer_id, branch),
-            total_preview=self.preview_total(branch, serializer.validated_data.get("lines", [])),
-        )
+        with transaction.atomic():
+            number = services.next_pending_number(branch)
+            label = (serializer.validated_data.get("label") or "").strip() or f"Client {number}"
+            return serializer.save(
+                branch=branch,
+                company=branch.company,
+                register=register,
+                held_by=self.request.user,
+                customer=self.pick_customer(customer_id, branch),
+                number=number,
+                label=label,
+                total_preview=self.preview_total(branch, serializer.validated_data.get("lines", [])),
+            )
+
+    def perform_update(self, serializer):
+        from django.db import transaction
+
+        branch = serializer.instance.branch
+        customer_id = self.request.data.get("customer", serializer.instance.customer_id)
+        with transaction.atomic():
+            serializer.save(
+                customer=self.pick_customer(customer_id, branch),
+                total_preview=self.preview_total(branch, serializer.validated_data.get("lines", serializer.instance.lines)),
+            )
 
     def pick_customer(self, customer_id, branch):
         if customer_id in (None, ""):
@@ -286,6 +355,64 @@ class PendingBasketViewSet(BranchSelectionMixin, AuditedModelMixin, ScopedQuerys
 
     def perform_destroy(self, instance):
         services.discard_basket(instance, self.request.user, request=self.request)
+
+
+class ProformaViewSet(BranchSelectionMixin, AuditedModelMixin, ScopedQuerysetMixin, viewsets.ModelViewSet):
+    """Proformas du point de vente : création depuis le panier, impression, conversion en facture."""
+
+    serializer_class = ProformaSerializer
+    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission, ScopedDataAccess]
+    required_permissions = {"GET": pc.SALE_VIEW, "*": pc.SALE_CREATE}
+    queryset = Proforma.objects.select_related("branch", "company", "customer", "created_by", "sale", "register").order_by("-created_at")
+    filterset_class = ProformaFilter
+    search_fields = ["number", "customer__name", "notes"]
+    ordering_fields = ["created_at", "total", "number"]
+    pagination_class = DefaultPagination
+    scope_field = "branch_id"
+    audit_model_label = "Proforma"
+
+    def perform_create(self, serializer):
+        branch = self.pick_branch(serializer.validated_data["branch"].id)
+        customer_id = self.request.data.get("customer")
+        register = self.pick_scoped(_register_model(), self.request.data.get("register"), branch, "Tiroir")
+        from django.db import transaction
+
+        lines, total = services.build_proforma_lines(branch, serializer.validated_data.get("lines", []))
+        with transaction.atomic():
+            number = services.next_proforma_number(branch)
+            proforma = serializer.save(
+                branch=branch,
+                company=branch.company,
+                register=register,
+                customer=self._pick_customer(customer_id, branch),
+                created_by=self.request.user,
+                number=number,
+                lines=lines,
+                total=total,
+            )
+        record_audit(
+            request=self.request,
+            user=self.request.user,
+            action=AuditAction.CREATE,
+            company=branch.company,
+            branch=branch,
+            model_name="Proforma",
+            object_id=proforma.pk,
+            reason=f"Proforma {proforma.number} établi",
+            changes={"total": str(total), "lines": len(lines)},
+        )
+        return proforma
+
+    def _pick_customer(self, customer_id, branch):
+        if customer_id in (None, ""):
+            return None
+        from customers.models import Customer
+
+        return Customer.objects.filter(pk=customer_id, company_id=branch.company_id).first()
+
+    def perform_destroy(self, instance):
+        if instance.status == Proforma.Status.OPEN:
+            services.cancel_proforma(instance, self.request.user, request=self.request)
 
 
 class PaymentViewSet(ScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):

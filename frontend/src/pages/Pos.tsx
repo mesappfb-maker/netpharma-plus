@@ -3,12 +3,13 @@ import { useNavigate } from 'react-router-dom'
 import { Badge, Button, Empty, ErrorState, Field, Icon, Input, Modal, Select, Skeleton, cx, icons } from '../components/ui'
 import { useApp } from '../components/AppShell'
 import { InvoiceDocument, InvoicePrintOverlay } from '../components/Invoice'
+import { CompanyIdentity } from '../components/CompanyIdentity'
 import { ApiError } from '../api/client'
-import { cash, customers as customersApi, platform, products, sales } from '../api/resources'
+import { cash, customers as customersApi, platform, products, purchases, sales } from '../api/resources'
 import type { DiscountApproval } from '../api/resources'
-import type { CashRegister, CashSession, Customer, PendingBasket, ProductVariant, Sale, SaleTicket } from '../api/types'
+import type { CashRegister, CashSession, Customer, PendingBasket, ProductVariant, Proforma, ProformaDocument as ProformaDoc, Sale, SaleTicket } from '../api/types'
 import { useAsync, useMutation } from '../api/useAsync'
-import { CURRENCY, money, moneyOf, num, plural, qty, qtyOf } from '../lib/format'
+import { CURRENCY, dateTimeLabel, money, moneyOf, num, plural, qty, qtyOf } from '../lib/format'
 import { mediaUrl } from '../lib/media'
 import { unitShort } from '../lib/units'
 
@@ -28,6 +29,8 @@ type Item = {
   barcode: string
   price: number
   stock: number | null
+  /** Disponibilité sans la quantité exacte (caissier) : rupture, en stock ou stock non suivi. */
+  stockState: 'untracked' | 'in' | 'out' | null
   minStock: number
   unit: string
   category: number | null
@@ -36,7 +39,21 @@ type Item = {
 
 type CartLine = { variantId: number; name: string; sku: string; price: number; quantity: number; discount: number; stock: number | null; unit: string }
 
-type Part = { id: number; method: Method; amount: number; tendered?: number; operator?: string; reference?: string; card_last4?: string }
+type Part = {
+  id: number
+  method: Method
+  /** Montant dans la devise du paiement (devise du ticket sauf espèces remises en devise étrangère). */
+  amount: number
+  /** Équivalent imputé sur le total du ticket, dans la devise de la vente. */
+  amountInSale: number
+  tendered?: number
+  currency?: string
+  change_currency?: string
+  exchange_rate?: number
+  operator?: string
+  reference?: string
+  card_last4?: string
+}
 
 const METHODS = [
   { key: 'cash', label: 'Espèces', icon: icons.cash },
@@ -50,8 +67,78 @@ type Method = (typeof METHODS)[number]['key']
 
 const labelOf = (method: Method) => METHODS.find((m) => m.key === method)?.label ?? method
 
+const OPERATORS = [
+  { key: 'orange', label: 'Orange Money' },
+  { key: 'mpesa', label: 'M-Pesa' },
+  { key: 'airtel', label: 'Airtel Money' },
+  { key: 'mtn', label: 'MTN MoMo' },
+  { key: 'wave', label: 'Wave' },
+  { key: 'moov', label: 'Moov Money' },
+] as const
+
+const operatorLabel = (key?: string) => (key ? OPERATORS.find((o) => o.key === key)?.label ?? key : '')
+
+/** Colonnes redimensionnables de la liste produits (largeurs mémorisées dans le navigateur). */
+type ColKey = 'sku' | 'name' | 'category' | 'stock' | 'price'
+const COL_MIN: Record<ColKey, number> = { sku: 60, name: 120, category: 60, stock: 60, price: 70 }
+const COL_DEFAULT: Record<ColKey, number> = { sku: 110, name: 320, category: 130, stock: 90, price: 110 }
+
+function loadColWidths(): Record<ColKey, number> {
+  const base = { ...COL_DEFAULT }
+  try {
+    const saved = JSON.parse(localStorage.getItem('pos.colWidths') ?? '{}') as Partial<Record<ColKey, number>>
+    for (const key of Object.keys(base) as ColKey[]) {
+      const width = Number(saved[key])
+      if (width > 0) base[key] = Math.max(COL_MIN[key], Math.round(width))
+    }
+  } catch {
+    // stockage illisible : largeurs par défaut
+  }
+  return base
+}
+
+type ColFilters = { sku: string; name: string; category: string; stock: string; price: string }
+const EMPTY_FILTERS: ColFilters = { sku: '', name: '', category: '', stock: '', price: '' }
+
+/** Filtre numérique façon tableur : « 5 », « =5 », « >5 », « >=5 », « <5 », « <=5 ». */
+function matchNumberFilter(value: number | null, raw: string): boolean {
+  const text = raw.trim().replace(',', '.')
+  if (!text) return true
+  if (value === null || !Number.isFinite(value)) return false
+  const match = text.match(/^(>=|<=|>|<|=)?\s*(-?\d+(?:\.\d+)?)$/)
+  if (!match) return true
+  const target = Number(match[2])
+  switch (match[1]) {
+    case '>':
+      return value > target
+    case '>=':
+      return value >= target
+    case '<':
+      return value < target
+    case '<=':
+      return value <= target
+    default:
+      return Math.abs(value - target) < 1e-9
+  }
+}
+
+const filterInput =
+  'h-6 w-full min-w-0 border border-teal-600/50 bg-white px-1 text-[11px] font-medium text-slate-800 placeholder:text-slate-400 focus:border-teal-300 focus:outline-none dark:bg-slate-800 dark:text-slate-100'
+
+/** Navigation clavier de proche en proche dans le catalogue (lignes ou vignettes). */
+function movePosFocus(current: HTMLElement, delta: number) {
+  const scope = current.closest('[data-pos-catalog]')
+  if (!scope) return
+  const items = Array.from(scope.querySelectorAll<HTMLElement>('[data-pos-item]'))
+  const index = items.indexOf(current)
+  const next = items[index + delta]
+  if (next) next.focus()
+}
+
 export default function Pos() {
   const { branch, user, net, can, server } = useApp()
+  // Seuls les rôles autorisés lisent la quantité exacte ; le caissier ne voit que disponible/rupture.
+  const showStockQty = can('stock.quantity')
   // Le poste peut être branché sur un port repris par un autre logiciel : encaisser là ferait
   // croire au ticket qu'il est enregistré. La caisse s'arrête avant d'encaisser.
   const foreignServer = Boolean(server && server.reachable && !server.ours)
@@ -68,14 +155,23 @@ export default function Pos() {
   const [approval, setApproval] = useState<DiscountApproval | null>(null)
   const [ticketOf, setTicketOf] = useState<Sale | null>(null)
   const [parkedId, setParkedId] = useState<number | null>(null)
+  const [proformaId, setProformaId] = useState<number | null>(null)
+  const [proformaLabel, setProformaLabel] = useState('')
+  const [proformaOpen, setProformaOpen] = useState(false)
   const [notice, setNotice] = useState('')
-  const [view, setView] = useState<'grid' | 'list'>('grid')
+  const [view, setView] = useState<'grid' | 'list'>('list')
   const [quickClientOpen, setQuickClientOpen] = useState(false)
   const [cartW, setCartW] = useState(() => {
     const saved = Number(localStorage.getItem('pos.cartWidth'))
     return saved > 0 ? clampCart(saved) : CART_DEFAULT
   })
   const resizeDrag = useRef<{ startX: number; startW: number; width: number } | null>(null)
+  const [selectedVariantId, setSelectedVariantId] = useState<number | null>(null)
+  const [ruptureFor, setRuptureFor] = useState<Item | null>(null)
+  const [colWidths, setColWidths] = useState<Record<ColKey, number>>(loadColWidths)
+  const colDrag = useRef<{ key: ColKey; startX: number; startW: number; width: number } | null>(null)
+  const [filters, setFilters] = useState<ColFilters>(EMPTY_FILTERS)
+  const [proformaPrint, setProformaPrint] = useState<ProformaDoc | null>(null)
 
   const catalog = useAsync(
     async () => {
@@ -89,7 +185,10 @@ export default function Pos() {
             sku: v.sku,
             barcode: v.barcode,
             price: num(v.price),
-            stock: p.track_stock ? num(v.stock ?? '0') : null,
+            stock: p.track_stock ? (v.stock === null ? null : num(v.stock)) : null,
+            stockState: !p.track_stock
+              ? 'untracked'
+              : v.stock_state ?? (v.stock === null ? null : num(v.stock) > 0 ? 'in' : 'out'),
             minStock: num(v.min_stock || p.min_stock),
             unit: p.base_unit,
             category: v.category ?? p.category,
@@ -112,15 +211,54 @@ export default function Pos() {
   const mayManageTill = can('cash.manage')
   const mayCloseAnyTill = can('cash.close')
   const freeRegisters = (till.data?.registers ?? []).filter((r) => !r.is_open)
+  const occupiedRegister = (till.data?.registers ?? []).find((r) => r.is_open && r.open_session)
   const mayOpenTill = mayShift || mayManageTill
   const mayCloseOwnTill =
     openSession !== null && (mayCloseAnyTill || (mayShift && openSession.opened_by === user?.id))
   const [tillMode, setTillMode] = useState<'open' | 'close' | null>(null)
+
+  // La caisse du jour s'ouvre seule dès l'arrivée sur la caisse, avec le fond réglé sur le tiroir.
+  // Si un autre compte occupe déjà le tiroir, le serveur refuse : on affiche qui doit le clôturer.
+  const autoOpenKey = useRef('')
+  useEffect(() => {
+    if (!branch || till.loading || !till.data || openSession) return
+    if (!mayOpenTill || net !== 'online' || freeRegisters.length === 0) return
+    const key = `${branch.id}:${user?.id ?? 0}`
+    if (autoOpenKey.current === key) return
+    autoOpenKey.current = key
+    const register = freeRegisters[0]
+    void cash
+      .open({ register: register.id })
+      .then(() => {
+        setNotice(`Caisse ${register.name} ouverte automatiquement — vous pouvez encaisser.`)
+        till.refetch()
+      })
+      .catch((cause) => {
+        setNotice(
+          cause instanceof ApiError
+            ? cause.details?.[0]?.message || cause.message
+            : 'L’ouverture automatique de la caisse a échoué.',
+        )
+        till.refetch()
+      })
+  }, [branch, till, openSession, mayOpenTill, net, freeRegisters, user?.id])
   const clientList = useAsync(() => customersApi.list({ ordering: 'name' }), [branch?.id])
   const parked = useAsync(() => sales.baskets({ status: 'open' }), [branch?.id])
+  const proformas = useAsync(() => sales.proformas({ status: 'open', ordering: '-created_at' }), [branch?.id])
   const rules = useAsync(() => platform.posRules(), [branch?.id], Boolean(branch))
 
   const customer = customerId === 'none' ? undefined : clientList.data?.find((c) => c.id === customerId)
+  const categoryNames = useMemo(
+    () => new Map((catalog.data?.cats ?? []).map((c) => [c.id, c.name])),
+    [catalog.data],
+  )
+  const catCounts = useMemo(() => {
+    const counts = new Map<number, number>()
+    for (const item of catalog.data?.items ?? []) {
+      if (item.category !== null) counts.set(item.category, (counts.get(item.category) ?? 0) + 1)
+    }
+    return counts
+  }, [catalog.data])
 
   const list = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -128,6 +266,31 @@ export default function Pos() {
       .filter((i) => (cat === 'all' ? true : i.category === cat))
       .filter((i) => (!q ? true : i.name.toLowerCase().includes(q) || i.sku.toLowerCase().includes(q) || i.barcode.includes(q)))
   }, [catalog.data, cat, query])
+
+  const filtersActive = Object.values(filters).some((v) => v.trim() !== '')
+  const tableList = useMemo(() => {
+    if (!filtersActive) return list
+    const fSku = filters.sku.trim().toLowerCase()
+    const fName = filters.name.trim().toLowerCase()
+    const fCat = filters.category.trim().toLowerCase()
+    return list.filter((i) => {
+      if (fSku && !i.sku.toLowerCase().includes(fSku)) return false
+      if (fName && !`${i.name} ${i.barcode}`.toLowerCase().includes(fName)) return false
+      if (fCat) {
+        const label = (i.category === null ? '—' : categoryNames.get(i.category) ?? '—').toLowerCase()
+        if (!label.includes(fCat)) return false
+      }
+      if (showStockQty && !matchNumberFilter(i.stock, filters.stock)) return false
+      if (!matchNumberFilter(i.price, filters.price)) return false
+      return true
+    })
+  }, [list, filters, filtersActive, categoryNames, showStockQty])
+  const visibleList = view === 'list' ? tableList : list
+  const selectedItem = useMemo(
+    () => (catalog.data?.items ?? []).find((i) => i.variant.id === selectedVariantId) ?? null,
+    [catalog.data, selectedVariantId],
+  )
+  const colTotal = 36 + 44 + (Object.keys(COL_MIN) as ColKey[]).reduce((s, key) => s + colWidths[key], 0)
 
   const gross = lines.reduce((s, l) => s + l.price * l.quantity, 0)
   const discounts = lines.reduce((s, l) => s + l.discount, 0)
@@ -160,6 +323,14 @@ export default function Pos() {
         enough
           ? `Stock insuffisant (${qtyOf(item.stock)} ${unitShort(item.unit)} en stock) — votre compte autorise la sortie en négatif.`
           : `Stock insuffisant : ${qtyOf(item.stock)} ${unitShort(item.unit)} en stock en caisse pour « ${item.name} ».`,
+      )
+      if (!enough) return
+    } else if (item.stock === null && item.stockState === 'out') {
+      const enough = can('stock.allow_negative')
+      setNotice(
+        enough
+          ? `Rupture de stock pour « ${item.name} » — votre compte autorise la sortie en négatif.`
+          : `Rupture de stock : « ${item.name} » n’est pas disponible.`,
       )
       if (!enough) return
     } else {
@@ -199,6 +370,8 @@ export default function Pos() {
     setLines([])
     setPoints(0)
     setParkedId(null)
+    setProformaId(null)
+    setProformaLabel('')
     setApproval(null)
     setNotice('')
   }
@@ -214,7 +387,7 @@ export default function Pos() {
   function moveResize(event: React.PointerEvent<HTMLSpanElement>) {
     const drag = resizeDrag.current
     if (!drag) return
-    drag.width = clampCart(drag.startW + drag.startX - event.clientX)
+    drag.width = clampCart(drag.startW + event.clientX - drag.startX)
     setCartW(drag.width)
   }
 
@@ -225,6 +398,73 @@ export default function Pos() {
     document.body.style.userSelect = ''
     document.body.style.cursor = ''
     localStorage.setItem('pos.cartWidth', String(drag.width))
+  }
+
+  function startColResize(event: React.PointerEvent<HTMLSpanElement>, key: ColKey) {
+    event.preventDefault()
+    event.stopPropagation()
+    colDrag.current = { key, startX: event.clientX, startW: colWidths[key], width: colWidths[key] }
+    event.currentTarget.setPointerCapture(event.pointerId)
+    document.body.style.userSelect = 'none'
+    document.body.style.cursor = 'col-resize'
+  }
+
+  function moveColResize(event: React.PointerEvent<HTMLSpanElement>) {
+    const drag = colDrag.current
+    if (!drag) return
+    drag.width = Math.max(COL_MIN[drag.key], Math.round(drag.startW + event.clientX - drag.startX))
+    setColWidths((prev) => ({ ...prev, [drag.key]: drag.width }))
+  }
+
+  function endColResize() {
+    const drag = colDrag.current
+    if (!drag) return
+    colDrag.current = null
+    document.body.style.userSelect = ''
+    document.body.style.cursor = ''
+    setColWidths((prev) => {
+      localStorage.setItem('pos.colWidths', JSON.stringify(prev))
+      return prev
+    })
+  }
+
+  // Ctrl+R sur le produit sélectionné : noter une rupture demandée au comptoir. F8 : passer à l'encaissement.
+  useEffect(() => {
+    function onKey(event: KeyboardEvent) {
+      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'r') {
+        const modalOpen =
+          payOpen || scanOpen || holdOpen || discountOpen || proformaOpen || quickClientOpen || Boolean(ticketOf) ||
+          Boolean(tillMode) || Boolean(ruptureFor) || Boolean(proformaPrint)
+        if (modalOpen || !selectedItem) return
+        event.preventDefault()
+        setRuptureFor(selectedItem)
+        return
+      }
+      if (event.key === 'F8') {
+        event.preventDefault()
+        if (payOpen || ruptureFor || proformaPrint) return
+        if (lines.length && can('sale.create') && approvalCovers && !foreignServer) setPayOpen(true)
+      }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
+
+  async function createProformaFromCart() {
+    const created = await sales.createProforma({
+      lines: lines.map((l) => ({
+        variant: l.variantId,
+        quantity: String(l.quantity),
+        discount_total: l.discount ? String(l.discount) : undefined,
+      })),
+      customer: customerId === 'none' ? null : customerId,
+    })
+    setProformaId(created.id)
+    setProformaLabel(created.number)
+    proformas.refetch()
+    setPayOpen(false)
+    setProformaPrint(created.document)
+    setNotice(`Proforma ${created.number} établi depuis le panier — le panier reste chargé pour le convertir en facture à l’encaissement.`)
   }
 
   const sale = useMutation(async (parts: Part[]) => {
@@ -239,6 +479,8 @@ export default function Pos() {
         method: p.method,
         amount: String(p.amount),
         tendered: p.tendered === undefined ? undefined : String(p.tendered),
+        currency: p.currency,
+        change_currency: p.change_currency,
         operator: p.operator,
         reference: p.reference,
         card_last4: p.card_last4,
@@ -248,6 +490,7 @@ export default function Pos() {
       register: openSession?.register ?? null,
       points_redeemed: points || undefined,
       basket: parkedId ?? undefined,
+      proforma: proformaId ?? undefined,
       idempotency_key: idempotency,
       client_reference: idempotency.slice(0, 8),
       occurred_at: new Date().toISOString(),
@@ -263,6 +506,8 @@ export default function Pos() {
     setTicketOf(result)
     clearCart()
     setPayOpen(false)
+    parked.refetch()
+    proformas.refetch()
     // Le tiroir vient de grossir : le caissier doit le voir tout de suite, sinon il compte faux ce soir.
     till.refetch()
   })
@@ -277,56 +522,99 @@ export default function Pos() {
 
   return (
     <div
-      className="grid gap-4 min-[1200px]:grid-cols-[minmax(0,1fr)_var(--cart-w)]"
+      className="grid gap-4 min-[1200px]:h-full min-[1200px]:min-h-0 min-[1200px]:grid-cols-[var(--cart-w)_minmax(0,1fr)]"
       style={{ '--cart-w': `${cartW}px` } as React.CSSProperties}
     >
       {/* Catalogue */}
-      <section className="space-y-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-[240px] flex-1">
-            <Icon path={icons.search} className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <Input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Rechercher un produit, un SKU, un code-barres…"
-              className="pl-10"
-              data-enter-ignore
-            />
-          </div>
-          <div className="flex overflow-hidden border border-slate-200 dark:border-white/15" role="group" aria-label="Affichage du catalogue">
-            <button
-              type="button"
-              title="Vue grille — vignettes"
-              onClick={() => setView('grid')}
-              className={cx(
-                'grid h-11 w-11 place-items-center transition',
-                view === 'grid' ? 'bg-brand-700 text-white' : 'bg-white text-slate-500 hover:bg-slate-50 dark:bg-white/5 dark:text-slate-300 dark:hover:bg-white/10',
-              )}
+      <section className="flex min-h-0 min-w-0 flex-col gap-3 min-[1200px]:order-2" data-pos-catalog>
+        <div className="sticky top-0 z-20 -mx-1 shrink-0 space-y-2 border-b border-slate-200 bg-paper/95 px-1 pb-2 pt-1 backdrop-blur min-[1200px]:static min-[1200px]:z-auto dark:border-white/10 dark:bg-slate-950/95">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[220px] flex-1">
+              <Icon path={icons.search} className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <Input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                placeholder="Rechercher un produit, un SKU, un code-barres…"
+                className="pl-10"
+                data-shortcut-search
+                data-enter-ignore
+              />
+            </div>
+            <div className="flex overflow-hidden border border-slate-300 dark:border-white/15" role="group" aria-label="Affichage du catalogue">
+              <button
+                type="button"
+                title="Vue grille — vignettes"
+                onClick={() => setView('grid')}
+                className={cx(
+                  'grid h-11 w-11 place-items-center transition',
+                  view === 'grid' ? 'bg-teal-800 text-white' : 'bg-white text-slate-500 hover:bg-slate-50 dark:bg-white/5 dark:text-slate-300 dark:hover:bg-white/10',
+                )}
+              >
+                <Icon path={icons.grid} className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                title="Vue liste compacte — tableau dense"
+                onClick={() => setView('list')}
+                className={cx(
+                  'grid h-11 w-11 place-items-center transition',
+                  view === 'list' ? 'bg-teal-800 text-white' : 'bg-white text-slate-500 hover:bg-slate-50 dark:bg-white/5 dark:text-slate-300 dark:hover:bg-white/10',
+                )}
+              >
+                <Icon path={icons.list} className="h-4 w-4" />
+              </button>
+            </div>
+            <Button variant="outline" icon={<Icon path={icons.scan} className="h-4 w-4" />} onClick={() => setScanOpen(true)}>
+              Scanner
+            </Button>
+            <Button
+              variant="outline"
+              icon={<Icon path={icons.clock} className="h-4 w-4" />}
+              onClick={() => setHoldOpen(true)}
             >
-              <Icon path={icons.grid} className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              title="Vue liste — lignes compactes avec vignettes"
-              onClick={() => setView('list')}
-              className={cx(
-                'grid h-11 w-11 place-items-center transition',
-                view === 'list' ? 'bg-brand-700 text-white' : 'bg-white text-slate-500 hover:bg-slate-50 dark:bg-white/5 dark:text-slate-300 dark:hover:bg-white/10',
-              )}
+              En attente{parked.data?.length ? ` (${parked.data.length})` : ''}
+            </Button>
+            <Button
+              variant="outline"
+              icon={<Icon path={icons.receipt} className="h-4 w-4" />}
+              onClick={() => setProformaOpen(true)}
             >
-              <Icon path={icons.list} className="h-4 w-4" />
-            </button>
+              Proforma{proformas.data?.length ? ` (${proformas.data.length})` : ''}
+            </Button>
+            <span
+              className="hidden text-[10px] font-semibold leading-tight text-slate-400 xl:inline"
+              title="Sélectionnez un produit (flèches ou clic) puis Ctrl+R pour signaler une rupture. F8 ouvre l’encaissement."
+            >
+              Ctrl+R rupture · F8 encaisser
+            </span>
           </div>
-          <Button variant="outline" icon={<Icon path={icons.scan} className="h-4 w-4" />} onClick={() => setScanOpen(true)}>
-            Scanner
-          </Button>
-          <Button
-            variant="outline"
-            icon={<Icon path={icons.clock} className="h-4 w-4" />}
-            onClick={() => setHoldOpen(true)}
-          >
-            En attente{parked.data?.length ? ` (${parked.data.length})` : ''}
-          </Button>
+          {catalog.data && (
+            <div className="flex flex-wrap items-center gap-2">
+              <label
+                htmlFor="pos-category"
+                className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400"
+              >
+                Rayon
+              </label>
+              <Select
+                id="pos-category"
+                value={cat === 'all' ? 'all' : String(cat)}
+                onChange={(e) => setCat(e.target.value === 'all' ? 'all' : Number(e.target.value))}
+                className="h-9 w-auto min-w-[220px] py-1 text-xs"
+              >
+                <option value="all">Tous les rayons ({catalog.data.items.length})</option>
+                {catalog.data.cats.map((c) => {
+                  const count = catCounts.get(c.id) ?? 0
+                  if (!count) return null
+                  return (
+                    <option key={c.id} value={c.id}>
+                      {c.name} ({count})
+                    </option>
+                  )
+                })}
+              </Select>
+            </div>
+          )}
         </div>
 
         {catalog.error ? (
@@ -335,51 +623,59 @@ export default function Pos() {
           </div>
         ) : catalog.loading && !catalog.data ? (
           <div className="border border-slate-200 bg-white dark:border-white/10 dark:bg-slate-900">
-            <Skeleton rows={6} />
+            <Skeleton rows={8} />
           </div>
         ) : (
           <>
-            <div className="flex flex-wrap gap-2">
-              <Chip active={cat === 'all'} onClick={() => setCat('all')}>
-                Tout ({catalog.data?.items.length ?? 0})
-              </Chip>
-              {(catalog.data?.cats ?? []).map((c) => {
-                const count = (catalog.data?.items ?? []).filter((i) => i.category === c.id).length
-                if (!count) return null
-                return (
-                  <Chip key={c.id} active={cat === c.id} onClick={() => setCat(c.id)}>
-                    {c.name} ({count})
-                  </Chip>
-                )
-              })}
-            </div>
-
             {notice && (
-              <p className="shake flex items-start gap-2 rounded-2xl bg-amber-50 px-4 py-3 text-xs font-semibold text-amber-800 dark:bg-amber-500/15 dark:text-amber-200">
+              <p className="shake flex items-start gap-2 border border-amber-300/70 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-200">
                 <Icon path={icons.alert} className="mt-0.5 h-4 w-4 shrink-0" />
                 {notice}
               </p>
             )}
 
-            {list.length === 0 ? (
+            {visibleList.length === 0 ? (
               <div className="border border-dashed border-slate-300 py-16 text-center dark:border-white/15">
                 <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">Aucun produit trouvé</p>
                 <p className="mt-1 text-xs text-slate-500">
                   {catalog.data?.items.length
-                    ? 'Modifiez la recherche ou changez de catégorie.'
+                    ? filtersActive && view === 'list'
+                      ? 'Aucun produit ne correspond aux filtres de colonnes.'
+                      : 'Modifiez la recherche ou changez de catégorie.'
                     : `Aucune variante active vendable sur ${branch.name}.`}
                 </p>
+                {filtersActive && view === 'list' && (
+                  <Button size="sm" variant="secondary" className="mt-3" onClick={() => setFilters(EMPTY_FILTERS)}>
+                    Effacer les filtres
+                  </Button>
+                )}
               </div>
             ) : view === 'grid' ? (
-              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 2xl:grid-cols-4">
+              <div className="grid auto-rows-max grid-cols-2 gap-3 sm:grid-cols-3 min-[1200px]:min-h-0 min-[1200px]:flex-1 min-[1200px]:content-start min-[1200px]:overflow-y-auto 2xl:grid-cols-4">
                 {list.map((p) => (
                   <button
                     key={p.variant.id}
-                    onClick={() => push(p)}
+                    data-pos-item
+                    data-variant-id={p.variant.id}
+                    onClick={() => {
+                      setSelectedVariantId(p.variant.id)
+                      push(p)
+                    }}
+                    onFocus={() => setSelectedVariantId(p.variant.id)}
+                    onMouseEnter={() => setSelectedVariantId(p.variant.id)}
+                    onKeyDown={(event) => {
+                      if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                        event.preventDefault()
+                        movePosFocus(event.currentTarget, event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : -1)
+                      }
+                    }}
+                    title="Entrée : ajouter au panier · Ctrl+R : signaler une rupture"
                     className={cx(
-                      'touch-btn flex flex-col items-start gap-1 border bg-white p-3 text-left transition hover:border-brand-500 active:scale-[0.98]',
+                      'touch-btn flex flex-col items-start gap-1 border bg-white p-3 text-left transition hover:border-teal-600 active:scale-[0.98]',
                       'border-slate-200 dark:border-white/10 dark:bg-slate-900',
                       p.stock === 0 && 'opacity-60',
+                      p.stockState === 'out' && 'opacity-60',
+                      selectedVariantId === p.variant.id && 'ring-1 ring-inset ring-teal-600 dark:ring-teal-400',
                     )}
                   >
                     <div className="flex w-full items-start justify-between">
@@ -390,59 +686,261 @@ export default function Pos() {
                           <Icon path={icons.box} className="h-5 w-5" />
                         </span>
                       )}
-                      {p.stock === null ? (
-                        <Badge tone="slate">Sans stock suivi</Badge>
-                      ) : p.stock === 0 ? (
-                        <Badge tone="red">Rupture</Badge>
-                      ) : p.stock <= p.minStock ? (
-                        <Badge tone="amber">Faible</Badge>
-                      ) : null}
+                      <StockBadge item={p} showQty={showStockQty} />
                     </div>
                     <p className="mt-1 line-clamp-2 text-[13px] font-bold leading-tight text-slate-800 dark:text-slate-100">
                       {p.name}
                     </p>
                     <p className="text-[11px] text-slate-400">{p.sku}</p>
                     <div className="mt-1 flex w-full items-end justify-between">
-                      <span className="text-base font-extrabold text-brand-700 dark:text-brand-300">{money(p.price)}</span>
+                      <span className="text-base font-extrabold text-teal-800 dark:text-teal-300">{money(p.price)}</span>
                       <span className="text-[11px] text-slate-500">
-                        {p.stock === null ? '—' : `${qty(p.stock)} ${unitShort(p.unit)}`}
+                        {showStockQty
+                          ? p.stock === null
+                            ? '—'
+                            : `${qty(p.stock)} ${unitShort(p.unit)}`
+                          : p.stockState === 'out'
+                            ? 'Rupture'
+                            : p.stockState === 'in'
+                              ? 'En stock'
+                              : '—'}
                       </span>
                     </div>
                   </button>
                 ))}
               </div>
             ) : (
-              <div className="overflow-hidden border border-slate-200 bg-white dark:border-white/10 dark:bg-slate-900">
-                {list.map((p) => (
-                  <button
-                    key={p.variant.id}
-                    onClick={() => push(p)}
-                    className={cx(
-                      'flex w-full items-center gap-3 border-b border-slate-100 px-3 py-2.5 text-left transition last:border-b-0 hover:bg-brand-50/70 active:bg-brand-100/60 dark:border-white/5 dark:hover:bg-white/5',
-                      p.stock === 0 && 'opacity-60',
-                    )}
-                  >
-                    {p.image ? (
-                      <img src={mediaUrl(p.image)} alt="" className="h-12 w-12 shrink-0 rounded-xl object-cover" />
-                    ) : (
-                      <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-slate-100 text-slate-400 dark:bg-white/10">
-                        <Icon path={icons.box} className="h-5 w-5" />
-                      </span>
-                    )}
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[13px] font-bold text-slate-800 dark:text-slate-100">{p.name}</span>
-                      <span className="block truncate text-[11px] text-slate-400">
-                        {p.sku}
-                        {p.barcode ? ` · ${p.barcode}` : ''}
-                      </span>
-                    </span>
-                    <span className="hidden w-24 text-right text-[11px] text-slate-500 sm:block">
-                      {p.stock === null ? '—' : `${qty(p.stock)} ${unitShort(p.unit)}`}
-                    </span>
-                    <StockBadge item={p} />
-                    <span className="w-28 shrink-0 text-right text-sm font-extrabold text-brand-700 dark:text-brand-300">{money(p.price)}</span>
-                  </button>
-                ))}
+              <div className="max-h-[calc(100vh-8.5rem)] min-h-[320px] overflow-auto border border-slate-300 bg-white min-[1200px]:max-h-none min-[1200px]:min-h-0 min-[1200px]:flex-1 dark:border-white/10 dark:bg-slate-900">
+                <table className="w-full table-fixed border-collapse text-left">
+                  <colgroup>
+                    <col style={{ width: `${(36 / colTotal) * 100}%` }} />
+                    {(['sku', 'name', 'category', 'stock', 'price'] as ColKey[]).map((key) => (
+                      <col key={key} style={{ width: `${(colWidths[key] / colTotal) * 100}%` }} />
+                    ))}
+                    <col style={{ width: `${(44 / colTotal) * 100}%` }} />
+                  </colgroup>
+                  <thead className="sticky top-0 z-10 text-[10px] font-semibold uppercase tracking-[0.07em] text-teal-50">
+                    <tr className="bg-teal-800 dark:bg-teal-900">
+                      <th className="border-b border-teal-950/40 bg-teal-800 px-2 py-1.5 text-center dark:bg-teal-900">#</th>
+                      <th className="relative border-b border-l border-teal-950/40 bg-teal-800 px-2 py-1.5 dark:bg-teal-900">
+                        Code produit
+                        <span
+                          role="separator"
+                          aria-orientation="vertical"
+                          title="Glisser pour élargir ou rétrécir la colonne"
+                          onPointerDown={(event) => startColResize(event, 'sku')}
+                          onPointerMove={moveColResize}
+                          onPointerUp={endColResize}
+                          onPointerCancel={endColResize}
+                          className="absolute right-0 top-0 z-10 h-full w-1.5 cursor-col-resize touch-none hover:bg-teal-400/70"
+                        />
+                      </th>
+                      <th className="relative border-b border-l border-teal-950/40 bg-teal-800 px-2 py-1.5 dark:bg-teal-900">
+                        Produit
+                        <span
+                          role="separator"
+                          aria-orientation="vertical"
+                          title="Glisser pour élargir ou rétrécir la colonne"
+                          onPointerDown={(event) => startColResize(event, 'name')}
+                          onPointerMove={moveColResize}
+                          onPointerUp={endColResize}
+                          onPointerCancel={endColResize}
+                          className="absolute right-0 top-0 z-10 h-full w-1.5 cursor-col-resize touch-none hover:bg-teal-400/70"
+                        />
+                      </th>
+                      <th className="relative border-b border-l border-teal-950/40 bg-teal-800 px-2 py-1.5 dark:bg-teal-900">
+                        Catégorie
+                        <span
+                          role="separator"
+                          aria-orientation="vertical"
+                          title="Glisser pour élargir ou rétrécir la colonne"
+                          onPointerDown={(event) => startColResize(event, 'category')}
+                          onPointerMove={moveColResize}
+                          onPointerUp={endColResize}
+                          onPointerCancel={endColResize}
+                          className="absolute right-0 top-0 z-10 h-full w-1.5 cursor-col-resize touch-none hover:bg-teal-400/70"
+                        />
+                      </th>
+                      <th className="relative border-b border-l border-teal-950/40 bg-teal-800 px-2 py-1.5 text-right dark:bg-teal-900">
+                        Stock
+                        <span
+                          role="separator"
+                          aria-orientation="vertical"
+                          title="Glisser pour élargir ou rétrécir la colonne"
+                          onPointerDown={(event) => startColResize(event, 'stock')}
+                          onPointerMove={moveColResize}
+                          onPointerUp={endColResize}
+                          onPointerCancel={endColResize}
+                          className="absolute right-0 top-0 z-10 h-full w-1.5 cursor-col-resize touch-none hover:bg-teal-400/70"
+                        />
+                      </th>
+                      <th className="relative border-b border-l border-teal-950/40 bg-teal-800 px-2 py-1.5 text-right dark:bg-teal-900">
+                        Prix de vente
+                        <span
+                          role="separator"
+                          aria-orientation="vertical"
+                          title="Glisser pour élargir ou rétrécir la colonne"
+                          onPointerDown={(event) => startColResize(event, 'price')}
+                          onPointerMove={moveColResize}
+                          onPointerUp={endColResize}
+                          onPointerCancel={endColResize}
+                          className="absolute right-0 top-0 z-10 h-full w-1.5 cursor-col-resize touch-none hover:bg-teal-400/70"
+                        />
+                      </th>
+                      <th className="border-b border-l border-teal-950/40 bg-teal-800 px-2 py-1.5 text-center dark:bg-teal-900">+</th>
+                    </tr>
+                    <tr className="bg-teal-800 normal-case tracking-normal dark:bg-teal-900">
+                      <th className="border-b border-teal-950/40 bg-teal-800 dark:bg-teal-900" />
+                      <th className="border-b border-l border-teal-950/40 bg-teal-800 px-1 py-1 dark:bg-teal-900">
+                        <input
+                          value={filters.sku}
+                          onChange={(e) => setFilters((f) => ({ ...f, sku: e.target.value }))}
+                          placeholder="Filtrer…"
+                          aria-label="Filtrer par code produit"
+                          data-enter-ignore
+                          className={filterInput}
+                        />
+                      </th>
+                      <th className="border-b border-l border-teal-950/40 bg-teal-800 px-1 py-1 dark:bg-teal-900">
+                        <input
+                          value={filters.name}
+                          onChange={(e) => setFilters((f) => ({ ...f, name: e.target.value }))}
+                          placeholder="Filtrer…"
+                          aria-label="Filtrer par produit ou code-barres"
+                          data-enter-ignore
+                          className={filterInput}
+                        />
+                      </th>
+                      <th className="border-b border-l border-teal-950/40 bg-teal-800 px-1 py-1 dark:bg-teal-900">
+                        <input
+                          value={filters.category}
+                          onChange={(e) => setFilters((f) => ({ ...f, category: e.target.value }))}
+                          placeholder="Filtrer…"
+                          aria-label="Filtrer par catégorie"
+                          data-enter-ignore
+                          className={filterInput}
+                        />
+                      </th>
+                      <th className="border-b border-l border-teal-950/40 bg-teal-800 px-1 py-1 dark:bg-teal-900">
+                        {showStockQty ? (
+                          <input
+                            value={filters.stock}
+                            onChange={(e) => setFilters((f) => ({ ...f, stock: e.target.value }))}
+                            placeholder="=, >0…"
+                            inputMode="decimal"
+                            title="Filtre numérique : 0, =0, >5, >=5, <10, <=10"
+                            aria-label="Filtrer par stock (nombre ou comparaison)"
+                            data-enter-ignore
+                            className={cx(filterInput, 'text-right')}
+                          />
+                        ) : (
+                          <span className="block text-center text-[10px] text-teal-100/70">—</span>
+                        )}
+                      </th>
+                      <th className="border-b border-l border-teal-950/40 bg-teal-800 px-1 py-1 dark:bg-teal-900">
+                        <input
+                          value={filters.price}
+                          onChange={(e) => setFilters((f) => ({ ...f, price: e.target.value }))}
+                          placeholder="=, >1000…"
+                          inputMode="decimal"
+                          title="Filtre numérique : 1000, >1000, >=1000, <5000, <=5000"
+                          aria-label="Filtrer par prix de vente (nombre ou comparaison)"
+                          data-enter-ignore
+                          className={cx(filterInput, 'text-right')}
+                        />
+                      </th>
+                      <th className="border-b border-l border-teal-950/40 bg-teal-800 dark:bg-teal-900" />
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {tableList.map((p, index) => {
+                      const category = p.category === null ? '—' : categoryNames.get(p.category) ?? '—'
+                      return (
+                        <tr
+                          key={p.variant.id}
+                          data-pos-item
+                          data-variant-id={p.variant.id}
+                          tabIndex={0}
+                          onClick={() => {
+                            setSelectedVariantId(p.variant.id)
+                            push(p)
+                          }}
+                          onFocus={() => setSelectedVariantId(p.variant.id)}
+                          onMouseEnter={() => setSelectedVariantId(p.variant.id)}
+                          onKeyDown={(event) => {
+                            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                              event.preventDefault()
+                              movePosFocus(event.currentTarget, event.key === 'ArrowDown' ? 1 : -1)
+                              return
+                            }
+                            if (event.key === 'Enter' && event.target === event.currentTarget) {
+                              event.preventDefault()
+                              push(p)
+                            }
+                          }}
+                          title="Cliquer ou Entrée : ajouter au panier · Ctrl+R : signaler une rupture"
+                          className={cx(
+                            'cursor-pointer border-b border-slate-100 transition odd:bg-white even:bg-slate-50/70 hover:bg-teal-50 focus:bg-teal-50 dark:border-white/5 dark:odd:bg-slate-900 dark:even:bg-slate-900/50 dark:hover:bg-teal-500/10 dark:focus:bg-teal-500/10',
+                            p.stock === 0 && 'opacity-55',
+                            p.stockState === 'out' && 'opacity-55',
+                            selectedVariantId === p.variant.id && 'ring-1 ring-inset ring-teal-600 dark:ring-teal-400',
+                          )}
+                        >
+                          <td className="overflow-hidden px-2 py-[5px] text-center font-mono text-[10px] text-slate-400">{index + 1}</td>
+                          <td className="overflow-hidden border-l border-slate-100 px-2 py-[5px] font-mono text-[11px] text-slate-500 dark:border-white/5">
+                            <span className="block truncate">{p.sku}</span>
+                          </td>
+                          <td className="overflow-hidden border-l border-slate-100 px-2 py-[5px] dark:border-white/5">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              {p.image ? (
+                                <img src={mediaUrl(p.image)} alt="" className="h-5 w-5 shrink-0 object-cover" />
+                              ) : null}
+                              <span className="min-w-0 truncate text-[12px] font-semibold text-slate-800 dark:text-slate-100">{p.name}</span>
+                              {p.barcode && (
+                                <span className="hidden shrink-0 font-mono text-[10px] text-slate-400 xl:inline">{p.barcode}</span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="overflow-hidden border-l border-slate-100 px-2 py-[5px] text-[11px] text-slate-500 dark:border-white/5">
+                            <span className="block truncate">{category}</span>
+                          </td>
+                          <td
+                            className={cx(
+                              'overflow-hidden whitespace-nowrap border-l border-slate-100 px-2 py-[5px] text-right font-mono text-[11px] font-semibold dark:border-white/5',
+                              p.stock === 0 || p.stockState === 'out'
+                                ? 'text-rose-600'
+                                : p.stock === null
+                                  ? p.stockState === 'in'
+                                    ? 'font-sans text-teal-700 dark:text-teal-300'
+                                    : 'text-slate-400'
+                                  : p.stock <= p.minStock
+                                    ? 'text-amber-600'
+                                    : 'text-slate-700 dark:text-slate-200',
+                            )}
+                          >
+                            {showStockQty
+                              ? p.stock === null
+                                ? '—'
+                                : `${qty(p.stock)} ${unitShort(p.unit)}`
+                              : p.stockState === 'out'
+                                ? 'Rupture'
+                                : p.stockState === 'in'
+                                  ? 'En stock'
+                                  : '—'}
+                          </td>
+                          <td className="overflow-hidden whitespace-nowrap border-l border-slate-100 px-2 py-[5px] text-right font-mono text-[12px] font-bold text-teal-800 dark:border-white/5 dark:text-teal-300">
+                            {money(p.price)}
+                          </td>
+                          <td className="border-l border-slate-100 px-2 py-[5px] text-center dark:border-white/5">
+                            <span className="inline-grid h-5 w-5 place-items-center bg-teal-700 text-white">
+                              <Icon path={icons.plus} className="h-3 w-3" />
+                            </span>
+                          </td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
               </div>
             )}
           </>
@@ -450,30 +948,24 @@ export default function Pos() {
       </section>
 
       {/* Panier */}
-      <aside className="relative sticky top-20 flex h-fit flex-col border border-slate-200 bg-white shadow-sm min-[1200px]:max-h-[calc(100vh-6rem)] dark:border-white/10 dark:bg-slate-900">
+      <aside className="relative flex h-fit min-h-0 flex-col border border-slate-200 bg-white shadow-sm min-[1200px]:order-1 min-[1200px]:max-h-full dark:border-white/10 dark:bg-slate-900">
         <span
           role="separator"
           aria-orientation="vertical"
-          title="Glisser pour élargir ou rétrécir l’encaissement — double-clic pour la largeur par défaut"
+          title="Glisser pour élargir ou rétrécir le panier — double-clic pour la largeur par défaut"
           onPointerDown={startResize}
           onPointerMove={moveResize}
           onPointerUp={endResize}
           onPointerCancel={endResize}
           onDoubleClick={() => setCartW(CART_DEFAULT)}
-          className="absolute inset-y-3 -left-[14px] hidden w-3 cursor-col-resize touch-none min-[1200px]:block"
+          className="absolute inset-y-3 -right-[14px] hidden w-3 cursor-col-resize touch-none min-[1200px]:block"
         >
           <span className="pointer-events-none absolute left-1/2 top-1/2 h-12 w-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-slate-300 hover:bg-brand-400 dark:bg-white/20" />
         </span>
-        <header className="flex items-center justify-between gap-2 border-b border-slate-100 px-4 py-3 dark:border-white/10">
-          <div className="min-w-0">
-            <p className="text-sm font-bold text-slate-800 dark:text-slate-100">Panier en cours</p>
-            <p className="truncate text-[11px] text-slate-500">
-              {branch.name} ·{' '}
-              {openSession
-                ? `${openSession.register_name} — ${moneyOf(openSession.expected_fund)} en caisse`
-                : 'aucune séance ouverte'}{' '}
-              · {user?.full_name}
-            </p>
+        <header className="flex items-center justify-between gap-2 border-b border-slate-100 px-3 py-2.5 dark:border-white/10">
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+            {proformaId && <Badge tone="violet">Proforma {proformaLabel}</Badge>}
+            {parkedId && <Badge tone="amber">Mise en attente</Badge>}
           </div>
           <div className="flex shrink-0 items-center gap-2">
             {openSession && mayCloseOwnTill && (
@@ -511,7 +1003,11 @@ export default function Pos() {
                   mayOpenTill ? 'text-emerald-800 dark:text-emerald-200' : 'text-amber-800 dark:text-amber-200',
                 )}
               >
-                {mayOpenTill ? 'Votre caisse du jour n’est pas ouverte' : 'Aucune séance de caisse ouverte'}
+                {mayOpenTill
+                  ? occupiedRegister
+                    ? 'Le tiroir est déjà ouvert par un autre compte'
+                    : 'Votre caisse du jour n’est pas ouverte'
+                  : 'Aucune séance de caisse ouverte'}
               </p>
               <p
                 className={cx(
@@ -520,7 +1016,9 @@ export default function Pos() {
                 )}
               >
                 {mayOpenTill
-                  ? 'Ouvrez-la avant de prendre le premier client en espèces : le fond est celui fixé sur le tiroir par le gérant.'
+                  ? occupiedRegister && occupiedRegister.open_session
+                    ? `${occupiedRegister.name} est ouverte par ${occupiedRegister.open_session.opened_by_name} depuis le ${dateTimeLabel(occupiedRegister.open_session.opened_at)}. Cette personne doit la clôturer avant que vous puissiez ouvrir la vôtre.`
+                    : 'Ouverture automatique en cours avec le fond réglé sur le tiroir ; sinon touchez « Ouvrir la caisse ».'
                   : 'Les espèces ne peuvent pas être journalisées : le gérant doit ouvrir la caisse ou vous donner la caisse du jour.'}
               </p>
             </div>
@@ -534,7 +1032,9 @@ export default function Pos() {
                   net !== 'online'
                     ? 'La caisse est hors connexion : l’ouverture ne peut pas être enregistrée'
                     : freeRegisters.length === 0
-                      ? 'Aucun tiroir libre sur cette branche'
+                      ? occupiedRegister
+                        ? `Clôturez d’abord la caisse ouverte par ${occupiedRegister.open_session?.opened_by_name ?? 'un autre compte'}`
+                        : 'Aucun tiroir libre sur cette branche'
                       : 'Démarrer la caisse du jour'
                 }
                 onClick={() => setTillMode('open')}
@@ -727,13 +1227,34 @@ export default function Pos() {
       {payOpen && (
         <PaymentModal
           total={total}
+          saleCurrency={branch.currency_code || CURRENCY}
           pending={sale.pending}
           error={sale.error}
           customerName={customer?.name}
           creditAvailable={customer ? num(customer.remaining_credit) : 0}
+          customers={clientList.data ?? []}
+          customerId={customerId}
+          onCustomerChange={(next) => {
+            setCustomerId(next)
+            setPoints(0)
+          }}
+          onProforma={can('sale.create') && !proformaId ? createProformaFromCart : undefined}
           onClose={() => setPayOpen(false)}
           onSubmit={(parts) => void sale.run(parts)}
           online={net === 'online'}
+          onHold={async () => {
+            const rows = lines.map((l) => ({ variant: l.variantId, quantity: String(l.quantity) }))
+            const body = { lines: rows, customer: customerId === 'none' ? null : customerId }
+            const basket = parkedId ? await sales.updateBasket(parkedId, body) : await sales.createBasket(body)
+            parked.refetch()
+            return basket
+          }}
+          onHeld={(basket) => {
+            clearCart()
+            setPayOpen(false)
+            parked.refetch()
+            setNotice(`Facture ${basket.number || basket.label} · ${moneyOf(basket.total_preview)} mise en attente.`)
+          }}
         />
       )}
 
@@ -742,6 +1263,7 @@ export default function Pos() {
         onClose={() => setHoldOpen(false)}
         baskets={parked.data ?? []}
         canPark={can('sale.create')}
+        parkedId={parkedId}
         current={{
           lines: lines.map((l) => ({ variant: l.variantId, quantity: String(l.quantity) })),
           customer: customerId === 'none' ? null : customerId,
@@ -767,6 +1289,66 @@ export default function Pos() {
           parked.refetch()
         }}
       />
+
+      <ProformaModal
+        open={proformaOpen}
+        onClose={() => setProformaOpen(false)}
+        proformas={proformas.data ?? []}
+        current={{
+          lines: lines.map((l) => ({ variant: l.variantId, quantity: String(l.quantity) })),
+          customer: customerId === 'none' ? null : customerId,
+          total,
+          count: lines.length,
+        }}
+        customerName={customer?.name}
+        canCreate={can('sale.create') && lines.length > 0}
+        onRefresh={() => proformas.refetch()}
+        onLoaded={(entry) => {
+          const items = catalog.data?.items ?? []
+          const rows = entry.lines.map((row) => {
+            const found = items.find((i) => i.variant.id === row.variant)
+            const hydrated = found ? rehydrate([found], { variant: row.variant, quantity: row.quantity }) : null
+            return (
+              hydrated ?? {
+                variantId: row.variant,
+                name: row.name,
+                sku: row.sku,
+                price: num(row.unit_price),
+                quantity: num(row.quantity),
+                discount: 0,
+                stock: null,
+                stockState: null,
+                unit: 'unit',
+              }
+            )
+          })
+          setLines(rows)
+          setParkedId(null)
+          setApproval(null)
+          setProformaId(entry.id)
+          setProformaLabel(entry.number)
+          setCustomerId(entry.customer ?? 'none')
+          setNotice(`Proforma ${entry.number} chargé : modifiez si besoin puis encaissez pour le convertir en facture.`)
+          setProformaOpen(false)
+        }}
+      />
+
+      {ruptureFor && (
+        <RuptureModal
+          item={ruptureFor}
+          onClose={() => setRuptureFor(null)}
+          onSaved={(item, quantity, note) => {
+            setRuptureFor(null)
+            setNotice(`« ${item.name} » ajouté à la réquisition (rupture × ${quantity}${note ? ` — ${note}` : ''}).`)
+          }}
+        />
+      )}
+
+      {proformaPrint && (
+        <InvoicePrintOverlay intro="Proforma — aperçu avant impression." onClose={() => setProformaPrint(null)}>
+          <ProformaDocument doc={proformaPrint} />
+        </InvoicePrintOverlay>
+      )}
 
       <DiscountModal
         open={discountOpen}
@@ -853,28 +1435,13 @@ function variantToItem(v: ProductVariant): Item {
     sku: v.sku,
     barcode: v.barcode,
     price: num(v.price),
-    stock: num(v.stock ?? '0'),
+    stock: v.stock === null ? null : num(v.stock),
+    stockState: v.stock_state ?? (v.stock === null ? null : num(v.stock) > 0 ? 'in' : 'out'),
     minStock: num(v.min_stock),
     unit: 'unit',
     category: v.category,
     image: v.image_urls[0] ?? '',
   }
-}
-
-function Chip({ active, onClick, children }: { active: boolean; onClick: () => void; children: React.ReactNode }) {
-  return (
-    <button
-      onClick={onClick}
-      className={cx(
-        'border px-4 py-2 text-xs font-bold transition',
-        active
-          ? 'border-brand-700 bg-brand-700 text-white'
-          : 'border-slate-200 bg-white text-slate-600 hover:border-brand-400 dark:border-white/10 dark:bg-white/5 dark:text-slate-300',
-      )}
-    >
-      {children}
-    </button>
-  )
 }
 
 function QtyBtn({ icon, onClick }: { icon: string; onClick: () => void }) {
@@ -899,7 +1466,13 @@ function Row({ label, value, children, muted }: { label: string; value?: string;
   )
 }
 
-function StockBadge({ item }: { item: Item }) {
+function StockBadge({ item, showQty }: { item: Item; showQty: boolean }) {
+  if (!showQty) {
+    if (item.stockState === 'untracked') return <Badge tone="slate">Sans stock suivi</Badge>
+    if (item.stockState === 'out') return <Badge tone="red">Rupture</Badge>
+    if (item.stockState === 'in') return <Badge tone="green">En stock</Badge>
+    return null
+  }
   if (item.stock === null) return <Badge tone="slate">Sans stock suivi</Badge>
   if (item.stock === 0) return <Badge tone="red">Rupture</Badge>
   if (item.stock <= item.minStock) return <Badge tone="amber">Faible</Badge>
@@ -1155,33 +1728,268 @@ function TillModal({
   )
 }
 
+/** Ctrl+R sur un produit : le caissier note au comptoir que le produit est demandé mais en rupture. */
+function RuptureModal({
+  item,
+  onClose,
+  onSaved,
+}: {
+  item: Item
+  onClose: () => void
+  onSaved: (item: Item, quantity: string, note: string) => void
+}) {
+  const [quantity, setQuantity] = useState('1')
+  const [note, setNote] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function save() {
+    if (busy) return
+    const value = Number(quantity.replace(',', '.'))
+    if (!Number.isFinite(value) || value <= 0) {
+      setError('Indiquez une quantité positive (ex. 1, 2, 5).')
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      await purchases.createRuptureRequest({
+        variant: item.variant.id,
+        quantity: String(value),
+        note: note.trim(),
+      })
+      onSaved(item, String(value), note.trim())
+    } catch (cause) {
+      setError(
+        cause instanceof ApiError ? cause.details?.[0]?.message || cause.message : 'Enregistrement de la rupture impossible.',
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal
+      open
+      title="Produit en rupture"
+      subtitle={`${item.name} · ${item.sku}`}
+      width="max-w-md"
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose} disabled={busy}>
+            Annuler
+          </Button>
+          <Button onClick={() => void save()} disabled={busy} icon={<Icon path={icons.check} className="h-4 w-4" />}>
+            {busy ? 'Enregistrement…' : 'Marquer à la réquisition'}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <p className="border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+          Demandé au comptoir mais en rupture : la quantité rejoint la réquisition de la branche pour le prochain
+          approvisionnement.
+        </p>
+        <Field label="Quantité demandée (à commander)" required>
+          <Input
+            autoFocus
+            type="number"
+            min={1}
+            step="any"
+            value={quantity}
+            onChange={(e) => setQuantity(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                void save()
+              }
+            }}
+            data-enter-ignore
+          />
+        </Field>
+        <Field label="Note (facultatif)" hint="Ex. « demandé pour un enfant », « revenir mercredi ».">
+          <Input
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            maxLength={255}
+            placeholder="Demandé mais en rupture"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                void save()
+              }
+            }}
+          />
+        </Field>
+        <p className="text-[11px] text-slate-500">
+          {item.stock !== null
+            ? `Stock actuel : ${qty(item.stock)} ${unitShort(item.unit)}`
+            : item.stockState === 'out'
+              ? 'Stock : rupture'
+              : item.stockState === 'in'
+                ? 'Stock : disponible'
+                : 'Stock non suivi'}{' '}
+          · Entrée enregistre.
+        </p>
+        {error && (
+          <p
+            role="alert"
+            className="border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300"
+          >
+            {error}
+          </p>
+        )}
+      </div>
+    </Modal>
+  )
+}
+
 function PaymentModal({
   total,
+  saleCurrency,
   onClose,
   onSubmit,
+  onHold,
+  onHeld,
+  onProforma,
   pending,
   error,
   customerName,
   creditAvailable,
+  customers,
+  customerId,
+  onCustomerChange,
   online,
 }: {
   total: number
+  saleCurrency: string
   onClose: () => void
   onSubmit: (parts: Part[]) => void
+  onHold: () => Promise<PendingBasket>
+  onHeld: (basket: PendingBasket) => void
+  onProforma?: () => Promise<void>
   pending: boolean
   error: string | null
   customerName?: string
   creditAvailable: number
+  customers: Customer[]
+  customerId: number | 'none'
+  onCustomerChange: (id: number | 'none') => void
   online: boolean
 }) {
   const [parts, setParts] = useState<Part[]>([])
   const [method, setMethod] = useState<Method>('cash')
   const [received, setReceived] = useState(total)
-  const [operator, setOperator] = useState('orange_money')
+  const [operator, setOperator] = useState('orange')
   const [phone, setPhone] = useState('')
   const [reference, setReference] = useState('')
   const [cardLast4, setCardLast4] = useState('')
   const [localError, setLocalError] = useState('')
+  const [proformaBusy, setProformaBusy] = useState(false)
+  const [holdStep, setHoldStep] = useState<'idle' | 'confirm' | 'done'>('idle')
+  const [holdBusy, setHoldBusy] = useState(false)
+  const [held, setHeld] = useState<PendingBasket | null>(null)
+  const [holdError, setHoldError] = useState('')
+  const [currencies, setCurrencies] = useState<{ code: string; symbol: string }[]>([])
+  const [payCurrency, setPayCurrency] = useState(saleCurrency)
+  const [changeCurrency, setChangeCurrency] = useState(saleCurrency)
+  const [rate, setRate] = useState<number | null>(saleCurrency ? 1 : null)
+  const [rateEffectiveAt, setRateEffectiveAt] = useState<string | null>(null)
+  const [rateLoading, setRateLoading] = useState(false)
+
+  // Devises actives proposées à la caisse : la devise du ticket reste toujours disponible.
+  useEffect(() => {
+    let alive = true
+    platform
+      .currencies()
+      .then((rows) => {
+        if (!alive) return
+        const active = rows.filter((r) => r.is_active).map((r) => ({ code: r.code, symbol: r.symbol }))
+        setCurrencies(active)
+      })
+      .catch(() => {
+        if (alive) setCurrencies([])
+      })
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  const currencyOptions = useMemo(() => {
+    const map = new Map(currencies.map((c) => [c.code, c]))
+    if (!map.has(saleCurrency)) map.set(saleCurrency, { code: saleCurrency, symbol: CURRENCY })
+    return [...map.values()]
+  }, [currencies, saleCurrency])
+
+  // Le taux du jour est toujours lu sur le serveur (jamais calculé par le poste).
+  useEffect(() => {
+    if (payCurrency === saleCurrency) {
+      setRate(1)
+      setRateEffectiveAt(null)
+      setRateLoading(false)
+      return
+    }
+    let alive = true
+    setRateLoading(true)
+    setRate(null)
+    platform
+      .currentRate(payCurrency, saleCurrency)
+      .then((info) => {
+        if (!alive) return
+        setRate(info.available && info.rate ? Number(info.rate) : null)
+        setRateEffectiveAt(info.effective_at)
+      })
+      .catch(() => {
+        if (alive) {
+          setRate(null)
+          setRateEffectiveAt(null)
+        }
+      })
+      .finally(() => {
+        if (alive) setRateLoading(false)
+      })
+    return () => {
+      alive = false
+    }
+  }, [payCurrency, saleCurrency])
+
+  useEffect(() => {
+    if (payCurrency === saleCurrency) setChangeCurrency(saleCurrency)
+    else if (changeCurrency !== saleCurrency && changeCurrency !== payCurrency) setChangeCurrency(saleCurrency)
+  }, [payCurrency, saleCurrency, changeCurrency])
+
+  async function makeProforma() {
+    if (!onProforma || proformaBusy) return
+    setProformaBusy(true)
+    setLocalError('')
+    try {
+      await onProforma()
+    } catch (cause) {
+      setLocalError(
+        cause instanceof ApiError ? cause.details?.[0]?.message || cause.message : 'Création du proforma impossible.',
+      )
+    } finally {
+      setProformaBusy(false)
+    }
+  }
+
+  async function parkInvoice() {
+    setHoldBusy(true)
+    setHoldError('')
+    try {
+      const basket = await onHold()
+      setHeld(basket)
+      setHoldStep('done')
+    } catch (cause) {
+      setHoldError(
+        cause instanceof ApiError ? cause.details?.[0]?.message || cause.message : 'Mise en attente impossible.',
+      )
+      setHoldStep('idle')
+    } finally {
+      setHoldBusy(false)
+    }
+  }
 
   // Hors connexion, le terminal ne peut confirmer ni un Mobile Money, ni une carte, ni un virement,
   // ni imputer le plafond de crédit d'un client : seules les espèces encaissées sont certaines.
@@ -1189,9 +1997,12 @@ function PaymentModal({
     if (!online) setMethod('cash')
   }, [online])
 
-  const paid = parts.reduce((s, p) => s + p.amount, 0)
+  const paid = parts.reduce((s, p) => s + p.amountInSale, 0)
   const remaining = Math.max(0, total - paid)
-  const change = method === 'cash' ? Math.max(0, received - total) : 0
+  const cashForeign = method === 'cash' && payCurrency !== saleCurrency
+  const effectiveRate = cashForeign ? rate ?? 0 : 1
+  const change = method === 'cash' ? Math.max(0, received * effectiveRate - remaining) : 0
+  const changeForeignAmount = changeCurrency !== saleCurrency && effectiveRate > 0 ? change / effectiveRate : 0
   const shown = localError || error || ''
 
   function addPart(cashGiven?: number) {
@@ -1201,7 +2012,28 @@ function PaymentModal({
       return
     }
     const given = method === 'cash' ? (cashGiven ?? received) : 0
-    if (method === 'cash' && given < remaining) {
+    if (cashForeign) {
+      if (rateLoading) {
+        setLocalError('Lecture du taux du jour en cours…')
+        return
+      }
+      if (!effectiveRate || effectiveRate <= 0) {
+        setLocalError(
+          `Aucun taux du jour ${payCurrency} → ${saleCurrency}. Le gérant doit le saisir dans Paramètres → Devises.`,
+        )
+        return
+      }
+      if (given <= 0) {
+        setLocalError(`Saisissez le montant reçu en ${payCurrency}.`)
+        return
+      }
+      if (given * effectiveRate + 0.01 < remaining) {
+        setLocalError(
+          `Montant reçu (${given.toLocaleString('fr-FR')} ${payCurrency}) insuffisant pour le reste dû (${money(remaining)}).`,
+        )
+        return
+      }
+    } else if (method === 'cash' && given + 0.001 < remaining) {
       setLocalError(`Montant reçu (${money(given)}) inférieur au reste dû (${money(remaining)}).`)
       return
     }
@@ -1220,8 +2052,12 @@ function PaymentModal({
     const part: Part = {
       id: parts.length + 1,
       method,
-      amount: remaining,
+      amount: cashForeign ? given : remaining,
+      amountInSale: cashForeign ? Math.min(given * effectiveRate, remaining) : remaining,
       tendered: method === 'cash' ? given : undefined,
+      currency: cashForeign ? payCurrency : undefined,
+      change_currency: cashForeign ? changeCurrency : undefined,
+      exchange_rate: cashForeign ? effectiveRate : undefined,
       operator: method === 'mobile_money' ? operator : undefined,
       reference: method === 'mobile_money' || method === 'bank' ? reference.trim() : undefined,
       card_last4: method === 'card' ? cardLast4 : undefined,
@@ -1231,7 +2067,7 @@ function PaymentModal({
   }
 
   function confirm() {
-    if (remaining > 0) return setLocalError(`Il manque ${money(remaining)} pour solder la vente.`)
+    if (remaining > 0.01) return setLocalError(`Il manque ${money(remaining)} pour solder la vente.`)
     if (parts.some((p) => p.method === 'credit') && total > creditAvailable + 0.01)
       return setLocalError(`Plafond de crédit probablement dépassé (disponible : ${money(creditAvailable)}).`)
     setLocalError('')
@@ -1242,9 +2078,19 @@ function PaymentModal({
       Le caissier n'a donc plus à viser « Montant exact » ni le bouton Valider. */
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      if (event.key !== 'Enter' || pending) return
+      if (event.key !== 'Enter' || pending || holdStep !== 'idle') return
+      const target = event.target as HTMLElement | null
+      // Un bouton ou une liste déroulante focalisés gardent leur action naturelle (Tab + Entrée).
+      if (target && (target.tagName === 'SELECT' || target.closest('button'))) return
       event.preventDefault()
       if (remaining > 0) {
+        if (method === 'cash' && cashForeign && effectiveRate > 0) {
+          const exact = Math.ceil((remaining / effectiveRate) * 100) / 100
+          const given = Math.max(received, exact)
+          setReceived(given)
+          addPart(given)
+          return
+        }
         const given = method === 'cash' ? Math.max(received, remaining) : received
         if (method === 'cash') setReceived(given)
         addPart(given)
@@ -1263,16 +2109,75 @@ function PaymentModal({
       width="max-w-2xl"
       onClose={onClose}
       footer={
-        <>
-          <Button variant="ghost" onClick={onClose} disabled={pending}>
-            Annuler
+        holdStep === 'done' && held ? (
+          <Button onClick={() => onHeld(held)} icon={<Icon path={icons.check} className="h-5 w-5" />}>
+            OK
           </Button>
-          <Button variant="success" size="lg" onClick={confirm} disabled={pending || !parts.length} icon={<Icon path={icons.check} className="h-5 w-5" />}>
-            {pending ? 'Enregistrement…' : 'Valider la vente'}
-          </Button>
-        </>
+        ) : (
+          <div className="flex w-full flex-wrap items-center gap-2">
+            <div className="mr-auto flex items-center gap-1.5">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setLocalError('')
+                  setHoldError('')
+                  setHoldStep('confirm')
+                }}
+                disabled={pending || holdBusy || proformaBusy}
+                icon={<Icon path={icons.clock} className="h-3.5 w-3.5" />}
+              >
+                Mettre en attente
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => void makeProforma()}
+                disabled={pending || holdBusy || proformaBusy || !onProforma}
+                title={
+                  onProforma
+                    ? 'Transformer ce panier en facture proforma numérotée et imprimable'
+                    : 'Proforma indisponible pour ce panier'
+                }
+                icon={<Icon path={icons.receipt} className="h-3.5 w-3.5" />}
+              >
+                {proformaBusy ? 'Proforma…' : 'Proforma'}
+              </Button>
+            </div>
+            <Button variant="ghost" onClick={onClose} disabled={pending || holdBusy}>
+              Annuler
+            </Button>
+            <Button
+              variant="success"
+              size="lg"
+              onClick={confirm}
+              disabled={pending || holdBusy || !parts.length}
+              icon={<Icon path={icons.check} className="h-5 w-5" />}
+            >
+              {pending ? 'Enregistrement…' : 'Valider la vente'}
+            </Button>
+          </div>
+        )
       }
     >
+      {holdStep === 'confirm' && (
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border border-amber-300 bg-amber-50 px-4 py-3 dark:border-amber-500/30 dark:bg-amber-500/10">
+          <p className="text-sm font-bold text-amber-900 dark:text-amber-100">Voulez-vous mettre cette facture en attente ?</p>
+          <div className="flex gap-2">
+            <Button size="sm" variant="ghost" onClick={() => setHoldStep('idle')} disabled={holdBusy}>
+              Non
+            </Button>
+            <Button size="sm" onClick={() => void parkInvoice()} disabled={holdBusy}>
+              {holdBusy ? 'Mise en attente…' : 'Oui'}
+            </Button>
+          </div>
+        </div>
+      )}
+      {holdError && (
+        <p className="shake mb-4 border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-300">
+          {holdError}
+        </p>
+      )}
       <div className="grid gap-5 sm:grid-cols-[1fr_240px]">
         <div className="space-y-4">
           <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
@@ -1315,16 +2220,70 @@ function PaymentModal({
 
           {method === 'cash' && (
             <div className="space-y-3 rounded-2xl bg-slate-50 p-4 dark:bg-white/5">
-              <Field label="Montant reçu" required>
+              {currencyOptions.length > 1 && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <Field label="Devise remise" hint={`Ticket libellé en ${saleCurrency}`}>
+                    <Select
+                      value={payCurrency}
+                      onChange={(e) => {
+                        setPayCurrency(e.target.value)
+                        setChangeCurrency(saleCurrency)
+                        setReceived(e.target.value === saleCurrency ? remaining : 0)
+                        setLocalError('')
+                      }}
+                      className="h-10 w-full"
+                    >
+                      {currencyOptions.map((c) => (
+                        <option key={c.code} value={c.code}>
+                          {c.code} ({c.symbol})
+                        </option>
+                      ))}
+                    </Select>
+                  </Field>
+                  {payCurrency !== saleCurrency && (
+                    <Field label="Monnaie rendue en" hint="Monnaie mixte USD / CDF autorisée">
+                      <Select
+                        value={changeCurrency}
+                        onChange={(e) => setChangeCurrency(e.target.value)}
+                        className="h-10 w-full"
+                      >
+                        <option value={saleCurrency}>{saleCurrency}</option>
+                        <option value={payCurrency}>{payCurrency}</option>
+                      </Select>
+                    </Field>
+                  )}
+                </div>
+              )}
+              {cashForeign && (
+                <p
+                  className={cx(
+                    'rounded-xl px-3 py-2 text-xs font-semibold',
+                    !rateLoading && effectiveRate <= 0
+                      ? 'bg-rose-50 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300'
+                      : 'bg-sky-50 text-sky-800 dark:bg-sky-500/15 dark:text-sky-200',
+                  )}
+                >
+                  {rateLoading
+                    ? 'Lecture du taux du jour…'
+                    : effectiveRate > 0
+                      ? `Taux du jour : 1 ${payCurrency} = ${effectiveRate.toLocaleString('fr-FR', { maximumFractionDigits: 6 })} ${saleCurrency}${
+                          rateEffectiveAt ? ` (du ${rateEffectiveAt})` : ''
+                        } · Reste dû ≈ ${(remaining / effectiveRate).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${payCurrency}`
+                      : `Aucun taux du jour ${payCurrency} → ${saleCurrency}. Saisissez-le dans Paramètres → Devises.`}
+                </p>
+              )}
+              <Field label={`Montant reçu${cashForeign ? ` (${payCurrency})` : ''}`} required>
                 <Input
                   type="number"
+                  step="any"
+                  min="0"
                   value={received}
                   onChange={(e) => setReceived(Number(e.target.value))}
                   className="text-lg font-bold"
                 />
               </Field>
               <div className="flex flex-wrap gap-2">
-                {[1000, 5000, 10000, 20000, 50000].map((v) => (
+                {(cashForeign ? [1, 5, 10, 20, 50, 100] : [1000, 5000, 10000, 20000, 50000]).map((v) => (
                   <button
                     key={v}
                     onClick={() => setReceived((r) => r + v)}
@@ -1334,40 +2293,73 @@ function PaymentModal({
                   </button>
                 ))}
                 <button
-                  onClick={() => setReceived(remaining)}
+                  onClick={() =>
+                    setReceived(
+                      cashForeign && effectiveRate > 0
+                        ? Math.ceil((remaining / effectiveRate) * 100) / 100
+                        : remaining,
+                    )
+                  }
                   className="rounded-xl bg-brand-600 px-3 py-2 text-xs font-bold text-white"
                 >
                   Montant exact
                 </button>
               </div>
               <p className="text-sm text-slate-600 dark:text-slate-300">
-                Monnaie à rendre : <span className="font-extrabold text-emerald-600">{money(change)}</span>
+                Monnaie à rendre :{' '}
+                <span className="font-extrabold text-emerald-600">{money(change)}</span>
+                {cashForeign && changeCurrency !== saleCurrency && change > 0 && effectiveRate > 0 && (
+                  <>
+                    {' '}
+                    soit{' '}
+                    <span className="font-extrabold text-emerald-600">
+                      {changeForeignAmount.toLocaleString('fr-FR', {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}{' '}
+                      {changeCurrency}
+                    </span>
+                  </>
+                )}
               </p>
             </div>
           )}
 
           {method === 'mobile_money' && (
             <div className="space-y-3 rounded-2xl bg-slate-50 p-4 dark:bg-white/5">
+              <div>
+                <p className="mb-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  Opérateur <span className="text-rose-600">*</span>
+                </p>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                  {OPERATORS.map((op) => (
+                    <button
+                      key={op.key}
+                      type="button"
+                      onClick={() => {
+                        setOperator(op.key)
+                        setLocalError('')
+                      }}
+                      aria-pressed={operator === op.key}
+                      className={cx(
+                        'h-10 border px-2 text-xs font-semibold transition',
+                        operator === op.key
+                          ? 'border-teal-700 bg-teal-800 text-white'
+                          : 'border-slate-200 bg-white text-slate-600 hover:border-teal-400 dark:border-white/10 dark:bg-white/5 dark:text-slate-300',
+                      )}
+                    >
+                      {op.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               <div className="grid gap-3 sm:grid-cols-2">
-                <Field label="Opérateur" required>
-                  <Select value={operator} onChange={(e) => setOperator(e.target.value)}>
-                    <option value="orange_money">Orange Money</option>
-                    <option value="mtn_momo">MTN MoMo</option>
-                    <option value="wave">Wave</option>
-                    <option value="airtel_money">Airtel Money</option>
-                    <option value="moov">Moov Money</option>
-                  </Select>
-                </Field>
                 <Field label="Référence de la transaction" required hint="Le numéro renvoyé par l’opérateur, à recopier ici.">
                   <Input value={reference} onChange={(e) => setReference(e.target.value)} placeholder="OM-2026-88421093" />
                 </Field>
-              </div>
-              <Field label="Numéro du client">
-                <Input value={phone} onChange={(e) => setPhone(e.target.value)} inputMode="tel" placeholder="07 88 41 20 09" />
-              </Field>
-              <div className="rounded-xl border border-amber-300/70 bg-amber-50 p-3 text-xs font-semibold text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
-                La vente est enregistrée tout de suite, avec ce paiement marqué « déclaré en caisse ». Le rapprochement
-                avec l’opérateur de mobile money se fait plus tard, en back-office.
+                <Field label="Numéro du client">
+                  <Input value={phone} onChange={(e) => setPhone(e.target.value)} inputMode="tel" placeholder="07 88 41 20 09" />
+                </Field>
               </div>
             </div>
           )}
@@ -1421,23 +2413,46 @@ function PaymentModal({
             </div>
           )}
 
-          <div className="flex flex-wrap items-center gap-2">
-            <Button size="sm" variant="secondary" onClick={() => addPart()} disabled={remaining <= 0} icon={<Icon path={icons.plus} className="h-4 w-4" />}>
+          <div className="space-y-1.5">
+            <Button
+              size="lg"
+              variant="primary"
+              className="w-full"
+              onClick={() => addPart()}
+              disabled={remaining <= 0}
+              icon={<Icon path={icons.plus} className="h-5 w-5" />}
+            >
               Ajouter ce paiement
             </Button>
-            <span className="text-[11px] text-slate-500">Paiement mixte autorisé — cumulez espèces, Mobile Money et carte.</span>
-            <span className="w-full text-[11px] font-semibold text-brand-700 dark:text-brand-200">
+            <p className="text-[11px] text-slate-500">Paiement mixte autorisé — cumulez espèces, Mobile Money et carte.</p>
+            <p className="text-[11px] font-semibold text-brand-700 dark:text-brand-200">
               Touche Entrée : encaisse le reste dû en espèces, puis une seconde Entrée valide la vente.
-            </span>
+            </p>
           </div>
 
           {parts.length > 0 && (
             <ul className="space-y-1.5">
               {parts.map((p) => (
                 <li key={p.id} className="flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-sm dark:border-white/10">
-                  <Badge tone="blue">{labelOf(p.method)}</Badge>
+                  <Badge tone="blue">
+                    {labelOf(p.method)}
+                    {p.operator ? ` · ${operatorLabel(p.operator)}` : ''}
+                  </Badge>
                   {p.reference && <span className="text-[11px] text-slate-400">{p.reference}</span>}
-                  <span className="ml-auto font-bold text-slate-800 dark:text-slate-100">{money(p.amount)}</span>
+                  <span className="ml-auto text-right font-bold text-slate-800 dark:text-slate-100">
+                    {p.currency && p.currency !== saleCurrency ? (
+                      <>
+                        <span className="block">
+                          {p.amount.toLocaleString('fr-FR')} {p.currency}
+                        </span>
+                        <span className="block text-[10px] font-semibold text-slate-500">
+                          ≈ {money(p.amountInSale)}
+                        </span>
+                      </>
+                    ) : (
+                      money(p.amount)
+                    )}
+                  </span>
                   <button
                     onClick={() => setParts((prev) => prev.filter((x) => x.id !== p.id))}
                     className="rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-rose-600 dark:hover:bg-white/10"
@@ -1462,6 +2477,32 @@ function PaymentModal({
           <p className="text-xs text-slate-500">
             {remaining > 0 ? `Reste à payer ${money(remaining)}` : 'Entièrement soldé'} · encaissé {money(paid)}
           </p>
+          <div className="border-t border-dashed border-slate-200 pt-3 dark:border-white/10">
+            <label
+              htmlFor="pos-pay-customer"
+              className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-slate-400"
+            >
+              Client
+            </label>
+            <Select
+              id="pos-pay-customer"
+              value={customerId}
+              onChange={(e) => onCustomerChange(e.target.value === 'none' ? 'none' : Number(e.target.value))}
+              className="h-9 w-full py-1 text-xs"
+            >
+              <option value="none">Client de passage</option>
+              {customers.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.name} — {num(c.credit_balance) > 0 ? `dette ${moneyOf(c.credit_balance)}` : 'sans dette'}
+                </option>
+              ))}
+            </Select>
+            {customerName && (
+              <p className="mt-1 text-[10px] text-slate-500">
+                {customerName} · crédit disponible {money(creditAvailable)}
+              </p>
+            )}
+          </div>
           <div className="mt-3 space-y-1.5 border-t border-dashed border-slate-200 pt-3 text-xs dark:border-white/10">
             {parts.length === 0 && (
               <div className="flex justify-between">
@@ -1471,11 +2512,21 @@ function PaymentModal({
             )}
             {parts.map((p) => (
               <div key={p.id} className="flex justify-between">
-                <span className="text-slate-500">{labelOf(p.method)}</span>
-                <span className="font-semibold">{money(p.amount)}</span>
+                <span className="text-slate-500">
+                  {labelOf(p.method)}
+                  {p.operator ? ` · ${operatorLabel(p.operator)}` : ''}
+                </span>
+                <span className="font-semibold">
+                  {p.currency && p.currency !== saleCurrency ? `${p.amount.toLocaleString('fr-FR')} ${p.currency}` : money(p.amountInSale)}
+                </span>
               </div>
             ))}
           </div>
+          <div className="flex justify-between">
+            <span>Reste dû</span>
+            <span className="font-semibold">{money(remaining)}</span>
+          </div>
+          <p className="text-[10px] text-slate-400">Devise du ticket : {saleCurrency}</p>
           <p className="pt-2 text-[11px] leading-relaxed text-slate-400">
             Tout est enregistré d’un seul coup : stock retiré, ticket numéroté, trace conservée. Si l’un échoue, la vente n’est pas passée.
           </p>
@@ -1492,6 +2543,7 @@ function HoldModal({
   current,
   items,
   canPark,
+  parkedId,
   onTake,
   onPark,
   onDrop,
@@ -1502,6 +2554,7 @@ function HoldModal({
   current: { lines: { variant: number; quantity: string }[]; customer: number | null }
   items: Item[]
   canPark: boolean
+  parkedId: number | null
   onTake: (basket: PendingBasket) => void
   onPark: () => void
   onDrop: () => void
@@ -1509,15 +2562,28 @@ function HoldModal({
   const [label, setLabel] = useState('')
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
+  const [confirmId, setConfirmId] = useState<number | null>(null)
 
   async function park() {
     if (!current.lines.length) return setMessage('Le panier actuel est vide.')
-    if (!label.trim()) return setMessage('Donnez un repère (ex. « Client file 3 »).')
     setBusy(true)
     setMessage('')
     try {
-      await sales.createBasket({ label: label.trim(), lines: current.lines, customer: current.customer })
+      if (parkedId) {
+        await sales.updateBasket(parkedId, {
+          lines: current.lines,
+          customer: current.customer,
+          notes: label.trim() || undefined,
+        })
+      } else {
+        await sales.createBasket({
+          label: label.trim() || undefined,
+          lines: current.lines,
+          customer: current.customer,
+        })
+      }
       setLabel('')
+      setConfirmId(null)
       onPark()
     } catch (error) {
       setMessage(error instanceof ApiError ? error.message : 'Mise en attente impossible.')
@@ -1528,8 +2594,10 @@ function HoldModal({
 
   async function drop(basket: PendingBasket) {
     setBusy(true)
+    setMessage('')
     try {
       await sales.dropBasket(basket.id)
+      setConfirmId(null)
       onDrop()
     } catch (error) {
       setMessage(error instanceof ApiError ? error.message : 'Suppression impossible.')
@@ -1539,47 +2607,374 @@ function HoldModal({
   }
 
   return (
-    <Modal open={open} title="Paniers en attente" width="max-w-xl" onClose={onClose}>
+    <Modal open={open} title="Factures en attente" width="max-w-2xl" onClose={onClose}>
       <div className="space-y-3">
-        <div className="flex gap-2">
-          <Input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="Repère du panier à mettre en attente" />
-          <Button onClick={park} disabled={busy || !canPark}>
-            Mettre en attente
-          </Button>
-        </div>
+        {current.lines.length > 0 && (
+          <div className="border border-slate-200 bg-slate-50 px-3 py-2.5 dark:border-white/10 dark:bg-white/5">
+            <p className="text-xs font-bold uppercase tracking-wide text-slate-500">
+              {parkedId ? 'Mettre à jour la facture en attente' : 'Mettre le panier en attente'}
+            </p>
+            <div className="mt-2 flex gap-2">
+              <Input
+                value={label}
+                onChange={(e) => setLabel(e.target.value)}
+                placeholder="Repère facultatif (ex. Client file 3)"
+              />
+              <Button onClick={() => void park()} disabled={busy || !canPark}>
+                {parkedId ? 'Mettre à jour' : 'Mettre en attente'}
+              </Button>
+            </div>
+          </div>
+        )}
         {!canPark && (
           <p className="text-[11px] text-slate-500">La mise en attente demande la permission « sale.create ».</p>
         )}
 
         {baskets.length === 0 ? (
-          <Empty title="Aucun panier en attente" hint="Les paniers garés sur la branche réapparaissent ici." />
+          <Empty title="Aucune facture en attente" hint="Les factures mises en attente sur la branche réapparaissent ici." />
         ) : (
           <ul className="space-y-2">
-            {baskets.map((b) => (
-              <li key={b.id} className="flex items-center gap-2 rounded-xl border border-slate-200 px-3 py-2 text-sm dark:border-white/10">
-                <div className="min-w-0">
-                  <p className="truncate font-semibold text-slate-700 dark:text-slate-200">{b.label}</p>
-                  <p className="text-[11px] text-slate-500">
-                    {plural(b.lines.length, 'ligne')} · {moneyOf(b.total_preview)} · {b.branch_name}
-                    {b.lines.some((row) => !items.some((i) => i.variant.id === row.variant)) && ' · lignes plus vendables'}
-                  </p>
-                </div>
-                <div className="ml-auto flex gap-1">
-                  <Button size="sm" onClick={() => onTake(b)} disabled={busy}>
-                    Reprendre
-                  </Button>
-                  <Button size="sm" variant="ghost" onClick={() => drop(b)} disabled={busy} title="Écarter ce panier">
-                    <Icon path={icons.trash} className="h-4 w-4" />
-                  </Button>
-                </div>
-              </li>
-            ))}
+            {baskets.map((b) => {
+              const missing = b.lines.some((row) => !items.some((i) => i.variant.id === row.variant))
+              return (
+                <li key={b.id} className="border border-slate-200 px-3 py-2.5 dark:border-white/10">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="min-w-0 flex-1">
+                      <p className="flex flex-wrap items-center gap-2 text-sm font-bold text-slate-800 dark:text-slate-100">
+                        <span className="font-mono text-xs text-teal-700 dark:text-teal-300">{b.number || b.label}</span>
+                        <span className="truncate text-xs font-semibold text-slate-500">
+                          {b.customer_name || b.label}
+                        </span>
+                      </p>
+                      <p className="text-[11px] text-slate-500">
+                        {plural(b.lines.length, 'ligne')} · {moneyOf(b.total_preview)} · {dateTimeLabel(b.created_at)}
+                        {b.held_by_name ? ` · ${b.held_by_name}` : ''}
+                      </p>
+                      {missing && (
+                        <p className="text-[10px] font-semibold text-amber-600">Certaines lignes ne sont plus vendables.</p>
+                      )}
+                    </div>
+                    <div className="ml-auto flex shrink-0 items-center gap-1">
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        icon={<Icon path={icons.edit} className="h-3.5 w-3.5" />}
+                        onClick={() => onTake(b)}
+                        disabled={busy}
+                        title="Reprendre dans le panier pour modifier ou encaisser"
+                      >
+                        Modifier
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setConfirmId(b.id)}
+                        disabled={busy}
+                        title="Supprimer cette facture en attente"
+                      >
+                        <Icon path={icons.trash} className="h-4 w-4" />
+                      </Button>
+                    </div>
+                  </div>
+                  {confirmId === b.id && (
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2 dark:border-white/10">
+                      <span className="text-xs font-semibold text-rose-700 dark:text-rose-300">
+                        Supprimer la facture {b.number || b.label} ?
+                      </span>
+                      <div className="flex gap-1">
+                        <Button size="sm" variant="ghost" onClick={() => setConfirmId(null)} disabled={busy}>
+                          Non
+                        </Button>
+                        <Button size="sm" variant="danger" onClick={() => void drop(b)} disabled={busy}>
+                          Oui, supprimer
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+                </li>
+              )
+            })}
           </ul>
         )}
 
-        {message && <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">{message}</p>}
+        {message && (
+          <p className="border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-300">
+            {message}
+          </p>
+        )}
       </div>
     </Modal>
+  )
+}
+
+function ProformaModal({
+  open,
+  onClose,
+  proformas,
+  current,
+  customerName,
+  canCreate,
+  onRefresh,
+  onLoaded,
+}: {
+  open: boolean
+  onClose: () => void
+  proformas: Proforma[]
+  current: { lines: { variant: number; quantity: string }[]; customer: number | null; total: number; count: number }
+  customerName?: string
+  canCreate: boolean
+  onRefresh: () => void
+  onLoaded: (entry: Proforma) => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const [message, setMessage] = useState('')
+  const [printing, setPrinting] = useState<ProformaDoc | null>(null)
+  const [confirmId, setConfirmId] = useState<number | null>(null)
+
+  async function establish() {
+    if (!current.lines.length) return
+    setBusy(true)
+    setMessage('')
+    try {
+      const created = await sales.createProforma({ lines: current.lines, customer: current.customer })
+      setPrinting(created.document)
+      onRefresh()
+    } catch (error) {
+      setMessage(error instanceof ApiError ? error.details?.[0]?.message || error.message : 'Création du proforma impossible.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function cancel(entry: Proforma) {
+    setBusy(true)
+    setMessage('')
+    try {
+      await sales.dropProforma(entry.id)
+      setConfirmId(null)
+      onRefresh()
+    } catch (error) {
+      setMessage(error instanceof ApiError ? error.message : 'Annulation impossible.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <>
+      <Modal open={open} title="Proformas" width="max-w-3xl" onClose={onClose}>
+        <div className="space-y-4">
+          <div className="border border-slate-200 bg-slate-50 px-4 py-3 dark:border-white/10 dark:bg-white/5">
+            <p className="text-xs font-bold uppercase tracking-wide text-slate-500">Établir un proforma depuis le panier</p>
+            <p className="mt-1 text-sm text-slate-700 dark:text-slate-200">
+              {current.count ? `${plural(current.count, 'ligne')} · ${money(current.total)}` : 'Le panier est vide.'}
+              {customerName ? ` · ${customerName}` : ' · Client de passage'}
+            </p>
+            <p className="mt-1 text-[11px] text-slate-500">
+              Le proforma est numéroté et imprimable. Chargé à la caisse, il se convertit en facture au moment de
+              l’encaissement.
+            </p>
+            <Button className="mt-3" onClick={() => void establish()} disabled={!canCreate || busy}>
+              {busy ? 'Enregistrement…' : 'Enregistrer le proforma'}
+            </Button>
+          </div>
+
+          <div>
+            <p className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-400">
+              Proformas en cours ({proformas.length})
+            </p>
+            {proformas.length === 0 ? (
+              <Empty title="Aucun proforma en cours" hint="Les proformas établis depuis la caisse apparaissent ici." />
+            ) : (
+              <ul className="space-y-2">
+                {proformas.map((entry) => (
+                  <li key={entry.id} className="border border-slate-200 px-3 py-2.5 dark:border-white/10">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <div className="min-w-0 flex-1">
+                        <p className="flex flex-wrap items-center gap-2 text-sm font-bold text-slate-800 dark:text-slate-100">
+                          <span className="font-mono text-xs text-teal-700 dark:text-teal-300">{entry.number}</span>
+                          <span className="truncate text-xs font-semibold text-slate-500">
+                            {entry.customer_name || 'Client de passage'}
+                          </span>
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          {plural(entry.lines.length, 'ligne')} · {moneyOf(entry.total)} · {dateTimeLabel(entry.created_at)}
+                          {entry.created_by_name ? ` · ${entry.created_by_name}` : ''}
+                        </p>
+                      </div>
+                      <div className="ml-auto flex shrink-0 items-center gap-1">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          icon={<Icon path={icons.edit} className="h-3.5 w-3.5" />}
+                          onClick={() => onLoaded(entry)}
+                          disabled={busy}
+                          title="Charger dans le panier pour convertir en facture"
+                        >
+                          Charger
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          icon={<Icon path={icons.print} className="h-3.5 w-3.5" />}
+                          onClick={() => setPrinting(entry.document)}
+                          disabled={busy}
+                        >
+                          Imprimer
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={() => setConfirmId(entry.id)}
+                          disabled={busy}
+                          title="Annuler ce proforma"
+                        >
+                          <Icon path={icons.trash} className="h-4 w-4" />
+                        </Button>
+                      </div>
+                    </div>
+                    {confirmId === entry.id && (
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 pt-2 dark:border-white/10">
+                        <span className="text-xs font-semibold text-rose-700 dark:text-rose-300">
+                          Annuler le proforma {entry.number} ?
+                        </span>
+                        <div className="flex gap-1">
+                          <Button size="sm" variant="ghost" onClick={() => setConfirmId(null)} disabled={busy}>
+                            Non
+                          </Button>
+                          <Button size="sm" variant="danger" onClick={() => void cancel(entry)} disabled={busy}>
+                            Oui, annuler
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          {message && (
+            <p className="border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-300">
+              {message}
+            </p>
+          )}
+        </div>
+      </Modal>
+
+      {printing && (
+        <InvoicePrintOverlay intro="Proforma — aperçu avant impression." onClose={() => setPrinting(null)}>
+          <ProformaDocument doc={printing} />
+        </InvoicePrintOverlay>
+      )}
+    </>
+  )
+}
+
+function ProformaDocument({ doc }: { doc: ProformaDoc }) {
+  const headOffice = [doc.company_address, doc.company_city].filter(Boolean).join(', ')
+  const place = [doc.branch_address, doc.branch_city].filter(Boolean).join(', ')
+  return (
+    <div className="mx-auto w-full max-w-[760px] bg-white px-10 py-9 text-slate-800 print:max-w-none print:p-0">
+      <div className="flex items-start justify-between gap-8">
+        <CompanyIdentity
+          company={doc.company}
+          legalName={doc.company_legal_name}
+          addressLine={headOffice}
+          contactLine={[doc.company_phone && `Tél. ${doc.company_phone}`, doc.company_email].filter(Boolean).join(' · ')}
+          taxId={doc.company_tax_id}
+          logo={doc.company_logo}
+          accent="teal"
+        />
+        <div className="shrink-0 text-right">
+          <p className="text-[10px] font-semibold uppercase tracking-[0.28em] text-slate-400">Facture proforma</p>
+          <p className="mt-1 font-mono text-[15px] font-semibold text-slate-900">{doc.number}</p>
+          <p className="mt-1 text-[11px] text-slate-500">
+            {new Date(doc.date).toLocaleString('fr-FR', {
+              day: '2-digit',
+              month: 'long',
+              year: 'numeric',
+              hour: '2-digit',
+              minute: '2-digit',
+              timeZone: doc.timezone ?? undefined,
+            })}
+          </p>
+          <p className="mt-2 inline-block border border-teal-700/40 px-2 py-0.5 text-[9px] font-semibold uppercase tracking-[0.12em] text-teal-800">
+            {doc.status === 'converted' ? `Converti en facture ${doc.sale_number}` : 'En cours de validité'}
+          </p>
+        </div>
+      </div>
+
+      <div className="mt-6 border-t-2 border-teal-800" />
+
+      <div className="mt-5 grid grid-cols-3 gap-8 text-[11px] leading-5">
+        <div>
+          <p className="text-[9px] font-semibold uppercase tracking-[0.14em] text-slate-400">Établissement</p>
+          <p className="mt-1 text-[12px] font-semibold text-slate-900">{doc.branch}</p>
+          {doc.branch_code && <p className="text-slate-500">Code {doc.branch_code}</p>}
+          {place && <p className="text-slate-500">{place}</p>}
+          {doc.branch_phone && <p className="text-slate-500">Tél. {doc.branch_phone}</p>}
+        </div>
+        <div>
+          <p className="text-[9px] font-semibold uppercase tracking-[0.14em] text-slate-400">Client</p>
+          <p className="mt-1 text-[12px] font-semibold text-slate-900">{doc.customer || 'Client de passage'}</p>
+        </div>
+        <div>
+          <p className="text-[9px] font-semibold uppercase tracking-[0.14em] text-slate-400">Établi par</p>
+          <p className="mt-1 text-[12px] font-semibold text-slate-900">{doc.prepared_by || '—'}</p>
+        </div>
+      </div>
+
+      <div className="mt-6">
+        <table className="w-full border-collapse text-[11px]">
+          <thead>
+            <tr className="bg-teal-800 text-[9px] font-semibold uppercase tracking-[0.1em] text-teal-50">
+              <th className="px-2 py-1.5 text-left">Désignation</th>
+              <th className="w-24 px-2 py-1.5 text-left">Code</th>
+              <th className="w-16 px-2 py-1.5 text-right">Qté</th>
+              <th className="w-28 px-2 py-1.5 text-right">Prix unitaire</th>
+              <th className="w-28 px-2 py-1.5 text-right">Total</th>
+            </tr>
+          </thead>
+          <tbody>
+            {doc.lines.map((line, index) => (
+              <tr key={`${line.variant}-${index}`} className="border-b border-slate-200">
+                <td className="px-2 py-1.5 font-semibold text-slate-800">{line.name}</td>
+                <td className="px-2 py-1.5 font-mono text-[10px] text-slate-500">{line.sku}</td>
+                <td className="px-2 py-1.5 text-right font-mono">{qtyOf(line.quantity)}</td>
+                <td className="px-2 py-1.5 text-right font-mono">{moneyOf(line.unit_price)}</td>
+                <td className="px-2 py-1.5 text-right font-mono font-semibold text-slate-900">{moneyOf(line.total)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="mt-6 flex justify-end">
+        <div className="w-full max-w-[280px] border-t-2 border-teal-800 pt-3">
+          <div className="flex items-baseline justify-between">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Total proforma</span>
+            <span className="font-mono text-[20px] font-bold text-slate-900">{moneyOf(doc.total)}</span>
+          </div>
+        </div>
+      </div>
+
+      {doc.notes && <p className="mt-4 text-[11px] text-slate-600">Note : {doc.notes}</p>}
+
+      <p className="mt-5 text-[10px] leading-relaxed text-slate-500">
+        Ce document est un proforma : il ne constitue pas une facture et ne vaut pas preuve de paiement. Il sera converti
+        en facture au moment de l’encaissement, dans la limite des stocks disponibles.
+      </p>
+
+      <div className="mt-10 grid grid-cols-2 gap-10 text-[10px] text-slate-500">
+        <div>
+          <p className="border-t border-slate-400 pt-1">Bon pour accord — le client</p>
+        </div>
+        <div>
+          <p className="border-t border-slate-400 pt-1">Cachet et signature — {doc.branch}</p>
+        </div>
+      </div>
+    </div>
   )
 }
 

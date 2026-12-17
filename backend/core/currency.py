@@ -99,17 +99,16 @@ def rate_payload(source, target, on_date=None):
 
 
 def rate_for_sale(sale_currency, payment_currency, on_date=None):
-    """Taux de conversion vers la devise de la vente ; 1 si la devise est identique."""
+    """Combien d'unités de la devise de la vente vaut 1 unité de la devise de paiement.
+
+    1 USD payé pour une vente en CDF avec un taux « 1 USD = 2 300 CDF » renvoie 2 300 :
+    le montant encaissé en dollars est multiplié par ce taux pour être imputé sur le ticket.
+    """
     if payment_currency is None:
         return Decimal("1")
     if sale_currency is None or payment_currency.pk == sale_currency.pk:
         return Decimal("1")
     rate = rate_for(payment_currency, sale_currency, on_date)
-    if rate is None:
-        # Un taux saisi dans l'autre sens (CDF → USD) reste exploitable.
-        inverse = rate_for(sale_currency, payment_currency, on_date)
-        if inverse is not None and inverse > 0:
-            rate = Decimal("1") / inverse
     if rate is None or rate <= 0:
         return None
     return rate

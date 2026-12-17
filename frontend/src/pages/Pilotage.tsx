@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { Badge, Button, Card, Empty, ErrorState, Icon, Skeleton, cx, icons } from '../components/ui'
 import { useApp } from '../components/AppShell'
 import { UpdatePanel } from '../components/UpdatePanel'
+import { InstallApp } from '../components/InstallApp'
 import { platform } from '../api/resources'
 import { useAsync } from '../api/useAsync'
 import type { DashboardSummary } from '../api/types'
@@ -78,7 +79,7 @@ export default function Pilotage() {
         <Body data={view.data} can={can} onOpen={(to) => navigate(to)} stale={Boolean(view.error)} onRetry={view.refetch} />
       )}
 
-      <InstallHint canSettings={can('settings.manage')} onOpen={() => navigate('/app/parametres?tab=sync')} />
+      <InstallApp canSettings={can('settings.manage')} onOpenSettings={() => navigate('/app/parametres?tab=sync')} />
     </div>
   )
 }
@@ -274,32 +275,6 @@ function PilotKpi({ label, value, caption, tone }: { label: string; value: strin
       <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-500">{label}</p>
       <p className={cx('mt-1 break-words text-[22px] font-semibold leading-tight tabular-nums', tone)}>{value}</p>
       <p className="mt-1 text-[11px] leading-snug text-slate-500">{caption}</p>
-    </div>
-  )
-}
-
-function InstallHint({ canSettings, onOpen }: { canSettings: boolean; onOpen: () => void }) {
-  const standalone =
-    typeof window !== 'undefined' &&
-    (window.matchMedia('(display-mode: standalone)').matches || Boolean((navigator as Navigator & { standalone?: boolean }).standalone))
-  const desktop = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
-  if (standalone || desktop) return null
-  return (
-    <div className="border border-dashed border-brand-300 bg-brand-50/60 px-4 py-3 text-xs leading-relaxed text-brand-900 dark:border-brand-500/30 dark:bg-brand-500/10 dark:text-brand-100">
-      <p className="flex items-center gap-2 font-semibold">
-        <Icon path={icons.phone} className="h-4 w-4 shrink-0" />
-        Utiliser NetPharma+ sur le téléphone
-      </p>
-      <p className="mt-1.5">
-        Android : menu <span className="font-semibold">⋮</span> → <span className="font-semibold">Ajouter à l'écran d'accueil</span>.
-        iPhone : <span className="font-semibold">Partager</span> → <span className="font-semibold">Sur l'écran d'accueil</span>.
-        L'adresse HTTPS Tailscale donne une application installable qui fonctionne aussi hors-ligne.
-      </p>
-      {canSettings && (
-        <Button size="sm" variant="secondary" className="mt-2" onClick={onOpen}>
-          Configurer l'accès téléphone
-        </Button>
-      )}
     </div>
   )
 }

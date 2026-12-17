@@ -4,7 +4,15 @@ from rest_framework import serializers
 
 from core import permission_codes as pc
 from core.permissions import has_permission_code
-from inventory.models import Lot, MovementType, Stock, StockMovement, StockSnapshot
+from inventory.models import (
+    Lot,
+    MovementType,
+    Stock,
+    StockCountLine,
+    StockCountSession,
+    StockMovement,
+    StockSnapshot,
+)
 
 
 def _actor(serializer):
@@ -73,6 +81,8 @@ class StockMovementSerializer(serializers.ModelSerializer):
     product_name = serializers.CharField(source="variant.product.name", read_only=True)
     movement_type_label = serializers.CharField(source="get_movement_type_display", read_only=True)
     created_by_name = serializers.CharField(source="created_by.full_name", read_only=True)
+    lot_code = serializers.SerializerMethodField()
+    lot_expiry_date = serializers.SerializerMethodField()
 
     class Meta:
         model = StockMovement
@@ -85,6 +95,8 @@ class StockMovementSerializer(serializers.ModelSerializer):
             "sku",
             "product_name",
             "lot",
+            "lot_code",
+            "lot_expiry_date",
             "movement_type",
             "movement_type_label",
             "quantity",
@@ -99,6 +111,12 @@ class StockMovementSerializer(serializers.ModelSerializer):
             "created_at",
         ]
         read_only_fields = fields
+
+    def get_lot_code(self, obj):
+        return obj.lot.code if obj.lot_id and obj.lot else ""
+
+    def get_lot_expiry_date(self, obj):
+        return obj.lot.expiry_date.isoformat() if obj.lot_id and obj.lot and obj.lot.expiry_date else None
 
     def validate_movement_type(self, value):
         if value not in MovementType.values:
@@ -172,3 +190,94 @@ class StockSnapshotCreateSerializer(serializers.Serializer):
     branch = serializers.IntegerField(required=False)
     period = serializers.RegexField(r"^\d{4}-(0[1-9]|1[0-2])$", required=False)
     note = serializers.CharField(max_length=255, required=False, allow_blank=True)
+
+
+class StockCountLineSerializer(serializers.ModelSerializer):
+    """Ligne d'inventaire : le stock théorique et l'écart restent masqués sans stock.quantity."""
+
+    sku = serializers.CharField(source="variant.sku", read_only=True)
+    barcode = serializers.CharField(source="variant.barcode", read_only=True)
+    product_name = serializers.CharField(source="variant.product.name", read_only=True)
+    variant_name = serializers.CharField(source="variant.name", read_only=True)
+    counted_by_name = serializers.CharField(source="counted_by.full_name", read_only=True)
+
+    class Meta:
+        model = StockCountLine
+        fields = [
+            "id",
+            "variant",
+            "sku",
+            "barcode",
+            "product_name",
+            "variant_name",
+            "counted_quantity",
+            "counted_by_name",
+            "counted_at",
+            "system_quantity",
+            "variance",
+        ]
+        read_only_fields = fields
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        actor = _actor(self)
+        if not has_permission_code(actor, pc.STOCK_QUANTITY):
+            data["system_quantity"] = None
+            data["variance"] = None
+        return data
+
+
+class StockCountSessionSerializer(serializers.ModelSerializer):
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+    branch_code = serializers.CharField(source="branch.code", read_only=True)
+    status_label = serializers.CharField(source="get_status_display", read_only=True)
+    created_by_name = serializers.CharField(source="created_by.full_name", read_only=True)
+    validated_by_name = serializers.CharField(source="validated_by.full_name", read_only=True)
+    lines = StockCountLineSerializer(many=True, read_only=True)
+    line_count = serializers.SerializerMethodField()
+
+    class Meta:
+        model = StockCountSession
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "branch_name",
+            "branch_code",
+            "number",
+            "status",
+            "status_label",
+            "note",
+            "created_by_name",
+            "created_at",
+            "validated_by_name",
+            "validated_at",
+            "line_count",
+            "lines",
+        ]
+        read_only_fields = fields
+
+    def get_line_count(self, obj):
+        return len(obj.lines.all())
+
+
+class StockCountCreateSerializer(serializers.Serializer):
+    branch = serializers.IntegerField(required=False)
+    note = serializers.CharField(max_length=255, required=False, allow_blank=True)
+
+
+class StockCountLineInputSerializer(serializers.Serializer):
+    variant = serializers.IntegerField(required=False, min_value=1)
+    barcode = serializers.CharField(required=False, allow_blank=True, max_length=64)
+    counted_quantity = serializers.DecimalField(
+        max_digits=14, decimal_places=3, min_value=Decimal("0")
+    )
+
+    def validate(self, attrs):
+        if not attrs.get("variant") and not (attrs.get("barcode") or "").strip():
+            raise serializers.ValidationError("Indiquez la variante ou le code-barres compté.")
+        return attrs
+
+
+class StockCountRemoveLineSerializer(serializers.Serializer):
+    variant = serializers.IntegerField(min_value=1)

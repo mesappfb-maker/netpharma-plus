@@ -30,6 +30,7 @@ from accounts.serializers import (
     PasswordResetConfirmSerializer,
     PasswordResetRequestSerializer,
     PinLoginSerializer,
+    PinPasswordResetSerializer,
     RoleSerializer,
     SystemRoleImportSerializer,
     UserCreateSerializer,
@@ -263,6 +264,19 @@ class ResetPasswordView(APIView):
         return Response({"status": "password_changed"})
 
 
+@throttle_scope("pin")
+class PinResetPasswordView(APIView):
+    """Le propriétaire a oublié son mot de passe : il le refait avec son code PIN de caisse."""
+
+    permission_classes = [AllowAny]
+
+    def post(self, request):
+        serializer = PinPasswordResetSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response({"status": "password_changed"})
+
+
 class ChangePasswordView(APIView):
     permission_classes = [IsAuthenticated, IsActiveUser]
 
@@ -486,6 +500,56 @@ class UserViewSet(AuditedModelMixin, viewsets.ModelViewSet):
             **self._audit_place(user),
         )
         return Response({"status": "password_reset", "temporary_password": new_password})
+
+    @action(detail=False, methods=["post"], url_path="revoke-passwords", required_permissions=pc.USER_MANAGE)
+    def revoke_passwords(self, request):
+        """Révoque d'un coup le mot de passe de tous les autres comptes : chacun reçoit un
+        temporaire à changer à la prochaine connexion, et ses sessions ouvertes tombent."""
+        actor = request.user
+        targets = []
+        for user in self.get_queryset().filter(is_active=True).exclude(pk=actor.pk).order_by("full_name", "id"):
+            try:
+                self._ensure_can_manage(user)
+            except InsufficientPermissions:
+                continue
+            targets.append(user)
+        issued = []
+        now = timezone.now()
+        with transaction.atomic():
+            for user in targets:
+                temporary = generate_temporary_password()
+                user.set_password(temporary)
+                user.must_change_password = True
+                user.password_changed_at = now
+                user.failed_login_attempts = 0
+                user.login_locked_until = None
+                user.save(
+                    update_fields=[
+                        "password",
+                        "must_change_password",
+                        "password_changed_at",
+                        "failed_login_attempts",
+                        "login_locked_until",
+                    ]
+                )
+                issued.append(
+                    {
+                        "id": user.pk,
+                        "full_name": user.full_name,
+                        "login_identifier": user.login_identifier,
+                        "temporary_password": temporary,
+                    }
+                )
+            record_audit(
+                request=request,
+                action="password_reset",
+                model_name="User",
+                object_id=actor.pk,
+                reason="Révocation des mots de passe des autres comptes",
+                changes={"revoked": [item["id"] for item in issued]},
+                **self._audit_place(actor),
+            )
+        return Response({"count": len(issued), "results": issued})
 
     @action(detail=True, methods=["post"], required_permissions=pc.USER_MANAGE)
     def restore(self, request, pk=None):

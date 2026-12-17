@@ -2,7 +2,7 @@
 
 import django_filters as filters
 
-from sales.models import Payment, PendingBasket, Return, Sale
+from sales.models import Payment, PendingBasket, Proforma, Return, Sale
 
 
 class SaleFilter(filters.FilterSet):
@@ -37,10 +37,21 @@ class ReturnFilter(filters.FilterSet):
 class PendingBasketFilter(filters.FilterSet):
     branch = filters.NumberFilter(field_name="branch_id")
     register = filters.NumberFilter(field_name="register_id")
+    customer = filters.NumberFilter(field_name="customer_id")
 
     class Meta:
         model = PendingBasket
-        fields = ["branch", "register", "status"]
+        fields = ["branch", "register", "status", "customer"]
+
+
+class ProformaFilter(filters.FilterSet):
+    branch = filters.NumberFilter(field_name="branch_id")
+    register = filters.NumberFilter(field_name="register_id")
+    customer = filters.NumberFilter(field_name="customer_id")
+
+    class Meta:
+        model = Proforma
+        fields = ["branch", "register", "status", "customer"]
 
 
 class PaymentFilter(filters.FilterSet):

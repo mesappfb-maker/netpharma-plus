@@ -92,17 +92,27 @@ et aucune vente ne part vers un logiciel tiers.
 Le centre commercial à plusieurs boutiques, lui, attendra : la base se centralisera plus tard
 sur un serveur loué (PostgreSQL, HTTPS), pas une base par boutique.
 
-## 5 bis · Le gérant consulte dans un navigateur (optionnel)
+## 5 bis · Le gérant consulte dans un navigateur et sur téléphone (optionnel)
 
-La caisse peut aussi servir une page de consultation pour un téléphone ou un autre ordinateur.
+La caisse peut aussi servir la même application (gestion complète, rôles et permissions compris) à
+un téléphone ou à un autre ordinateur.
 
-1. Sur le poste serveur : **Paramètres → Réseau & sauvegardes**, activer le partage, puis
-   redémarrer la caisse. L'adresse de consultation s'affiche, par exemple `http://192.168.1.20:8000`.
-2. Sur le **même Wi-Fi**, ouvrir cette adresse dans le navigateur du gérant.
-3. Créer pour lui un compte au rôle **lecture seule** s'il ne doit que consulter.
+1. **Même Wi-Fi (boutique)** : sur le poste serveur, **Paramètres → Réseau & sauvegardes →
+   Accès depuis un téléphone**, activez le partage réseau. L'adresse locale et son **QR code**
+   s'affichent ; les autres postes et téléphones du magasin se connectent en les scannant.
+2. **À distance (Tailscale Serve)** : installez **Tailscale sur le poste et sur le téléphone** avec
+   le même compte, connectez-les à votre réseau privé, puis activez **Tailscale Serve** dans la
+   même carte. Le téléphone ouvre l'application en HTTPS sur le nom privé du poste
+   (`https://<poste>.<reseau>.ts.net`), également par QR code. Aucun port n'est ouvert sur la box ni
+   sur Internet, et la base SQLite n'est jamais exposée.
+3. **Installer sur le téléphone** : Android « Ajouter à l'écran d'accueil », iPhone « Sur l'écran
+   d'accueil » (PWA installable, avec verrouillage par PIN et fonctionnement hors-ligne).
 
-À distance, ne jamais ouvrir le port sur Internet : passer par un réseau privé **Tailscale** ou un
-**tunnel TLS**. Cette option n'est pas nécessaire au fonctionnement de la caisse.
+Créez un compte dédié par personne (rôle **caissier** pour encaisser/compter à l'aveugle, **gérant**
+pour piloter, **lecture seule** pour consulter). La connexion Tailscale elle-même reste un geste
+manuel sur le poste et sur le téléphone ; sans compte Tailscale, l'application fonctionne en local
+et sur le Wi-Fi de la boutique comme avant. Chaque activation ou coupure de l'accès distant est
+inscrite au journal d'audit.
 
 ## 6 · En cas de coupure
 
@@ -126,6 +136,10 @@ les images produits.
 
 - **Restaurer** se fait en un clic sur l'archive voulue ; l'état d'avant est automatiquement
   gardé sous `…-avant-restauration.zip`. Redémarrer la caisse après une restauration.
+- La liste, le déclenchement et le téléchargement des archives exigent la permission
+  **`backup.manage`** (réservée au propriétaire par défaut) : l'archive contient toute la base, y
+  compris les empreintes de mots de passe et de PIN. La restauration reste réservée au
+  super-admin.
 - Par précaution, copier le dossier `backups` une fois par semaine sur une clé USB.
 - Une désinstallation **ne supprime pas** les ventes : tout reste dans `C:\ProgramData\NetPharmaPlus`.
 
@@ -216,11 +230,20 @@ Format du manifeste :
 }
 ```
 
-- `installer_url` peut être relatif au manifeste ; seuls `http://` et `https://` sont acceptés.
+- `installer_url` peut être relatif au manifeste ; **HTTPS obligatoire** (seul `http://localhost`,
+  `127.0.0.1` ou `::1` est toléré pour un test local), sans identifiants dans l'URL, sans adresse
+  interne et sans redirection vers une cible interdite — comme pour les webhooks e-commerce.
 - `sha256` et `size` sont ceux de l'installeur construit (voir `INSTALLEUR-SHA256.txt`) ; toute
-  différence de taille ou d'empreinte abandonne la mise à jour.
+  différence de taille ou d'empreinte abandonne la mise à jour. Le fichier doit rester dans
+  `updates\telechargements\` et son nom commencer par `NetPharmaPlus-Setup-`.
 - `notes` s'affiche dans le panneau MAJ avant le téléchargement (4 000 caractères au plus).
 - La version doit être strictement supérieure à celle de la caisse pour être proposée.
+- Si la caisse ne se ferme pas dans les **30 minutes**, le script d'installation abandonne sans
+  rien installer et l'écrit dans `updates\apply.log`.
+- La synchronisation e-commerce se règle dans **Paramètres → Réseau & sauvegardes →
+  Synchronisation e-commerce & livraison** (URL HTTPS, secret de 16 caractères minimum jamais relu
+  en clair, test, file de reprise, réessai des échecs). Chaque configuration ou relance est inscrite
+  à l'audit.
 
 **Régler l'adresse sur le poste** : **Paramètres → Réseau & sauvegardes → Mise à jour de
 l'application** (réservé à `settings.manage`), ou variable d'environnement
@@ -239,6 +262,24 @@ d'audit (`app_update`). Sans source réglée, le bouton MAJ renvoie vers ce rég
   d'impression propose **A4**, **ticket 58 mm** et **ticket 80 mm**.
 - [ ] Le logo de la pharmacie (**Paramètres → Général & branches** → Entreprise) apparaît sur la
   facture A4 et sur le ticket, y compris après redémarrage du serveur local.
+- [ ] Ticket **80 mm** : le QR code est lisible et ouvre la page de vérification (numéro, date,
+  total, statut) sans connexion ; une vente annulée y apparaît « annulée » ; aucune donnée client.
+- [ ] **Caisse (POS)** : liste unique longue des produits et menu déroulant des catégories
+  (plus de pastilles) ; encaissement en espèces USD et FC avec aperçu du rendu mixte.
+- [ ] **Devises** : taux du jour USD → FC saisi ; une vente payée dans l'autre devise calcule le
+  rendu ; le rapport mensuel et les rapports consolident en devise de référence ; retirer le taux
+  d'une date affiche un message clair au lieu d'un total faux.
+- [ ] **Inventaire tournant** (`Achats & stock`) : création, scan/saisie code-barres ou SKU,
+  comptage, retrait d'une ligne, abandon ; le caissier ne voit ni stock théorique ni écart ; le
+  propriétaire valide et les mouvements gain/perte + l'audit apparaissent. Le gérant ne peut pas
+  valider.
+- [ ] **Droits** : le caissier ne voit pas quantités exactes/coûts et ne modifie pas les prix ; le
+  gérant ne modifie pas les prix et ne valide pas les écarts ; clôture aveugle sans écart ni fond
+  attendu pour un non-responsable ; sauvegardes visibles seulement avec `backup.manage`.
+- [ ] **Synchronisation e-commerce** : URL HTTPS + secret généré, activée ; **Envoyer un test**
+  livre un événement signé (en-têtes `X-NetPharma-*`) ; le secret reste masqué après enregistrement.
+- [ ] **Sécurité réseau** : une URL de manifeste ou de webhook en `http://` non locale est refusée ;
+  une empreinte SHA-256 erronée abandonne la mise à jour.
 - [ ] Après une mise à jour : le nom de la pharmacie, les produits et la dernière vente sont
   toujours là, et **Paramètres → Système** affiche la nouvelle version. Le bouton **MAJ** de
   Pilotage vérifie le manifeste et installe la version suivante ; la carte **Mise à jour de
@@ -258,6 +299,25 @@ d'audit (`app_update`). Sans source réglée, le bouton MAJ renvoie vers ce rég
   local la suit, puisqu'il est porté par elle.
 - [ ] Rapports → Rapport mensuel : les boutons **PDF** et **Excel** téléchargent une pièce qui porte
   le même total que l'écran, et l'impression du rapport de séance n'est pas une page blanche.
+
+## 11 · À valider manuellement sur site (accès distant et version 1.1.0)
+
+Ces gestes dépendent d'un compte tiers ou d'une publication et ne peuvent pas être validés sur le
+poste de construction :
+
+- [ ] **Tailscale** : installer Tailscale sur le poste serveur et sur le téléphone, connecter les
+  deux au même compte, puis activer **Tailscale Serve** dans **Paramètres → Réseau & sauvegardes →
+  Accès depuis un téléphone**. Vérifier que le nom MagicDNS et le QR HTTPS s'affichent.
+- [ ] **Téléphone** : ouvrir l'adresse HTTPS Tailscale (ou scanner le QR), se connecter avec un
+  compte dédié, installer la PWA sur l'écran d'accueil, vérifier le fonctionnement hors-ligne et
+  **Désactiver l'accès distant** (l'adresse HTTPS doit alors être fermée, tracée à l'audit).
+- [ ] **Réseau boutique** : depuis un autre appareil du même Wi-Fi, ouvrir l'adresse LAN et son QR ;
+  ne jamais exposer le port 8000 sur Internet ni publier SQLite.
+- [ ] **Mise à jour 1.1.0** : publier le manifeste HTTPS (GitHub Releases ou autre hébergement HTTPS)
+  avec l'installeur 1.1.0, son SHA-256 et sa taille ; régler l'adresse dans **Mise à jour de
+  l'application**, cliquer sur **MAJ** dans Pilotage, vérifier la progression jusqu'à 100 %, le
+  redémarrage silencieux, `updates\apply.log`, puis l'intégrité de `C:\ProgramData\NetPharmaPlus`
+  (base, médias, sauvegardes, clé secrète inchangés).
 
 ---
 

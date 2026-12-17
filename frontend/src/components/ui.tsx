@@ -157,7 +157,7 @@ export function Field({
 const control =
   'w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-brand-600 focus:ring-2 focus:ring-brand-600/20 dark:border-white/12 dark:bg-white/5 dark:text-slate-100'
 
-export function Input({ className, ...rest }: React.InputHTMLAttributes<HTMLInputElement>) {
+export function Input({ className, ...rest }: React.ComponentProps<'input'>) {
   return <input {...rest} className={cx(control, className)} />
 }
 

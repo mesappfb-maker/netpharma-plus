@@ -7,6 +7,7 @@ router = SimpleRouter()
 router.register("stocks", views.StockViewSet, basename="stock")
 router.register("stock-movements", views.StockMovementViewSet, basename="stock-movement")
 router.register("stock-snapshots", views.StockSnapshotViewSet, basename="stock-snapshot")
+router.register("stock-counts", views.StockCountViewSet, basename="stock-count")
 
 urlpatterns = [
     path("", include(router.urls)),

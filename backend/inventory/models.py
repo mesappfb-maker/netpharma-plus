@@ -159,3 +159,75 @@ class StockSnapshot(TimeStampedModel):
 
     def __str__(self):
         return f"{self.branch.code} {self.period} ({self.total_items} lignes)"
+
+
+class StockCountSession(TimeStampedModel):
+    """Inventaire tournant mobile : on compte sans fermer la boutique, on valide après contrôle.
+
+    Une session est un brouillon partagé où chaque compteur saisit ce qu'il a compté (sans voir
+    le stock théorique s'il n'a pas ``stock.quantity``). La validation, réservée à
+    ``stock.validate``, compare les comptages au stock réel du moment et écrit les écarts en
+    mouvements d'inventaire — sans jamais bloquer les ventes en cours.
+    """
+
+    class Status(models.TextChoices):
+        DRAFT = "draft", "En cours"
+        VALIDATED = "validated", "Validé"
+        CANCELLED = "cancelled", "Annulé"
+
+    company = models.ForeignKey("companies.Company", on_delete=models.CASCADE, related_name="stock_count_sessions")
+    branch = models.ForeignKey("branches.Branch", on_delete=models.CASCADE, related_name="stock_count_sessions")
+    number = models.CharField(max_length=64, unique=True)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.DRAFT, db_index=True)
+    note = models.CharField(max_length=255, blank=True)
+    created_by = models.ForeignKey(
+        "accounts.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="stock_counts_created"
+    )
+    validated_by = models.ForeignKey(
+        "accounts.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="stock_counts_validated"
+    )
+    validated_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = "inventaire tournant"
+        verbose_name_plural = "inventaires tournants"
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(fields=["branch", "status"], name="stock_count_branch_status_idx"),
+            models.Index(fields=["company", "created_at"], name="stock_count_company_time_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.number} ({self.get_status_display()})"
+
+
+class StockCountLine(TimeStampedModel):
+    """Quantité comptée d'une variante dans une session d'inventaire tournant."""
+
+    session = models.ForeignKey(StockCountSession, on_delete=models.CASCADE, related_name="lines")
+    variant = models.ForeignKey("products.ProductVariant", on_delete=models.PROTECT, related_name="count_lines")
+    counted_quantity = models.DecimalField(max_digits=14, decimal_places=3)
+    system_quantity = models.DecimalField(
+        max_digits=14, decimal_places=3, null=True, blank=True,
+        help_text="Stock théorique relevé à la validation (jamais exposé sans stock.quantity).",
+    )
+    variance = models.DecimalField(
+        max_digits=14, decimal_places=3, null=True, blank=True,
+        help_text="Écart constaté à la validation (compté − théorique).",
+    )
+    counted_by = models.ForeignKey(
+        "accounts.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="stock_count_lines"
+    )
+    counted_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = "ligne d'inventaire tournant"
+        verbose_name_plural = "lignes d'inventaire tournant"
+        ordering = ["variant__sku"]
+        constraints = [
+            models.UniqueConstraint(fields=["session", "variant"], name="uniq_stock_count_session_variant")
+        ]
+        indexes = [models.Index(fields=["session", "variant"], name="stock_count_line_session_idx")]
+
+    def __str__(self):
+        return f"{self.session.number} · {self.variant_id} = {self.counted_quantity}"

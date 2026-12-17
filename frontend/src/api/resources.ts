@@ -13,6 +13,7 @@ import type {
   Customer,
   CustomerSummary,
   DashboardSummary,
+  EcommerceState,
   Expense,
   ImportReport,
   LoyaltyEntry,
@@ -22,13 +23,20 @@ import type {
   PermissionOption,
   PinOperator,
   Product,
+  ProductHistory,
   ProductVariant,
+  Proforma,
   PurchaseOrder,
+  PurchaseOrderDocument,
+  Requisition,
   Role,
   Sale,
   SaleTicket,
   Stock,
+  StockCountLine,
+  StockCountSession,
   StockMovement,
+  StockRequestItem,
   StockSnapshot,
   StockTransfer,
   Supplier,
@@ -88,6 +96,10 @@ export type PaymentInput = {
   operator?: string
   reference?: string
   card_last4?: string
+  /** Devise remise par le client (USD, CDF…). Vide = devise de la vente. */
+  currency?: string
+  /** Devise de la monnaie rendue. Vide = devise de la vente. */
+  change_currency?: string
 }
 export type SaleCreateInput = {
   branch?: number
@@ -101,11 +113,14 @@ export type SaleCreateInput = {
   idempotency_key?: string
   points_redeemed?: number
   basket?: number
+  proforma?: number
   /** Moment réel du ticket en caisse ; le serveur le conserve même en cas de rejeu différée. */
   occurred_at?: string
   source?: 'online' | 'offline'
   /** Accord du gérant obtenu avant l'encaissement, exigé au-delà du seuil de remise. */
   discount_approval?: string
+  /** Jeton du QR de vérification, généré par le poste hors-ligne ; sinon le serveur en crée un. */
+  verification_token?: string
 }
 
 export type PosRules = {
@@ -142,13 +157,19 @@ export const auth = {
   switchBranch: (branch: number) => api.post<{ branch: BranchBrief }>('/auth/switch-branch/', { branch }),
   logout: (refresh: string | null) => api.post<{ status: string }>('/auth/logout/', { refresh }, { auth: false }),
   changePassword: (current: string, next: string) =>
-    api.post<{ status: string }>('/auth/password/change/', { current_password: current, new_password: next }),
+    api.post<{ status: string }>('/auth/password/change/', { old_password: current, new_password: next }),
   forgotPassword: (identifier: string) =>
     api.post<{ sent: boolean }>('/auth/password/forgot/', { identifier }, { auth: false }),
   resetPassword: (token: string, newPassword: string) =>
     api.post<{ status: string }>(
       '/auth/password/reset/',
       { token, new_password: newPassword },
+      { auth: false },
+    ),
+  resetPasswordWithPin: (identifier: string, pin: string, newPassword: string) =>
+    api.post<{ status: string }>(
+      '/auth/password/reset-pin/',
+      { identifier, pin, new_password: newPassword },
       { auth: false },
     ),
   permissions: () => api.get<unknown>('/auth/permissions/'),
@@ -187,6 +208,7 @@ export const products = {
     return api.post<Product>(`/products/${id}/image/`, form)
   },
   remove: (id: number) => api.del(`/products/${id}/`),
+  history: (id: number, query: Query = {}) => api.get<ProductHistory>(`/products/${id}/history/`, { query }),
   variants: (query: Query = {}) => list<ProductVariant>('/variants/', query),
   createVariant: (body: Record<string, unknown>) => api.post<ProductVariant>('/variants/', body),
   updateVariant: (id: number, body: Record<string, unknown>) => api.patch<ProductVariant>(`/variants/${id}/`, body),
@@ -224,6 +246,19 @@ export const stock = {
     api.post<StockSnapshot>('/stock-snapshots/', body),
 }
 
+/** Inventaire tournant mobile : comptage sur les rayons puis validation définitive par un valideur. */
+export const stockCounts = {
+  list: (query: Query = {}) => list<StockCountSession>('/stock-counts/', query),
+  get: (id: number) => api.get<StockCountSession>(`/stock-counts/${id}/`),
+  create: (body: { note?: string; branch?: number }) => api.post<StockCountSession>('/stock-counts/', body),
+  addLine: (id: number, body: { barcode?: string; variant?: number; counted_quantity: string }) =>
+    api.post<StockCountLine>(`/stock-counts/${id}/lines/`, body),
+  removeLine: (id: number, variant: number) =>
+    api.post<{ removed: boolean }>(`/stock-counts/${id}/remove-line/`, { variant }),
+  cancel: (id: number) => api.post<StockCountSession>(`/stock-counts/${id}/cancel/`, {}),
+  validate: (id: number) => api.post<StockCountSession>(`/stock-counts/${id}/validate/`, {}),
+}
+
 export const transfers = {
   list: (query: Query = {}) => list<StockTransfer>('/transfers/', query),
   create: (body: { from_branch?: number; to_branch: number; note?: string; lines: { variant: number; quantity: string }[] }) =>
@@ -259,6 +294,16 @@ export const purchases = {
   cancelOrder: (id: number) => api.del(`/purchase-orders/${id}/`),
   receive: (id: number, body: { lines?: { line: number; quantity: string }[]; note?: string }) =>
     api.post<PurchaseOrder>(`/purchase-orders/${id}/receive/`, body),
+  /** Passage brouillon → commandée : fige l'engagement auprès du fournisseur. */
+  markOrdered: (id: number) => api.post<PurchaseOrder>(`/purchase-orders/${id}/order/`, {}),
+  /** Pièce A4 imprimable : en-têtes, lignes, totaux, conditions et signatures. */
+  document: (id: number) => api.get<PurchaseOrderDocument>(`/purchase-orders/${id}/document/`),
+  /** Réquisition : fréquence de vente, stock, couverture et quantités suggérées sur la branche active. */
+  requisition: (query: Query = {}) => api.get<Requisition>('/requisitions/suggestions/', { query }),
+  /** Demandes « en rupture » saisies au comptoir : elles remontent dans la réquisition de la branche. */
+  ruptureRequests: () => api.get<{ count: number; results: StockRequestItem[] }>('/requisitions/requests/'),
+  createRuptureRequest: (body: { variant: number; quantity: string; note?: string }) =>
+    api.post<StockRequestItem>('/requisitions/requests/', body),
 }
 
 export const cash = {
@@ -298,6 +343,7 @@ export const customers = {
   /** Aperçu puis import définitif de la liste clients ; rattachement par téléphone, sinon par nom. */
   importCsv: (file: File, { dryRun = true }: { dryRun?: boolean } = {}) =>
     api.post<ImportReport>('/customers/import-csv/', csvImportForm(file, dryRun)),
+  exportCsv: (query: Query = {}) => downloadFile('/customers/export/', 'clients.csv', { accept: 'text/csv', query }),
   movements: (query: Query = {}) => list<CreditMovement>('/credit-movements/', query),
   loyaltyEntries: (query: Query = {}) => list<LoyaltyEntry>('/loyalty-entries/', query),
 }
@@ -339,15 +385,23 @@ export const sales = {
     body.idempotency_key ? { queue: { dedupeKey: body.idempotency_key, label: `Retour ${body.sale}` } } : {},
   ),
   baskets: (query: Query = {}) => list<PendingBasket>('/pending-baskets/', query),
-  createBasket: (body: { label: string; lines: SaleLineInput[]; customer?: number | null; notes?: string }) =>
+  createBasket: (body: { label?: string; lines: SaleLineInput[]; customer?: number | null; notes?: string }) =>
     api.post<PendingBasket>('/pending-baskets/', body),
+  updateBasket: (id: number, body: { lines: SaleLineInput[]; customer?: number | null; notes?: string }) =>
+    api.patch<PendingBasket>(`/pending-baskets/${id}/`, body),
   takeBasket: (id: number) => api.post<PendingBasket>(`/pending-baskets/${id}/take/`, {}),
   dropBasket: (id: number) => api.del(`/pending-baskets/${id}/`),
+  proformas: (query: Query = {}) => list<Proforma>('/proformas/', query),
+  createProforma: (body: { lines: SaleLineInput[]; customer?: number | null; notes?: string }) =>
+    api.post<Proforma>('/proformas/', body),
+  dropProforma: (id: number) => api.del(`/proformas/${id}/`),
 }
 
 export const audit = {
   list: (query: Query = {}) => list<AuditEntry>('/audit-logs/', query),
   actions: () => api.get<{ results: { code: string; label: string }[] }>('/audit-actions/'),
+  exportCsv: (query: Query = {}) =>
+    downloadFile('/audit-logs/export/', 'journal-audit.csv', { accept: 'text/csv', query }),
 }
 
 /** Rapport mensuel du gérant : `mois` (AAAA-MM) ou une période `debut`+`fin`, jamais les deux. */
@@ -386,6 +440,16 @@ export const platform = {
     api.post<{ id: number }>('/exchange-rates/', body),
   updateExchangeRate: (id: number, body: { rate?: string; is_active?: boolean; effective_at?: string }) =>
     api.patch<{ id: number }>(`/exchange-rates/${id}/`, body),
+  currentRate: (from: string, to: string) =>
+    api.get<{
+      available: boolean
+      from: string
+      from_symbol: string
+      to: string
+      to_symbol: string
+      rate: string | null
+      effective_at: string | null
+    }>('/exchange-rates/current/', { query: { from, to } }),
   settings: (query: Query = {}) => list<Record<string, unknown>>('/system-settings/', query),
   posRules: () => api.get<PosRules>('/pos-rules/'),
   setDiscountCeiling: (body: { discount_max_percent_without_approval: string; branch?: number }) =>
@@ -402,6 +466,7 @@ export const platform = {
       has_pin: boolean
       branches: number[]
       default_branch: number | null
+      username?: string
       roles: { id: number; slug: string; name: string }[]
     }>('/users/', query),
   createUser: (body: NewMemberBody) => api.post<CreatedMember>('/users/', body),
@@ -410,6 +475,7 @@ export const platform = {
   restoreMember: (id: number) => api.post<{ id: number }>(`/users/${id}/restore/`, {}),
   resetMemberPassword: (id: number) =>
     api.post<{ status: string; temporary_password: string }>(`/users/${id}/reset_password/`, {}),
+  revokeOtherPasswords: () => api.post<RevokedPasswords>('/users/revoke-passwords/', {}),
   permissions: () => api.get<{ results: PermissionOption[] }>('/auth/permissions/'),
   roles: (query: Query = {}) => list<Role>('/roles/', query),
   createRole: (body: {
@@ -432,6 +498,7 @@ export type NewMemberBody = {
   job_title?: string
   phone?: string
   email?: string | null
+  username?: string
   password?: string
   pin?: string
   roles: number[]
@@ -443,8 +510,19 @@ export type CreatedMember = {
   id: number
   full_name: string
   email: string | null
+  username?: string
   login_identifier: string
   temporary_password?: string
+}
+
+export type RevokedPasswords = {
+  count: number
+  results: {
+    id: number
+    full_name: string
+    login_identifier: string
+    temporary_password: string
+  }[]
 }
 
 export type BackupInfo = { name: string; size_kb: number; created_at: string }
@@ -534,6 +612,15 @@ export const maintenance = {
       | { action: 'download' }
       | { action: 'restart' },
   ) => api.post<UpdateState>('/updates/', body),
+  ecommerce: () => api.get<EcommerceState>('/ecommerce/'),
+  ecommerceAction: (
+    body:
+      | { action: 'configure'; enabled: boolean; url?: string; secret?: string }
+      | { action: 'test' }
+      | { action: 'flush' }
+      | { action: 'retry-failed' }
+      | { action: 'retry'; event_id: string },
+  ) => api.post<EcommerceState>('/ecommerce/', body),
 }
 
 export { session }

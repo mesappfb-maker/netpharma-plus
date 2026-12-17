@@ -1,6 +1,5 @@
 import { useState } from 'react'
-import { Badge, Button, Card, Empty, ErrorState, Icon, Input, Modal, Select, Skeleton, Stat, Table, cx, icons } from '../components/ui'
-import type { Column } from '../components/ui'
+import { Badge, Button, Card, Empty, ErrorState, Icon, Input, Modal, Select, Skeleton, Stat, cx, icons } from '../components/ui'
 import { BarChart, Donut, ProgressRow } from '../components/Charts'
 import { useApp } from '../components/AppShell'
 import { platform, sales, stock } from '../api/resources'
@@ -87,16 +86,6 @@ export default function Reports() {
     URL.revokeObjectURL(url)
     setExporting(false)
   }
-
-  const columns: Column<Sale>[] = [
-    { key: 'number', label: 'Ticket', cell: (r) => <span className="font-mono text-xs font-semibold">{r.number}</span> },
-    { key: 'created_at', label: 'Date', cell: (r) => <span className="text-xs text-slate-500">{dateTimeLabel(r.created_at)}</span> },
-    { key: 'branch', label: 'Branche', cell: (r) => r.branch_name },
-    { key: 'cashier', label: 'Caissier', cell: (r) => r.cashier_name || '—' },
-    { key: 'total', label: 'Total', align: 'right', cell: (r) => <span className="font-semibold">{moneyOf(r.grand_total)}</span> },
-    { key: 'paid', label: 'Payé', align: 'right', cell: (r) => moneyOf(r.paid_total) },
-    { key: 'status', label: 'Statut', cell: (r) => <Badge tone={statusTone(r.status)}>{r.status_label}</Badge> },
-  ]
 
   if (!allowed) {
     return (
@@ -258,24 +247,119 @@ export default function Reports() {
         title="Ventes détaillées"
         subtitle={`${saleRows.length} ticket${saleRows.length > 1 ? 's' : ''} sur la période filtrée · clic sur une ligne pour le détail`}
         action={
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={!saleRows.length || exporting}
-            icon={<Icon path={icons.download} className="h-4 w-4" />}
-            onClick={exportCsv}
-          >
-            {exporting ? 'Export…' : 'Exporter CSV'}
-          </Button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {[
+              { value: '7', label: '7 jours' },
+              { value: '30', label: '30 jours' },
+              { value: 'custom', label: 'Personnalisé' },
+            ].map((chip) => (
+              <button
+                key={chip.value}
+                type="button"
+                onClick={() => setPeriod(chip.value)}
+                className={cx(
+                  'border px-2 py-1 text-[11px] font-bold transition',
+                  period === chip.value
+                    ? 'border-teal-700 bg-teal-700 text-white'
+                    : 'border-slate-300 bg-white text-slate-600 hover:border-teal-700 hover:text-teal-800 dark:border-white/10 dark:bg-slate-900 dark:text-slate-300',
+                )}
+              >
+                {chip.label}
+              </button>
+            ))}
+            {period === 'custom' && (
+              <>
+                <Input
+                  type="date"
+                  value={dateFrom}
+                  max={dateTo || undefined}
+                  onChange={(e) => setDateFrom(e.target.value)}
+                  aria-label="Date de début"
+                  className="h-7 w-32 px-1.5 py-0.5 text-[11px]"
+                />
+                <span className="text-[11px] text-slate-400">au</span>
+                <Input
+                  type="date"
+                  value={dateTo}
+                  min={dateFrom || undefined}
+                  onChange={(e) => setDateTo(e.target.value)}
+                  aria-label="Date de fin"
+                  className="h-7 w-32 px-1.5 py-0.5 text-[11px]"
+                />
+              </>
+            )}
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!saleRows.length || exporting}
+              icon={<Icon path={icons.download} className="h-4 w-4" />}
+              onClick={exportCsv}
+            >
+              {exporting ? 'Export…' : 'Exporter CSV'}
+            </Button>
+          </div>
         }
       >
-        {rows.error && !rows.data ? (
-          <ErrorState message={rows.error} onRetry={rows.refetch} />
-        ) : rows.loading ? (
-          <Skeleton rows={6} />
-        ) : (
-          <Table columns={columns} rows={saleRows} rowKey={(r) => r.id} empty={<Empty title="Aucune vente" hint="Ajustez les filtres de période ou de branche." />} onRowClick={(r) => setSelected(r.id)} />
-        )}
+        <div className="border-t border-slate-200 dark:border-white/10">
+          {rows.error && !rows.data ? (
+            <ErrorState message={rows.error} onRetry={rows.refetch} />
+          ) : rows.loading && saleRows.length === 0 ? (
+            <div className="p-4">
+              <Skeleton rows={6} />
+            </div>
+          ) : saleRows.length === 0 ? (
+            <div className="p-4">
+              <Empty title="Aucune vente" hint="Ajustez les filtres de période ou de branche." />
+            </div>
+          ) : (
+            <div className="max-h-[calc(100vh-17rem)] min-h-[200px] overflow-auto">
+              <table className="w-full min-w-[760px] border-collapse text-left text-xs">
+                <thead className="sticky top-0 z-10">
+                  <tr className="bg-teal-800 text-[10px] font-semibold uppercase tracking-[0.07em] text-teal-50 dark:bg-teal-900">
+                    {['Ticket', 'Date', 'Branche', 'Caissier', 'Total', 'Payé', 'Statut'].map((label, index) => (
+                      <th
+                        key={label}
+                        className={cx(
+                          'border-b border-l border-teal-950/40 px-2 py-1.5',
+                          (index === 4 || index === 5) && 'text-right',
+                        )}
+                      >
+                        {label}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {saleRows.map((r) => (
+                    <tr
+                      key={r.id}
+                      onClick={() => setSelected(r.id)}
+                      className="cursor-pointer border-b border-slate-200 odd:bg-white even:bg-slate-50/70 hover:bg-teal-50 dark:border-white/5 dark:odd:bg-slate-900 dark:even:bg-slate-900/60 dark:hover:bg-teal-950/40"
+                    >
+                      <td className="whitespace-nowrap px-2 py-1 font-mono text-[11px] font-semibold text-slate-800 dark:text-slate-100">
+                        {r.number}
+                      </td>
+                      <td className="whitespace-nowrap border-l border-slate-100 px-2 py-1 text-[11px] text-slate-500 dark:border-white/5">
+                        {dateTimeLabel(r.created_at)}
+                      </td>
+                      <td className="border-l border-slate-100 px-2 py-1 dark:border-white/5">{r.branch_name}</td>
+                      <td className="border-l border-slate-100 px-2 py-1 dark:border-white/5">{r.cashier_name || '—'}</td>
+                      <td className="whitespace-nowrap border-l border-slate-100 px-2 py-1 text-right font-mono font-semibold text-slate-900 dark:border-white/5 dark:text-slate-50">
+                        {moneyOf(r.grand_total)}
+                      </td>
+                      <td className="whitespace-nowrap border-l border-slate-100 px-2 py-1 text-right font-mono text-slate-600 dark:border-white/5 dark:text-slate-300">
+                        {moneyOf(r.paid_total)}
+                      </td>
+                      <td className="border-l border-slate-100 px-2 py-1 dark:border-white/5">
+                        <Badge tone={statusTone(r.status)}>{r.status_label}</Badge>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
       </Card>
 
       <div className="grid gap-4 lg:grid-cols-2">

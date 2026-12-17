@@ -9,7 +9,9 @@ le poste confirme qu'elle a été appliquée. La file n'est plus l'archive : l'a
 from __future__ import annotations
 
 import json
+import os
 import re
+import tempfile
 from pathlib import Path
 
 from django.utils import timezone
@@ -42,7 +44,22 @@ def write(entry: dict) -> dict:
     payload = json.dumps(record, ensure_ascii=False)
     if len(payload.encode()) > MAX_BYTES:
         raise ValueError("Écriture trop volumineuse pour le journal.")
-    path.write_text(payload, encoding="utf-8")
+    # Écriture atomique : un arrêt brutal ne doit jamais laisser un JSON tronqué qui
+    # ferait passer la vente hors-ligne pour corrompue au redémarrage.
+    target_dir = path.parent
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{key}.", suffix=".tmp", dir=str(target_dir))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
     return summarize(record)
 
 

@@ -195,12 +195,12 @@ def test_import_csv_cree_le_produit_et_sa_categorie_hierarchique(company):
         "Sucre en poudre,ALI-0002,,900,650,Alimentation / Epicerie,Tanji,kg\n",
     )
     assert report["summary"] == {"created": 2, "updated": 0, "skipped": 0, "errors": 0, "categories": 3}
-    sucre = Product.objects.get(name="Sucre en poudre")
+    sucre = Product.objects.get(name="SUCRE EN POUDRE")
     assert sucre.base_unit == "kg"
     assert sucre.brand == "Tanji"
     assert sucre.category.name == "Epicerie"
     assert sucre.category.parent.name == "Alimentation"
-    assert Product.objects.get(name="Eau minérale 1,5 l").category.name == "Boissons"
+    assert Product.objects.get(name="EAU MINÉRALE 1,5 L").category.name == "Boissons"
     assert ProductVariant.objects.get(sku="BOI-0001").barcode == "6181000000001"
 
 
@@ -223,7 +223,7 @@ def test_import_csv_definitif_peut_etre_relance_sans_dupliquer(company):
     assert premier["summary"]["created"] == 1
     assert second["summary"]["created"] == 0
     assert second["summary"]["updated"] == 1
-    assert Product.objects.filter(name="Javel 1 l").count() == 1
+    assert Product.objects.filter(name="JAVEL 1 L").count() == 1
     assert Category.objects.filter(name="Entretien").count() == 1
 
 
@@ -266,7 +266,7 @@ def test_import_csv_sans_sku_rattape_le_produit_par_son_nom(company):
     _import(company, "name,price,cost\nTomate fraiche,500,300\n")
     second = _import(company, "name,price,cost\nTomate fraiche,600,320\n")
     assert second["summary"]["updated"] == 1
-    variante = ProductVariant.objects.get(product__name="Tomate fraiche")
+    variante = ProductVariant.objects.get(product__name="TOMATE FRAICHE")
     assert variante.price == Decimal("600")
     assert variante.cost == Decimal("320")
 
@@ -279,7 +279,7 @@ def test_import_csv_accepte_le_point_virgule_et_les_colonnes_pharmacie(company):
         "Paracétamol 500 mg boîte de 20;PARA-500;1500;900;Médicaments / Antalgiques;Générique;pack;batch;12\n",
     )
     assert report["summary"]["created"] == 1, report
-    produit = Product.objects.get(name="Paracétamol 500 mg boîte de 20")
+    produit = Product.objects.get(name="PARACÉTAMOL 500 MG BOÎTE DE 20")
     assert produit.type == Product.Type.BATCH
     assert produit.has_lots is True
     assert produit.has_expiry is True
@@ -307,7 +307,7 @@ def test_import_csv_definitif_par_l_api_cree_le_catalogue(login, manager, branch
     )
     assert response.status_code == status.HTTP_200_OK, response.data
     assert response.data["summary"]["created"] == 1
-    assert Product.objects.filter(name="Spaghetti 500 g").exists()
+    assert Product.objects.filter(name="SPAGHETTI 500 G").exists()
 
 
 def _classeur(rows, *, title="Produits"):
@@ -411,7 +411,7 @@ def test_import_excel_xlsx_cree_le_catalogue_et_lit_les_nombres(company):
     report = _import_file(company, fichier)
 
     assert report["summary"] == {"created": 2, "updated": 0, "skipped": 0, "errors": 0, "categories": 3}
-    paracetamol = Product.objects.get(name="Paracétamol 500 mg boîte de 20")
+    paracetamol = Product.objects.get(name="PARACÉTAMOL 500 MG BOÎTE DE 20")
     assert paracetamol.type == Product.Type.BATCH
     assert paracetamol.has_lots is True
     assert paracetamol.base_unit == "pack"
@@ -455,7 +455,7 @@ def test_import_excel_par_l_api_cree_le_catalogue(login, manager, branch, compan
     )
     assert response.status_code == status.HTTP_200_OK, response.data
     assert response.data["summary"]["created"] == 1
-    assert Product.objects.filter(name="Sérum physiologique 10 ml").exists()
+    assert Product.objects.filter(name="SÉRUM PHYSIOLOGIQUE 10 ML").exists()
 
 
 def test_import_excel_corrompu_renvoie_un_400_lisible(login, manager, branch):

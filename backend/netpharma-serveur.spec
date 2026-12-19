@@ -60,6 +60,9 @@ for package in ("django", "rest_framework", "drf_spectacular", "argon2", "tzdata
 # démarrage : sans ces données embarquées, le PDF du rapport mensuel planterait sur le poste client.
 datas += collect_data_files("reportlab")
 
+# Catalogue de référence pharmaceutique 1.0.7 : lu côté serveur, jamais téléversé par le navigateur.
+datas.append(("products/data/catalogue_reference.json.gz", "products/data"))
+
 # La file de celery/redis et le pilote PostgreSQL n'ont rien à faire sur un poste local :
 # les exclure réduit le bundle et évite que le serveur tente de joindre un broker absent.
 # `unittest` reste dans le bundle : simplejwt passe par django.test pour charger ses réglages.

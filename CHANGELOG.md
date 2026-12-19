@@ -3,6 +3,51 @@
 Toutes les modifications notables du projet NetPharma+.
 Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versionnement sémantique.
 
+## [1.0.7] — 2026-12-19
+
+**Le catalogue pharmaceutique de référence et le dossier documentaire de chaque produit entrent
+dans la caisse.** Les produits, variantes, ventes et réglages existants sont conservés.
+
+### Ajouté
+
+- **Catalogue de référence embarqué** (`backend/products/reference_catalog.py`,
+  `backend/products/data/catalogue_reference.json.gz`) : **8 094 références** issues de
+  8 167 lignes sources, **73 doublons fusionnés** (signature insensible aux accents, à la casse,
+  aux espaces et à la ponctuation, en préservant la frontière chiffre/lettre), **6 983 vérifiées**
+  et **1 111 à confirmer**, **37 numéros d'AMM** et **1 585 codes-barres**. Chaque référence porte
+  DCI, dosage, forme, marque, conditionnement, mode de vente, taille de colis, source (document,
+  article, page, note) et statut de vérification. **Aucun prix ni contenu clinique** n'est fourni :
+  les prix restent à 0 FC et les champs absents à compléter par le pharmacien.
+- **Écran Catalogue de référence** (`/app/catalogue-reference`) : recherche intelligente, filtres
+  par catégorie, vérification, statut d'import et présence d'AMM, compteurs, pagination et
+  sélection multiple. L'import se fait en deux temps : **aperçu sans écriture** (`dry_run`) puis
+  confirmation définitive. Le rattachement suit l'identifiant de référence, le code-barres puis le
+  nom normalisé avec contrôle de compatibilité dosage/forme/conditionnement ; les produits déjà à
+  jour ou déjà rattachés sont ignorés sans doublon, et les prix existants ne sont jamais écrasés.
+  Chaque import est tracé au journal d'audit.
+- **Fiche produit enrichie** : champs DCI, dosage, forme galénique, conditionnement, numéro et
+  document d'AMM, référence source, page, note de catalogue, statut de vérification et mode de
+  vente ; affichage « À compléter » pour les champs absents.
+- **Dossier documentaire par produit** : onglet **Documents** ajouté à la fiche produit, avec
+  ajout, liste, téléchargement et suppression de pièces PDF, PNG ou JPEG (10 Mo maximum, type réel
+  contrôlé côté serveur), classées par type (notice, AMM, certificat, photo, liste de prix, autre)
+  avec titre, référence source et notes. Stockage sur le serveur de la boutique, permissions
+  `product.view` / `product.manage` et audit immuable des ajouts et suppressions.
+- **Fiche produit PDF A4** téléchargeable et imprimable (identification, traçabilité source et
+  sommaire du dossier documentaire), depuis la fiche produit ou son onglet Documents.
+- **Catalogue Excel livré** : `Catalogue-reference-NetPharmaPlus-1.0.7.xlsx` dans le dossier
+  `catalogue-reference` de la livraison.
+
+### Modifié
+
+- **Désignations en majuscules** : les noms de produits sont enregistrés, importés (catalogue de
+  référence et CSV/Excel) et affichés en majuscules ; une migration met à niveau les produits
+  existants. Les doublons actifs de même nom sont refusés à la création et à la modification.
+- **Import CSV/Excel enrichi** : reconnaissance des colonnes DCI, dosage, forme, conditionnement,
+  marque/laboratoire, AMM et vérification ; dédoublonnage par SKU, code-barres ou nom normalisé
+  et enrichissement des fiches existantes sans écraser les prix.
+- **Recherche produits** étendue au DCI, dosage, forme, conditionnement, AMM et référence.
+
 ## [1.0.6] — 2026-12-15
 
 **La caisse se pilote depuis le téléphone, se met à jour toute seule et porte une nouvelle identité

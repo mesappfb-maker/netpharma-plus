@@ -1,6 +1,6 @@
 [package]
 name = "netpharma-pos"
-version = "1.0.6"
+version = "1.0.7"
 description = "Caisse desktop Windows de NetPharma+"
 authors = ["fabricefb"]
 edition = "2021"

@@ -4,6 +4,8 @@ L'import définitif doit pouvoir être relancé sur le même fichier sans dupliq
 une ligne est rattachée à la variante existante par son SKU, ou à défaut par le nom du produit.
 """
 
+import re
+import unicodedata
 from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
@@ -15,6 +17,29 @@ from products.services import ensure_default_variant, unique_sku
 REQUIRED_COLUMNS = {"name"}
 MAX_ROWS = 20000
 CATEGORY_SEPARATOR = "/"
+
+NON_ALNUM = re.compile(r"[^A-Z0-9]+")
+
+
+def _upper_name(value) -> str:
+    """Les désignations du catalogue sont affichées et rangées en majuscules."""
+    return " ".join(str(value or "").split()).strip().upper()
+
+
+def _dedupe_key(value) -> str:
+    text = unicodedata.normalize("NFKD", str(value or "")).encode("ascii", "ignore").decode()
+    return NON_ALNUM.sub("", text.upper())
+
+
+def _verification_code(raw) -> str:
+    value = (raw or "").strip().lower()
+    if value in {"verifie", "vérifié", "verifiee", "vérifiée", "verified"}:
+        return Product.Verification.VERIFIED
+    if value in {"a-confirmer", "à confirmer", "a confirmer", "to-confirm"}:
+        return Product.Verification.TO_CONFIRM
+    if value in {"non-verifie", "non vérifié", "non-verifiee", "not-verified"}:
+        return Product.Verification.NOT_VERIFIED
+    return ""
 
 # Colonnes françaises (modèle P-Connect et listes préparées à la main) ramenées aux
 # clés internes. L'en-tête est déjà normalisé par le lecteur : « Stock mini » arrive
@@ -48,6 +73,18 @@ COLUMN_ALIASES = {
     "marque": "brand",
     "laboratoire": "brand",
     "marque_laboratoire": "brand",
+    "dci": "dci",
+    "denomination_commune_internationale": "dci",
+    "dosage": "dosage",
+    "forme": "form",
+    "forme_galenique": "form",
+    "conditionnement": "packaging",
+    "presentation": "packaging",
+    "amm": "amm_number",
+    "numero_amm": "amm_number",
+    "amm_document": "amm_document",
+    "verification": "verification",
+    "statut_de_verification": "verification",
     "unite": "unit",
     "type_de_produit": "type",
     "type_produit": "type",
@@ -171,6 +208,19 @@ def import_products(*, file_stream, company, user=None, dry_run=False):
         categories[(existing.parent_id, existing.name.lower())] = existing
     categories_created = set()
     seen_skus = set()
+    seen_names = set()
+    # Index de dédoublonnage : SKU, code-barres puis nom normalisé (sans accents ni casse).
+    variants_by_sku: dict[str, ProductVariant] = {}
+    variants_by_name: dict[str, ProductVariant] = {}
+    variants_by_barcode: dict[str, ProductVariant] = {}
+    for variant in ProductVariant.objects.filter(company=company).select_related("product").order_by("id"):
+        variants_by_sku.setdefault(variant.sku.upper(), variant)
+        if variant.barcode:
+            variants_by_barcode.setdefault(variant.barcode.strip(), variant)
+        key = _dedupe_key(variant.product.name)
+        current = variants_by_name.get(key)
+        if current is None or (variant.is_default and not current.is_default):
+            variants_by_name[key] = variant
 
     for position, raw_row in enumerate(reader, start=2):
         index = raw_row.pop(ROW_KEY, position)
@@ -183,14 +233,18 @@ def import_products(*, file_stream, company, user=None, dry_run=False):
 
         base_name = (row.get("name") or "").strip()
         dosage = (row.get("dosage") or "").strip()
-        forme = (row.get("forme") or "").strip()
+        forme = (row.get("form") or row.get("forme") or "").strip()
         if base_name and (dosage or forme):
             # P-Connect sépare le libellé, le dosage et la forme. La caisse affiche
             # « ACLAV 1G/125MG SACH » : le comptoir retrouve le bon conditionnement.
-            suffixes = [value for value in (dosage, forme) if value and value.lower() not in base_name.lower()]
+            base_key = _dedupe_key(base_name)
+            suffixes = [
+                value for value in (dosage, forme) if value and _dedupe_key(value) not in base_key
+            ]
             name = " ".join([base_name, *suffixes])[:160].strip()
         else:
             name = base_name[:160].strip()
+        name = _upper_name(name)
         if not name:
             errors.append(
                 {"row": index, "field": "name", "message": "Nom manquant (colonne « Libellé » ou « name »)."}
@@ -246,32 +300,33 @@ def import_products(*, file_stream, company, user=None, dry_run=False):
         if sku:
             seen_skus.add(sku)
 
+        barcode = (row.get("barcode") or "").strip()
+        dci = (row.get("dci") or "").strip()
+        packaging = (row.get("packaging") or "").strip()
+        amm_number = (row.get("amm_number") or "").strip()
+        amm_document = (row.get("amm_document") or "").strip()
+        verification = _verification_code(row.get("verification"))
+
         existing = None
         if sku:
-            existing = (
-                ProductVariant.objects.filter(company=company, sku__iexact=sku)
-                .select_related("product")
-                .first()
-            )
-        if existing is None and not sku:
-            # Sans SKU, le nom du produit évite la duplication à la deuxième exécution.
-            # Avec un SKU, le code fait foi : deux codes distincts restent deux fiches,
-            # même si le libellé et le conditionnement se ressemblent.
-            product_by_name = (
-                Product.objects.filter(company=company, name__iexact=name, status=Product.Status.ACTIVE)
-                .prefetch_related("variants")
-                .first()
-            )
-            if product_by_name is not None:
-                existing = (
-                    product_by_name.variants.filter(is_default=True).first() or product_by_name.variants.first()
-                )
+            existing = variants_by_sku.get(sku)
+        else:
+            # Sans SKU, code-barres puis nom normalisé évitent la duplication à la deuxième
+            # exécution (majuscules, accents et ponctuation indifférents).
+            name_key = _dedupe_key(name)
+            if name_key in seen_names:
+                skipped.append({"row": index, "name": name, "reason": "Doublon dans le fichier."})
+                continue
+            seen_names.add(name_key)
+            if barcode:
+                existing = variants_by_barcode.get(barcode)
+            if existing is None:
+                existing = variants_by_name.get(name_key)
 
         if dry_run:
             (updated if existing else created).append({"row": index, "name": name, "sku": sku})
             continue
 
-        barcode = (row.get("barcode") or "").strip()
         if existing is not None:
             variant = existing
             variant.price = price
@@ -286,6 +341,9 @@ def import_products(*, file_stream, company, user=None, dry_run=False):
             # transformer un produit pharmaceutique suivi par lot en produit simple.
             product = variant.product
             changed = []
+            if product.name != name:
+                product.name = name
+                changed.append("name")
             if raw_unit:
                 product.base_unit = unit
                 changed.append("base_unit")
@@ -300,12 +358,26 @@ def import_products(*, file_stream, company, user=None, dry_run=False):
                 product.min_stock = min_stock
                 changed.append("min_stock")
             brand = (row.get("brand") or "").strip()
-            if brand:
+            if brand and product.brand != brand:
                 product.brand = brand
                 changed.append("brand")
             if category is not None:
                 product.category = category
                 changed.append("category")
+            for field, value in (
+                ("dci", dci),
+                ("dosage", dosage),
+                ("form", forme),
+                ("packaging", packaging),
+                ("amm_number", amm_number),
+                ("amm_document", amm_document),
+            ):
+                if value and getattr(product, field) != value:
+                    setattr(product, field, value)
+                    changed.append(field)
+            if verification and product.verification_status != verification:
+                product.verification_status = verification
+                changed.append("verification_status")
             if changed:
                 product.save(update_fields=[*changed, "updated_at"])
             updated.append({"row": index, "name": name, "sku": variant.sku})
@@ -316,6 +388,13 @@ def import_products(*, file_stream, company, user=None, dry_run=False):
             category=category,
             name=name,
             brand=(row.get("brand") or "").strip(),
+            dci=dci,
+            dosage=dosage,
+            form=forme,
+            packaging=packaging,
+            amm_number=amm_number,
+            amm_document=amm_document,
+            verification_status=verification or Product.Verification.NOT_VERIFIED,
             type=product_type or Product.Type.SIMPLE,
             base_unit=unit,
             track_stock=product_type != Product.Type.SERVICE,

@@ -22,6 +22,7 @@ import type { Column } from '../components/ui'
 import { useApp } from '../components/AppShell'
 import { CsvImport } from '../components/CsvImport'
 import { ProductHistoryView } from '../components/ProductHistory'
+import { ProductDocumentsPanel } from '../components/ProductDocuments'
 import { BarcodeLabelsModal } from '../components/BarcodeLabels'
 import { products } from '../api/resources'
 import { ApiError } from '../api/client'
@@ -36,6 +37,20 @@ const PER_PAGE = 8
 type SortKey = 'name' | 'sale_price' | 'variant_count'
 type StockLevel = 'all' | 'low' | 'out'
 type StatusFilter = 'all' | 'active' | 'inactive' | 'archived'
+type DetailTab = 'fiche' | 'documents' | 'historique'
+
+function verificationLabel(value: string): string {
+  if (value === 'verifie') return 'Vérifié'
+  if (value === 'a-confirmer') return 'À confirmer'
+  if (value === 'non-verifie') return 'Non vérifié'
+  return 'À compléter'
+}
+
+function verificationTone(value: string): 'green' | 'amber' | 'slate' {
+  if (value === 'verifie') return 'green'
+  if (value === 'a-confirmer') return 'amber'
+  return 'slate'
+}
 
 export default function Products() {
   const { branch, can } = useApp()
@@ -54,7 +69,9 @@ export default function Products() {
 
   const [formFor, setFormFor] = useState<{ product: Product | null } | null>(null)
   const [detail, setDetail] = useState<Product | null>(null)
-  const [detailTab, setDetailTab] = useState<'fiche' | 'historique'>('fiche')
+  const [detailTab, setDetailTab] = useState<DetailTab>('fiche')
+  const [pdfBusy, setPdfBusy] = useState(false)
+  const [pdfError, setPdfError] = useState<string | null>(null)
   const [variantForm, setVariantForm] = useState<{ product: Product; variant: ProductVariant | null } | null>(null)
   const [variantArchive, setVariantArchive] = useState<{ product: Product; variant: ProductVariant } | null>(null)
   const [archiveTarget, setArchiveTarget] = useState<Product | null>(null)
@@ -121,6 +138,18 @@ export default function Products() {
     setScanResult(found)
     if (!found) setScanError(`Aucune variante trouvée pour « ${code} » (code-barres ou SKU).`)
     setScanBusy(false)
+  }
+
+  async function downloadFiche(id: number) {
+    setPdfError(null)
+    setPdfBusy(true)
+    try {
+      await products.fiche(id)
+    } catch (error) {
+      setPdfError(error instanceof ApiError ? error.message : 'Téléchargement de la fiche impossible.')
+    } finally {
+      setPdfBusy(false)
+    }
   }
 
   async function confirmArchive() {
@@ -445,10 +474,24 @@ export default function Products() {
       <Modal
         open={detailRow !== null}
         title={detailRow?.name ?? ''}
-        width={detailTab === 'historique' ? 'max-w-5xl' : 'max-w-3xl'}
-        onClose={() => setDetail(null)}
+        width={detailTab === 'historique' ? 'max-w-5xl' : detailTab === 'documents' ? 'max-w-4xl' : 'max-w-3xl'}
+        onClose={() => {
+          setDetail(null)
+          setPdfError(null)
+        }}
         footer={
           <>
+            {detailTab === 'fiche' && detailRow && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={pdfBusy}
+                onClick={() => void downloadFiche(detailRow.id)}
+                icon={<Icon path={icons.download} className="h-4 w-4" />}
+              >
+                {pdfBusy ? 'Préparation…' : 'Fiche produit PDF'}
+              </Button>
+            )}
             {detailTab === 'fiche' && canManage && detailRow && (
               <Button
                 size="sm"
@@ -484,10 +527,14 @@ export default function Products() {
             <div className="flex items-center gap-1 border-b border-line dark:border-white/10">
               {(
                 [
-                  ['fiche', 'Fiche'],
-                  ['historique', 'Historique'],
-                ] as const
-              ).map(([key, label]) => (
+                  { key: 'fiche', label: 'Fiche' },
+                  {
+                    key: 'documents',
+                    label: detailRow.document_count > 0 ? `Documents (${detailRow.document_count})` : 'Documents',
+                  },
+                  { key: 'historique', label: 'Historique' },
+                ] as { key: DetailTab; label: string }[]
+              ).map(({ key, label }) => (
                 <button
                   key={key}
                   onClick={() => setDetailTab(key)}
@@ -502,8 +549,20 @@ export default function Products() {
                 </button>
               ))}
             </div>
+            {pdfError && (
+              <p className="shake rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+                {pdfError}
+              </p>
+            )}
             {detailTab === 'historique' ? (
               <ProductHistoryView key={detailRow.id} productId={detailRow.id} />
+            ) : detailTab === 'documents' ? (
+              <ProductDocumentsPanel
+                key={detailRow.id}
+                product={detailRow}
+                canManage={canManage}
+                onChanged={() => view.refetch()}
+              />
             ) : (
             <>
             <div className="grid gap-3 sm:grid-cols-4">
@@ -516,12 +575,69 @@ export default function Products() {
               <Badge tone={detailRow.status === 'active' ? 'green' : detailRow.status === 'archived' ? 'red' : 'amber'}>
                 {detailRow.status}
               </Badge>
+              <Badge tone={verificationTone(detailRow.verification_status)}>
+                {verificationLabel(detailRow.verification_status)}
+              </Badge>
+              {detailRow.reference_id && <Badge tone="blue">{detailRow.reference_id}</Badge>}
+              <Badge tone={detailRow.document_count > 0 ? 'green' : 'amber'}>
+                {detailRow.document_count > 0 ? `${detailRow.document_count} document${detailRow.document_count > 1 ? 's' : ''}` : 'Dossier à compléter'}
+              </Badge>
+              {num(detailRow.sale_price) === 0 && <Badge tone="amber">Prix à définir</Badge>}
               <span>{detailRow.track_stock ? 'Stock suivi' : 'Stock non suivi'}</span>
               <span>Vendu au {unitLabel(detailRow.base_unit).toLowerCase()} · {typeLabel(detailRow.type)}</span>
               {detailRow.tags.map((tag) => (
                 <Badge key={tag} tone="blue">{tag}</Badge>
               ))}
             </div>
+
+            <div className="rounded-xl border border-slate-200 p-4 dark:border-white/10">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-bold uppercase tracking-wide text-slate-400">Identification pharmaceutique</p>
+                <button
+                  onClick={() => setDetailTab('documents')}
+                  className="text-[11px] font-semibold text-brand-700 hover:underline dark:text-brand-300"
+                >
+                  Ouvrir le dossier documentaire →
+                </button>
+              </div>
+              <div className="mt-3 grid gap-3 sm:grid-cols-3">
+                <Info label="DCI" value={detailRow.dci || 'À compléter'} />
+                <Info label="Dosage" value={detailRow.dosage || 'À compléter'} />
+                <Info label="Forme" value={detailRow.form || 'À compléter'} />
+                <Info label="Conditionnement" value={detailRow.packaging || 'À compléter'} />
+                <Info label="Marque" value={detailRow.brand || 'À compléter'} />
+                <Info label="AMM" value={detailRow.amm_number || 'À compléter'} />
+                <Info
+                  label="Mode de vente"
+                  value={detailRow.sale_mode === 'whole' ? 'Gros' : detailRow.sale_mode === 'detail' ? 'Détail' : 'À compléter'}
+                />
+                <Info label="Taille du colis" value={detailRow.package_size ? String(detailRow.package_size) : 'À compléter'} />
+                <Info label="Statut de vérification" value={verificationLabel(detailRow.verification_status)} />
+              </div>
+              {(detailRow.reference_source || detailRow.reference_item || detailRow.reference_page || detailRow.amm_document) && (
+                <p className="mt-3 text-[11px] leading-relaxed text-slate-500">
+                  <span className="font-semibold">Traçabilité source :</span>{' '}
+                  {[
+                    detailRow.reference_source,
+                    detailRow.reference_item,
+                    detailRow.reference_page ? `page ${detailRow.reference_page}` : '',
+                    detailRow.amm_document ? `document AMM : ${detailRow.amm_document}` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
+              )}
+              {detailRow.catalog_note && (
+                <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+                  <span className="font-semibold">Note de source :</span> {detailRow.catalog_note}
+                </p>
+              )}
+              <p className="mt-2 text-[11px] leading-relaxed text-slate-400">
+                Aucune posologie, indication ou contre-indication n’est rédigée automatiquement : joignez les
+                documents validés dans l’onglet Documents.
+              </p>
+            </div>
+
             <p className="text-xs font-bold uppercase tracking-wide text-slate-400">Variantes</p>
             <VariantTable
               variants={detailRow.variants}
@@ -581,17 +697,22 @@ export default function Products() {
           categories.refetch()
         }}
         title="Importer des produits (Excel ou CSV)"
-        hint="Le modèle P-Connect est accepté tel quel : feuille « Référentiel », colonnes Code, Libellé, Dosage, Forme… Une ligne par produit ; seul le libellé est obligatoire."
+        hint="Le modèle P-Connect est accepté tel quel : feuille « Référentiel », colonnes Code, Libellé, Dosage, Forme… Colonnes enrichies acceptées : DCI, Conditionnement, Marque, AMM, Vérification. Les désignations sont rangées en majuscules et un doublon de nom normalisé est écarté."
         templateName="modele-catalogue-netpharma.xlsx"
         templateUrl="/modele-catalogue-netpharma.xlsx"
         columns={[
           { name: 'Code', help: 'Code unique P-Connect (P0001). Laissé vide, il est généré automatiquement.' },
-          { name: 'Libellé', required: true, help: 'Nom du produit. Le dosage et la forme sont ajoutés au libellé.' },
-          { name: 'Dosage', help: 'Ex. 500MG, 1G/125MG.' },
-          { name: 'Forme', help: 'Ex. CES, SACH, INJ, SP.' },
-          { name: 'Catégorie', help: 'Rayon du catalogue (ANTIBIOTIQUE, VITAMINE…).' },
-          { name: 'PA', help: 'Prix d’achat en FC (vide = 0).' },
-          { name: 'PV', help: 'Prix de vente en FC (vide = 0).' },
+          { name: 'Libellé', required: true, help: 'Nom du produit, enregistré en majuscules. Le dosage et la forme sont ajoutés au libellé s’ils manquent.' },
+          { name: 'Dosage', help: 'Ex. 500 mg, 1 g/125 mg.' },
+          { name: 'Forme', help: 'Forme galénique : comprimé, sirop, injectable…' },
+          { name: 'DCI', help: 'Dénomination commune internationale (colonne facultative).' },
+          { name: 'Conditionnement', help: 'Ex. Boîte de 20, flacon de 60 ml (colonne facultative).' },
+          { name: 'Marque', help: 'Marque ou laboratoire (colonne facultative).' },
+          { name: 'AMM', help: 'Numéro d’autorisation de mise sur le marché (colonne facultative).' },
+          { name: 'Vérification', help: 'vérifié, à confirmer ou non vérifié (vide = non vérifié).' },
+          { name: 'Catégorie', help: 'Rayon du catalogue (Antibiotiques, Antalgiques…).' },
+          { name: 'PA', help: 'Prix d’achat en FC (vide = 0, à renseigner avant la vente).' },
+          { name: 'PV', help: 'Prix de vente en FC (vide = 0, à renseigner avant la vente).' },
           { name: 'TVA', help: 'Taux de TVA (facultatif).' },
           { name: 'Lot', help: 'Numéro de lot (facultatif).' },
           { name: 'Péremption', help: 'Date de péremption (facultatif).' },
@@ -599,10 +720,15 @@ export default function Products() {
         ]}
         sample={[
           'P0001',
-          'Paracétamol 500 mg',
-          '500MG',
-          'CES',
-          'ANTALGIQUE',
+          'PARACÉTAMOL 500 MG COMPRIMÉ',
+          '500 mg',
+          'Comprimé',
+          'Paracétamol',
+          'Boîte de 20',
+          'Shalina',
+          '',
+          'à confirmer',
+          'Douleur & Fièvre',
           '900',
           '1500',
           '0',
@@ -611,7 +737,7 @@ export default function Products() {
           '12',
         ]}
         importFile={(file, options) => products.importCsv(file, options)}
-        successNote="Catalogue importé. Relancer le même fichier met à jour les prix et les fiches sans créer de doublon. Vérifiez les prix provisoires avant la première vente."
+        successNote="Catalogue importé en majuscules. Relancer le même fichier met à jour les prix et les fiches enrichies sans créer de doublon (SKU, code-barres ou nom normalisé). Vérifiez les prix provisoires avant la première vente."
       />
 
       <BarcodeLabelsModal open={labelsOpen} onClose={() => setLabelsOpen(false)} />
@@ -703,6 +829,14 @@ function ProductForm({
 }) {
   const [name, setName] = useState(product?.name ?? '')
   const [brand, setBrand] = useState(product?.brand ?? '')
+  const [dci, setDci] = useState(product?.dci ?? '')
+  const [dosage, setDosage] = useState(product?.dosage ?? '')
+  const [form, setForm] = useState(product?.form ?? '')
+  const [packaging, setPackaging] = useState(product?.packaging ?? '')
+  const [ammNumber, setAmmNumber] = useState(product?.amm_number ?? '')
+  const [verificationStatus, setVerificationStatus] = useState<string>(
+    product?.verification_status || 'non-verifie',
+  )
   const [category, setCategory] = useState(product?.category ? String(product.category) : 'none')
   const [type, setType] = useState(product?.type || 'simple')
   const [baseUnit, setBaseUnit] = useState(product?.base_unit || 'unit')
@@ -797,6 +931,12 @@ function ProductForm({
       .run({
         name: name.trim(),
         brand: brand.trim(),
+        dci: dci.trim(),
+        dosage: dosage.trim(),
+        form: form.trim(),
+        packaging: packaging.trim(),
+        amm_number: ammNumber.trim(),
+        verification_status: verificationStatus,
         category: category === 'none' ? null : Number(category),
         type,
         base_unit: baseUnit,
@@ -827,7 +967,7 @@ function ProductForm({
     >
       <div className="space-y-4">
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Désignation" required error={localErrors.name}>
+          <Field label="Désignation" required error={localErrors.name} hint="Enregistrée et affichée en majuscules.">
             <Input value={name} onChange={(e) => setName(e.target.value)} />
           </Field>
           <Field label="Marque" error={localErrors.brand}>
@@ -864,6 +1004,40 @@ function ProductForm({
           <Field label="Coût d’achat" required error={localErrors.cost_price}>
             <Input value={costPrice} onChange={(e) => setCostPrice(e.target.value)} inputMode="decimal" placeholder="0" />
           </Field>
+        </div>
+
+        <div className="space-y-3 rounded-2xl border border-slate-200 p-4 dark:border-white/10">
+          <div>
+            <p className="text-xs font-bold uppercase tracking-wide text-slate-500">Identification pharmaceutique</p>
+            <p className="mt-0.5 text-[11px] text-slate-500">
+              Facultatif : renseignez les champs connus. Aucune posologie ni indication n’est rédigée
+              automatiquement ; les champs vides restent marqués « À compléter ».
+            </p>
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="DCI" hint="Dénomination commune internationale.">
+              <Input value={dci} onChange={(e) => setDci(e.target.value)} placeholder="Paracétamol" />
+            </Field>
+            <Field label="Dosage">
+              <Input value={dosage} onChange={(e) => setDosage(e.target.value)} placeholder="500 mg" />
+            </Field>
+            <Field label="Forme galénique">
+              <Input value={form} onChange={(e) => setForm(e.target.value)} placeholder="Comprimé" />
+            </Field>
+            <Field label="Conditionnement">
+              <Input value={packaging} onChange={(e) => setPackaging(e.target.value)} placeholder="Boîte de 20" />
+            </Field>
+            <Field label="Numéro d’AMM" error={localErrors.amm_number}>
+              <Input value={ammNumber} onChange={(e) => setAmmNumber(e.target.value)} />
+            </Field>
+            <Field label="Statut de vérification">
+              <Select value={verificationStatus} onChange={(e) => setVerificationStatus(e.target.value)}>
+                <option value="non-verifie">Non vérifié</option>
+                <option value="a-confirmer">À confirmer</option>
+                <option value="verifie">Vérifié</option>
+              </Select>
+            </Field>
+          </div>
         </div>
 
         <Field

@@ -72,7 +72,7 @@ def test_maj_verifie_telecharge_en_silence_puis_propose_le_redemarrage(
             )
         assert configured.status_code == 200, configured.data
         assert configured.data["source"] == f"{base}/manifest.json"
-        assert configured.data["current_version"] == "1.0.6"
+        assert configured.data["current_version"] == "1.0.7"
 
         with django_capture_on_commit_callbacks(execute=True):
             checked = client.post("/api/v1/updates/", {"action": "check"}, format="json")

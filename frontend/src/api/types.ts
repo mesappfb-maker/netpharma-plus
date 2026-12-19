@@ -98,6 +98,136 @@ export type Product = {
   status: Status
   variant_count: number
   variants: ProductVariant[]
+  /** Fiche d'identification pharmaceutique enrichie (catalogue de référence ou saisie locale). */
+  dci: string
+  dosage: string
+  form: string
+  packaging: string
+  amm_number: string
+  amm_document: string
+  reference_id: string
+  reference_source: string
+  reference_item: string
+  reference_page: string
+  verification_status: 'verifie' | 'a-confirmer' | 'non-verifie' | ''
+  catalog_note: string
+  sale_mode: string
+  package_size: number | null
+  document_count: number
+  documentation_status: 'documente' | 'a-completer' | string
+}
+
+/** Pièce du dossier documentaire d'un produit (PDF, PNG ou JPEG, 10 Mo maximum). */
+export type ProductDocument = {
+  id: number
+  product: number
+  title: string
+  doc_type: string
+  doc_type_label: string
+  original_name: string
+  mime_type: string
+  size: number
+  source_reference: string
+  notes: string
+  uploaded_by_name: string
+  created_at: string
+}
+
+/** Référence du catalogue pharmaceutique embarqué (lecture seule, aucun prix). */
+export type ReferenceCatalogItem = {
+  id: string
+  n: number
+  name: string
+  category: string
+  barcode: string
+  alternate_barcodes: string[]
+  sale_mode: 'detail' | 'whole' | string
+  sale_mode_label: string
+  package_size: number | null
+  dci: string
+  dosage: string
+  form: string
+  brand: string
+  packaging: string
+  verification: 'verifie' | 'a-confirmer' | string
+  verification_label: string
+  source_doc: string
+  source_item: string
+  source_page: number | string | null
+  source_note: string
+  amm: string
+  amm_doc: string
+  imported: boolean
+  product_id: number | null
+  product_status: string | null
+}
+
+export type ReferenceCatalogResponse = {
+  meta: {
+    title: string
+    version: string
+    source_application: string
+    source_package: string
+    source_rows: number
+    total: number
+    duplicates_merged: number
+    categories: { name: string; count: number }[]
+    verified: number
+    to_confirm: number
+    with_amm: number
+    with_barcode: number
+    with_dci: number
+    with_dosage: number
+    with_form: number
+    with_brand: number
+    with_packaging: number
+    prices_included: boolean
+    clinical_content_included: boolean
+    notice: string
+    company?: number
+  }
+  filters: {
+    search: string
+    category: string
+    verification: string
+    source_doc: string
+    imported: string
+    has_amm: boolean
+  }
+  counts: {
+    all: number
+    filtered: number
+    base_filtered: number
+    imported: number
+    missing: number
+  }
+  pagination: { page: number; pages: number; page_size: number; total: number }
+  results: ReferenceCatalogItem[]
+}
+
+export type ReferenceCatalogReport = {
+  dry_run: boolean
+  selected: number
+  created: { id: string; name: string; barcode?: string; category?: string; product_id?: number }[]
+  updated: {
+    id: string
+    product_id: number
+    name: string
+    reference_name: string
+    barcode?: string
+    fields?: string[]
+  }[]
+  skipped: { id: string; name: string; reason: string }[]
+  errors: { id: string; name?: string; message: string }[]
+  warnings: string[]
+  summary: {
+    selected: number
+    created: number
+    updated: number
+    skipped: number
+    errors: number
+    categories: number
+  }
 }
 
 export type ProductVariant = {

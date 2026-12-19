@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: NetPharma+ API
-  version: 1.0.6
+  version: 1.0.7
   description: API de gestion commerciale multi-boutique, multi-branche et omnicanale.
 paths:
   /health:
@@ -165,6 +165,19 @@ paths:
       responses:
         '200':
           description: No response body
+  /api/v1/auth/password/reset-pin/:
+    post:
+      operationId: api_v1_auth_password_reset_pin_create
+      description: 'Le propriétaire a oublié son mot de passe : il le refait avec
+        son code PIN de caisse.'
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      - {}
+      responses:
+        '200':
+          description: No response body
   /api/v1/auth/password/change/:
     post:
       operationId: api_v1_auth_password_change_create
@@ -253,7 +266,52 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedUserList'
           description: ''
+  /api/v1/users/revoke-passwords/:
+    post:
+      operationId: api_v1_users_revoke_passwords_create
+      description: |-
+        Révoque d'un coup le mot de passe de tous les autres comptes : chacun reçoit un
+        temporaire à changer à la prochaine connexion, et ses sessions ouvertes tombent.
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/UserRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/UserRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+          description: ''
   /api/v1/users/{id}/:
+    delete:
+      operationId: api_v1_users_destroy
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
     get:
       operationId: api_v1_users_retrieve
       description: Writes an audit entry for every create/update/delete through the
@@ -275,23 +333,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/User'
           description: ''
-    delete:
-      operationId: api_v1_users_destroy
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: string
-        required: true
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '204':
-          description: No response body
     patch:
       operationId: api_v1_users_partial_update
       description: Writes an audit entry for every create/update/delete through the
@@ -558,6 +599,22 @@ paths:
                 $ref: '#/components/schemas/Role'
           description: ''
   /api/v1/roles/{id}/:
+    delete:
+      operationId: api_v1_roles_destroy
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) rôle.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
     get:
       operationId: api_v1_roles_retrieve
       parameters:
@@ -578,22 +635,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/Role'
           description: ''
-    delete:
-      operationId: api_v1_roles_destroy
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) rôle.
-        required: true
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '204':
-          description: No response body
     patch:
       operationId: api_v1_roles_partial_update
       parameters:
@@ -839,6 +880,24 @@ paths:
                 $ref: '#/components/schemas/Company'
           description: ''
   /api/v1/companies/{id}/:
+    delete:
+      operationId: api_v1_companies_destroy
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) entreprise.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
     get:
       operationId: api_v1_companies_retrieve
       description: Writes an audit entry for every create/update/delete through the
@@ -861,24 +920,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/Company'
           description: ''
-    delete:
-      operationId: api_v1_companies_destroy
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) entreprise.
-        required: true
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '204':
-          description: No response body
     patch:
       operationId: api_v1_companies_partial_update
       description: Writes an audit entry for every create/update/delete through the
@@ -1085,6 +1126,25 @@ paths:
                 $ref: '#/components/schemas/PaginatedTaxTemplateList'
           description: ''
   /api/v1/tax-templates/{id}/:
+    delete:
+      operationId: api_v1_tax_templates_destroy
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) modèle de
+          TVA.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
     get:
       operationId: api_v1_tax_templates_retrieve
       description: Writes an audit entry for every create/update/delete through the
@@ -1108,25 +1168,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/TaxTemplate'
           description: ''
-    delete:
-      operationId: api_v1_tax_templates_destroy
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) modèle de
-          TVA.
-        required: true
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '204':
-          description: No response body
     patch:
       operationId: api_v1_tax_templates_partial_update
       description: Writes an audit entry for every create/update/delete through the
@@ -1313,6 +1354,24 @@ paths:
                 $ref: '#/components/schemas/Branch'
           description: ''
   /api/v1/branches/{id}/:
+    delete:
+      operationId: api_v1_branches_destroy
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) branche.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
     get:
       operationId: api_v1_branches_retrieve
       description: Writes an audit entry for every create/update/delete through the
@@ -1335,24 +1394,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/Branch'
           description: ''
-    delete:
-      operationId: api_v1_branches_destroy
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) branche.
-        required: true
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '204':
-          description: No response body
     patch:
       operationId: api_v1_branches_partial_update
       description: Writes an audit entry for every create/update/delete through the
@@ -1541,6 +1582,29 @@ paths:
       responses:
         '200':
           description: No response body
+  /api/v1/reference-catalog/:
+    get:
+      operationId: api_v1_reference_catalog_retrieve
+      description: 'Catalogue de référence embarqué : recherche, compteurs et import
+        sans doublon.'
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
+    post:
+      operationId: api_v1_reference_catalog_create
+      description: 'Catalogue de référence embarqué : recherche, compteurs et import
+        sans doublon.'
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
   /api/v1/categories/:
     post:
       operationId: api_v1_categories_create
@@ -1634,6 +1698,24 @@ paths:
                 $ref: '#/components/schemas/PaginatedCategoryList'
           description: ''
   /api/v1/categories/{id}/:
+    delete:
+      operationId: api_v1_categories_destroy
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) catégorie.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
     get:
       operationId: api_v1_categories_retrieve
       description: Writes an audit entry for every create/update/delete through the
@@ -1656,24 +1738,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/Category'
           description: ''
-    delete:
-      operationId: api_v1_categories_destroy
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) catégorie.
-        required: true
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '204':
-          description: No response body
     patch:
       operationId: api_v1_categories_partial_update
       description: Writes an audit entry for every create/update/delete through the
@@ -1818,6 +1882,25 @@ paths:
                 $ref: '#/components/schemas/PaginatedProductAttributeList'
           description: ''
   /api/v1/product-attributes/{id}/:
+    delete:
+      operationId: api_v1_product_attributes_destroy
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) attribut
+          produit.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
     get:
       operationId: api_v1_product_attributes_retrieve
       description: Writes an audit entry for every create/update/delete through the
@@ -1841,25 +1924,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProductAttribute'
           description: ''
-    delete:
-      operationId: api_v1_product_attributes_destroy
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) attribut
-          produit.
-        required: true
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '204':
-          description: No response body
     patch:
       operationId: api_v1_product_attributes_partial_update
       description: Writes an audit entry for every create/update/delete through the
@@ -2116,6 +2180,24 @@ paths:
                 $ref: '#/components/schemas/Product'
           description: ''
   /api/v1/products/{id}/:
+    delete:
+      operationId: api_v1_products_destroy
+      description: Provides the active branch to serializers so stock can be shown
+        inline.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) produit.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
     get:
       operationId: api_v1_products_retrieve
       description: Provides the active branch to serializers so stock can be shown
@@ -2138,24 +2220,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/Product'
           description: ''
-    delete:
-      operationId: api_v1_products_destroy
-      description: Provides the active branch to serializers so stock can be shown
-        inline.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) produit.
-        required: true
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '204':
-          description: No response body
     patch:
       operationId: api_v1_products_partial_update
       description: Provides the active branch to serializers so stock can be shown
@@ -2223,6 +2287,109 @@ paths:
               schema:
                 $ref: '#/components/schemas/Product'
           description: ''
+  /api/v1/products/{id}/documents/:
+    post:
+      operationId: api_v1_products_documents_create
+      description: 'Dossier documentaire du produit : liste des pièces ou ajout d''un
+        PDF / PNG / JPEG.'
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) produit.
+        required: true
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProductRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/ProductRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ProductRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Product'
+          description: ''
+    get:
+      operationId: api_v1_products_documents_retrieve
+      description: 'Dossier documentaire du produit : liste des pièces ou ajout d''un
+        PDF / PNG / JPEG.'
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) produit.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Product'
+          description: ''
+  /api/v1/products/{id}/fiche/:
+    get:
+      operationId: api_v1_products_fiche_retrieve
+      description: 'Fiche produit A4 : identification enrichie et sommaire du dossier
+        documentaire.'
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) produit.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Product'
+          description: ''
+  /api/v1/products/{id}/history/:
+    get:
+      operationId: api_v1_products_history_retrieve
+      description: 'Fiche d''historique : arrivées, ventes, lots et mouvements du
+        produit sur le point de vente.'
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) produit.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Product'
+          description: ''
   /api/v1/products/{id}/image/:
     post:
       operationId: api_v1_products_image_create
@@ -2261,6 +2428,73 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Product'
+          description: ''
+  /api/v1/product-documents/{id}/:
+    delete:
+      operationId: api_v1_product_documents_destroy
+      description: Téléchargement et suppression d'une pièce du dossier produit (jamais
+        rendue inline).
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) document
+          produit.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
+    get:
+      operationId: api_v1_product_documents_retrieve
+      description: Téléchargement et suppression d'une pièce du dossier produit (jamais
+        rendue inline).
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) document
+          produit.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductDocument'
+          description: ''
+  /api/v1/product-documents/{id}/download/:
+    get:
+      operationId: api_v1_product_documents_download_retrieve
+      description: Téléchargement et suppression d'une pièce du dossier produit (jamais
+        rendue inline).
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) document
+          produit.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductDocument'
           description: ''
   /api/v1/variants/:
     post:
@@ -2398,6 +2632,25 @@ paths:
                 $ref: '#/components/schemas/ProductVariant'
           description: ''
   /api/v1/variants/{id}/:
+    delete:
+      operationId: api_v1_variants_destroy
+      description: Provides the active branch to serializers so stock can be shown
+        inline.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) variante
+          de produit.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
     get:
       operationId: api_v1_variants_retrieve
       description: Provides the active branch to serializers so stock can be shown
@@ -2421,25 +2674,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProductVariant'
           description: ''
-    delete:
-      operationId: api_v1_variants_destroy
-      description: Provides the active branch to serializers so stock can be shown
-        inline.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) variante
-          de produit.
-        required: true
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '204':
-          description: No response body
     patch:
       operationId: api_v1_variants_partial_update
       description: Provides the active branch to serializers so stock can be shown
@@ -2867,6 +3101,198 @@ paths:
               schema:
                 $ref: '#/components/schemas/StockSnapshot'
           description: ''
+  /api/v1/stock-counts/:
+    post:
+      operationId: api_v1_stock_counts_create
+      description: 'Inventaire tournant mobile : comptage sans arrêt de la boutique,
+        validation différée.'
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockCountSession'
+          description: ''
+    get:
+      operationId: api_v1_stock_counts_list
+      description: 'Inventaire tournant mobile : comptage sans arrêt de la boutique,
+        validation différée.'
+      parameters:
+      - in: query
+        name: branch
+        schema:
+          type: integer
+      - name: ordering
+        required: false
+        in: query
+        description: Quel champ utiliser pour classer les résultats.
+        schema:
+          type: string
+      - name: page
+        required: false
+        in: query
+        description: Un numéro de page de l'ensemble des résultats.
+        schema:
+          type: integer
+      - name: page_size
+        required: false
+        in: query
+        description: Nombre de résultats à retourner par page.
+        schema:
+          type: integer
+      - name: search
+        required: false
+        in: query
+        description: Un terme de recherche.
+        schema:
+          type: string
+      - in: query
+        name: status
+        schema:
+          type: string
+          enum:
+          - cancelled
+          - draft
+          - validated
+        description: |-
+          * `draft` - En cours
+          * `validated` - Validé
+          * `cancelled` - Annulé
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedStockCountSessionList'
+          description: ''
+  /api/v1/stock-counts/{id}/:
+    get:
+      operationId: api_v1_stock_counts_retrieve
+      description: 'Inventaire tournant mobile : comptage sans arrêt de la boutique,
+        validation différée.'
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) inventaire
+          tournant.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockCountSession'
+          description: ''
+  /api/v1/stock-counts/{id}/lines/:
+    post:
+      operationId: api_v1_stock_counts_lines_create
+      description: 'Inventaire tournant mobile : comptage sans arrêt de la boutique,
+        validation différée.'
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) inventaire
+          tournant.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockCountSession'
+          description: ''
+  /api/v1/stock-counts/{id}/cancel/:
+    post:
+      operationId: api_v1_stock_counts_cancel_create
+      description: 'Inventaire tournant mobile : comptage sans arrêt de la boutique,
+        validation différée.'
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) inventaire
+          tournant.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockCountSession'
+          description: ''
+  /api/v1/stock-counts/{id}/remove-line/:
+    post:
+      operationId: api_v1_stock_counts_remove_line_create
+      description: 'Inventaire tournant mobile : comptage sans arrêt de la boutique,
+        validation différée.'
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) inventaire
+          tournant.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockCountSession'
+          description: ''
+  /api/v1/stock-counts/{id}/validate/:
+    post:
+      operationId: api_v1_stock_counts_validate_create
+      description: 'Valide les comptages : écrit les écarts en gains/pertes d''inventaire
+        et trace l''audit.'
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) inventaire
+          tournant.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockCountSession'
+          description: ''
   /api/v1/stock/initial/:
     post:
       operationId: api_v1_stock_initial_create
@@ -3004,6 +3430,25 @@ paths:
                 $ref: '#/components/schemas/StockTransfer'
           description: ''
   /api/v1/transfers/{id}/:
+    delete:
+      operationId: api_v1_transfers_destroy
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) transfert
+          de stock.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
     get:
       operationId: api_v1_transfers_retrieve
       description: Writes an audit entry for every create/update/delete through the
@@ -3027,25 +3472,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/StockTransfer'
           description: ''
-    delete:
-      operationId: api_v1_transfers_destroy
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) transfert
-          de stock.
-        required: true
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '204':
-          description: No response body
     patch:
       operationId: api_v1_transfers_partial_update
       description: Writes an audit entry for every create/update/delete through the
@@ -3242,6 +3668,41 @@ paths:
       responses:
         '200':
           description: No response body
+  /api/v1/requisitions/suggestions/:
+    get:
+      operationId: api_v1_requisitions_suggestions_retrieve
+      description: 'Réquisition des produits sur une branche : ventes de la période,
+        stock, couverture et suggestion.'
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
+  /api/v1/requisitions/requests/:
+    get:
+      operationId: api_v1_requisitions_requests_retrieve
+      description: 'Demandes « produit demandé mais en rupture » saisies au comptoir
+        : elles alimentent la réquisition.'
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
+    post:
+      operationId: api_v1_requisitions_requests_create
+      description: 'Demandes « produit demandé mais en rupture » saisies au comptoir
+        : elles alimentent la réquisition.'
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
   /api/v1/suppliers/:
     post:
       operationId: api_v1_suppliers_create
@@ -3351,6 +3812,24 @@ paths:
                 $ref: '#/components/schemas/Supplier'
           description: ''
   /api/v1/suppliers/{id}/:
+    delete:
+      operationId: api_v1_suppliers_destroy
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) fournisseur.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
     get:
       operationId: api_v1_suppliers_retrieve
       description: Writes an audit entry for every create/update/delete through the
@@ -3373,24 +3852,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/Supplier'
           description: ''
-    delete:
-      operationId: api_v1_suppliers_destroy
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) fournisseur.
-        required: true
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '204':
-          description: No response body
     patch:
       operationId: api_v1_suppliers_partial_update
       description: Writes an audit entry for every create/update/delete through the
@@ -3593,6 +4054,24 @@ paths:
                 $ref: '#/components/schemas/PurchaseOrder'
           description: ''
   /api/v1/purchase-orders/{id}/:
+    delete:
+      operationId: api_v1_purchase_orders_destroy
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) bon de commande.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
     get:
       operationId: api_v1_purchase_orders_retrieve
       description: Writes an audit entry for every create/update/delete through the
@@ -3615,24 +4094,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/PurchaseOrder'
           description: ''
-    delete:
-      operationId: api_v1_purchase_orders_destroy
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) bon de commande.
-        required: true
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '204':
-          description: No response body
     patch:
       operationId: api_v1_purchase_orders_partial_update
       description: Writes an audit entry for every create/update/delete through the
@@ -3670,6 +4131,64 @@ paths:
       operationId: api_v1_purchase_orders_update
       description: Writes an audit entry for every create/update/delete through the
         API.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) bon de commande.
+        required: true
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PurchaseOrderRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PurchaseOrderRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PurchaseOrderRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PurchaseOrder'
+          description: ''
+  /api/v1/purchase-orders/{id}/document/:
+    get:
+      operationId: api_v1_purchase_orders_document_retrieve
+      description: 'Pièce imprimable du bon de commande : en-têtes, lignes, totaux,
+        conditions et signatures.'
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) bon de commande.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PurchaseOrder'
+          description: ''
+  /api/v1/purchase-orders/{id}/order/:
+    post:
+      operationId: api_v1_purchase_orders_order_create
+      description: 'Brouillon → commandée : le bon part chez le fournisseur et ne
+        se modifie plus qu''à la marge.'
       parameters:
       - in: path
         name: id
@@ -3840,6 +4359,25 @@ paths:
                 $ref: '#/components/schemas/CashRegister'
           description: ''
   /api/v1/cash-registers/{id}/:
+    delete:
+      operationId: api_v1_cash_registers_destroy
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) registre
+          de caisse.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
     get:
       operationId: api_v1_cash_registers_retrieve
       description: Writes an audit entry for every create/update/delete through the
@@ -3863,25 +4401,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/CashRegister'
           description: ''
-    delete:
-      operationId: api_v1_cash_registers_destroy
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) registre
-          de caisse.
-        required: true
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '204':
-          description: No response body
     patch:
       operationId: api_v1_cash_registers_partial_update
       description: Writes an audit entry for every create/update/delete through the
@@ -4378,6 +4897,24 @@ paths:
                 $ref: '#/components/schemas/Expense'
           description: ''
   /api/v1/expenses/{id}/:
+    delete:
+      operationId: api_v1_expenses_destroy
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) dépense.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
     get:
       operationId: api_v1_expenses_retrieve
       description: Writes an audit entry for every create/update/delete through the
@@ -4400,24 +4937,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/Expense'
           description: ''
-    delete:
-      operationId: api_v1_expenses_destroy
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) dépense.
-        required: true
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '204':
-          description: No response body
     patch:
       operationId: api_v1_expenses_partial_update
       description: Writes an audit entry for every create/update/delete through the
@@ -4642,6 +5161,24 @@ paths:
                 $ref: '#/components/schemas/Customer'
           description: ''
   /api/v1/customers/{id}/:
+    delete:
+      operationId: api_v1_customers_destroy
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) client.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
     get:
       operationId: api_v1_customers_retrieve
       description: Writes an audit entry for every create/update/delete through the
@@ -4664,24 +5201,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/Customer'
           description: ''
-    delete:
-      operationId: api_v1_customers_destroy
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) client.
-        required: true
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '204':
-          description: No response body
     patch:
       operationId: api_v1_customers_partial_update
       description: Writes an audit entry for every create/update/delete through the
@@ -5431,7 +5950,6 @@ paths:
           multipart/form-data:
             schema:
               $ref: '#/components/schemas/PendingBasketRequest'
-        required: true
       security:
       - jwtAuth: []
       responses:
@@ -5448,6 +5966,10 @@ paths:
       parameters:
       - in: query
         name: branch
+        schema:
+          type: number
+      - in: query
+        name: customer
         schema:
           type: number
       - name: ordering
@@ -5502,6 +6024,25 @@ paths:
                 $ref: '#/components/schemas/PaginatedPendingBasketList'
           description: ''
   /api/v1/pending-baskets/{id}/:
+    delete:
+      operationId: api_v1_pending_baskets_destroy
+      description: The active branch comes from the header; a payload can never widen
+        the perimeter.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) panier en
+          attente.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
     get:
       operationId: api_v1_pending_baskets_retrieve
       description: The active branch comes from the header; a payload can never widen
@@ -5525,25 +6066,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/PendingBasket'
           description: ''
-    delete:
-      operationId: api_v1_pending_baskets_destroy
-      description: The active branch comes from the header; a payload can never widen
-        the perimeter.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) panier en
-          attente.
-        required: true
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '204':
-          description: No response body
     patch:
       operationId: api_v1_pending_baskets_partial_update
       description: The active branch comes from the header; a payload can never widen
@@ -5603,7 +6125,6 @@ paths:
           multipart/form-data:
             schema:
               $ref: '#/components/schemas/PendingBasketRequest'
-        required: true
       security:
       - jwtAuth: []
       responses:
@@ -5639,7 +6160,6 @@ paths:
           multipart/form-data:
             schema:
               $ref: '#/components/schemas/PendingBasketRequest'
-        required: true
       security:
       - jwtAuth: []
       responses:
@@ -5648,6 +6168,204 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PendingBasket'
+          description: ''
+  /api/v1/proformas/:
+    post:
+      operationId: api_v1_proformas_create
+      description: 'Proformas du point de vente : création depuis le panier, impression,
+        conversion en facture.'
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProformaRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/ProformaRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ProformaRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Proforma'
+          description: ''
+    get:
+      operationId: api_v1_proformas_list
+      description: 'Proformas du point de vente : création depuis le panier, impression,
+        conversion en facture.'
+      parameters:
+      - in: query
+        name: branch
+        schema:
+          type: number
+      - in: query
+        name: customer
+        schema:
+          type: number
+      - name: ordering
+        required: false
+        in: query
+        description: Quel champ utiliser pour classer les résultats.
+        schema:
+          type: string
+      - name: page
+        required: false
+        in: query
+        description: Un numéro de page de l'ensemble des résultats.
+        schema:
+          type: integer
+      - name: page_size
+        required: false
+        in: query
+        description: Nombre de résultats à retourner par page.
+        schema:
+          type: integer
+      - in: query
+        name: register
+        schema:
+          type: number
+      - name: search
+        required: false
+        in: query
+        description: Un terme de recherche.
+        schema:
+          type: string
+      - in: query
+        name: status
+        schema:
+          type: string
+          enum:
+          - cancelled
+          - converted
+          - open
+        description: |-
+          * `open` - En cours
+          * `converted` - Converti en facture
+          * `cancelled` - Annulé
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PaginatedProformaList'
+          description: ''
+  /api/v1/proformas/{id}/:
+    delete:
+      operationId: api_v1_proformas_destroy
+      description: 'Proformas du point de vente : création depuis le panier, impression,
+        conversion en facture.'
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) proforma.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
+    get:
+      operationId: api_v1_proformas_retrieve
+      description: 'Proformas du point de vente : création depuis le panier, impression,
+        conversion en facture.'
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) proforma.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Proforma'
+          description: ''
+    patch:
+      operationId: api_v1_proformas_partial_update
+      description: 'Proformas du point de vente : création depuis le panier, impression,
+        conversion en facture.'
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) proforma.
+        required: true
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchedProformaRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PatchedProformaRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PatchedProformaRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Proforma'
+          description: ''
+    put:
+      operationId: api_v1_proformas_update
+      description: 'Proformas du point de vente : création depuis le panier, impression,
+        conversion en facture.'
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) proforma.
+        required: true
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProformaRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/ProformaRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ProformaRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Proforma'
           description: ''
   /api/v1/payments/:
     get:
@@ -5751,6 +6469,25 @@ paths:
               schema:
                 $ref: '#/components/schemas/Payment'
           description: ''
+  /api/v1/sales/verify/{token}/:
+    get:
+      operationId: api_v1_sales_verify_retrieve
+      description: 'Contrôle public d''un ticket par son jeton QR : aucune donnée
+        client n''est exposée.'
+      parameters:
+      - in: path
+        name: token
+        schema:
+          type: string
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      - {}
+      responses:
+        '200':
+          description: No response body
   /api/v1/discount-approvals/:
     post:
       operationId: api_v1_discount_approvals_create
@@ -5939,6 +6676,22 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedAuditLogList'
           description: ''
+  /api/v1/audit-logs/export/:
+    get:
+      operationId: api_v1_audit_logs_export_retrieve
+      description: Read-only journal. Rows are append-only and can never be edited
+        here.
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditLog'
+          description: ''
   /api/v1/audit-logs/{id}/:
     get:
       operationId: api_v1_audit_logs_retrieve
@@ -6040,6 +6793,24 @@ paths:
                 $ref: '#/components/schemas/PaginatedCurrencyList'
           description: ''
   /api/v1/currencies/{id}/:
+    delete:
+      operationId: api_v1_currencies_destroy
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) devise.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
     get:
       operationId: api_v1_currencies_retrieve
       description: Writes an audit entry for every create/update/delete through the
@@ -6062,24 +6833,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/Currency'
           description: ''
-    delete:
-      operationId: api_v1_currencies_destroy
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) devise.
-        required: true
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '204':
-          description: No response body
     patch:
       operationId: api_v1_currencies_partial_update
       description: Writes an audit entry for every create/update/delete through the
@@ -6262,6 +7015,24 @@ paths:
                 $ref: '#/components/schemas/ExchangeRate'
           description: ''
   /api/v1/exchange-rates/{id}/:
+    delete:
+      operationId: api_v1_exchange_rates_destroy
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) taux de change.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
     get:
       operationId: api_v1_exchange_rates_retrieve
       description: Writes an audit entry for every create/update/delete through the
@@ -6284,24 +7055,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/ExchangeRate'
           description: ''
-    delete:
-      operationId: api_v1_exchange_rates_destroy
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) taux de change.
-        required: true
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '204':
-          description: No response body
     patch:
       operationId: api_v1_exchange_rates_partial_update
       description: Writes an audit entry for every create/update/delete through the
@@ -6438,6 +7191,25 @@ paths:
                 $ref: '#/components/schemas/PaginatedSystemSettingList'
           description: ''
   /api/v1/system-settings/{id}/:
+    delete:
+      operationId: api_v1_system_settings_destroy
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) paramètre
+          système.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
     get:
       operationId: api_v1_system_settings_retrieve
       description: Writes an audit entry for every create/update/delete through the
@@ -6461,25 +7233,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/SystemSetting'
           description: ''
-    delete:
-      operationId: api_v1_system_settings_destroy
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) paramètre
-          système.
-        required: true
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '204':
-          description: No response body
     patch:
       operationId: api_v1_system_settings_partial_update
       description: Writes an audit entry for every create/update/delete through the
@@ -6781,9 +7534,46 @@ paths:
       responses:
         '200':
           description: No response body
+  /api/v1/ecommerce/:
+    get:
+      operationId: api_v1_ecommerce_retrieve
+      description: |-
+        Configuration et supervision de la synchronisation sortante e-commerce / livraison.
+
+        Le secret partagé n'est jamais renvoyé en clair : on indique seulement s'il est configuré et
+        ses 4 derniers caractères. Toute action est réservée à ``settings.manage`` et inscrite à
+        l'audit (sans le secret).
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
+    post:
+      operationId: api_v1_ecommerce_create
+      description: |-
+        Configuration et supervision de la synchronisation sortante e-commerce / livraison.
+
+        Le secret partagé n'est jamais renvoyé en clair : on indique seulement s'il est configuré et
+        ses 4 derniers caractères. Toute action est réservée à ``settings.manage`` et inscrite à
+        l'audit (sans le secret).
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
   /api/v1/backups/{name}/:
     get:
       operationId: api_v1_backups_retrieve_2
+      description: |-
+        Pièce binaire (PDF, Excel, archive) : le corps est construit à la main.
+
+        La négociation de DRF refuse un ``Accept: application/pdf`` avant d'entrer dans la vue
+        puisqu'aucun renderer JSON ne correspond ; ces réponses n'utilisent pas de renderer, on
+        choisit donc JSON sans filtrer l'en-tête du téléchargement.
       parameters:
       - in: path
         name: name
@@ -7613,6 +8403,12 @@ components:
         logo:
           type: string
           maxLength: 200
+        invoice_initials:
+          type: string
+        tax_enabled:
+          type: boolean
+          description: 'Désactivée : ventes sans TVA et factures/tickets sans ligne
+            TVA.'
         base_currency:
           type: integer
           nullable: true
@@ -7693,6 +8489,12 @@ components:
         logo:
           type: string
           maxLength: 200
+        invoice_initials:
+          type: string
+        tax_enabled:
+          type: boolean
+          description: 'Désactivée : ventes sans TVA et factures/tickets sans ligne
+            TVA.'
         base_currency:
           type: integer
           nullable: true
@@ -7880,9 +8682,26 @@ components:
         address:
           type: string
           maxLength: 255
+        area:
+          type: string
+          description: Quartier ou zone.
+          maxLength: 64
+        commune:
+          type: string
+          maxLength: 64
         city:
           type: string
           maxLength: 64
+        account_group:
+          type: string
+          maxLength: 64
+        sub_group:
+          type: string
+          maxLength: 32
+        sales_person:
+          type: string
+          description: Commercial rattaché au client.
+          maxLength: 120
         birth_date:
           type: string
           format: date
@@ -7894,7 +8713,15 @@ components:
           readOnly: true
         tax_id:
           type: string
-          description: NIF / ICE / RCCM du client.
+          description: Numéro d'impôt / identifiant fiscal du client.
+          maxLength: 64
+        id_nat:
+          type: string
+          description: Numéro d'Identification Nationale.
+          maxLength: 64
+        rccm:
+          type: string
+          description: Registre du Commerce et du Crédit Mobilier.
           maxLength: 64
         notes:
           type: string
@@ -8019,9 +8846,26 @@ components:
         address:
           type: string
           maxLength: 255
+        area:
+          type: string
+          description: Quartier ou zone.
+          maxLength: 64
+        commune:
+          type: string
+          maxLength: 64
         city:
           type: string
           maxLength: 64
+        account_group:
+          type: string
+          maxLength: 64
+        sub_group:
+          type: string
+          maxLength: 32
+        sales_person:
+          type: string
+          description: Commercial rattaché au client.
+          maxLength: 120
         birth_date:
           type: string
           format: date
@@ -8030,7 +8874,15 @@ components:
           $ref: '#/components/schemas/CustomerTypeEnum'
         tax_id:
           type: string
-          description: NIF / ICE / RCCM du client.
+          description: Numéro d'impôt / identifiant fiscal du client.
+          maxLength: 64
+        id_nat:
+          type: string
+          description: Numéro d'Identification Nationale.
+          maxLength: 64
+        rccm:
+          type: string
+          description: Registre du Commerce et du Crédit Mobilier.
           maxLength: 64
         notes:
           type: string
@@ -8062,6 +8914,22 @@ components:
         * `sale_debt` - Dette de vente
         * `repayment` - Remboursement
         * `adjustment` - Ajustement
+    DocTypeEnum:
+      enum:
+      - notice
+      - amm
+      - certificate
+      - photo
+      - price_list
+      - other
+      type: string
+      description: |-
+        * `notice` - Notice / prospectus
+        * `amm` - AMM / autorisation
+        * `certificate` - Certificat / analyse
+        * `photo` - Photo / emballage
+        * `price_list` - Liste de prix fournisseur
+        * `other` - Autre pièce
     ExchangeRate:
       type: object
       properties:
@@ -8384,6 +9252,8 @@ components:
     OperatorEnum:
       enum:
       - orange
+      - mpesa
+      - airtel
       - mtn
       - wave
       - moov
@@ -8391,6 +9261,8 @@ components:
       type: string
       description: |-
         * `orange` - Orange Money
+        * `mpesa` - M-Pesa
+        * `airtel` - Airtel Money
         * `mtn` - MTN Money
         * `wave` - Wave
         * `moov` - Moov Money
@@ -8832,6 +9704,29 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ProductVariant'
+    PaginatedProformaList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/Proforma'
     PaginatedPurchaseOrderList:
       type: object
       required:
@@ -8924,6 +9819,29 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Sale'
+    PaginatedStockCountSessionList:
+      type: object
+      required:
+      - count
+      - results
+      properties:
+        count:
+          type: integer
+          example: 123
+        next:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=4
+        previous:
+          type: string
+          nullable: true
+          format: uri
+          example: http://api.example.org/accounts/?page=2
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/StockCountSession'
     PaginatedStockList:
       type: object
       required:
@@ -9269,6 +10187,12 @@ components:
         logo:
           type: string
           maxLength: 200
+        invoice_initials:
+          type: string
+        tax_enabled:
+          type: boolean
+          description: 'Désactivée : ventes sans TVA et factures/tickets sans ligne
+            TVA.'
         base_currency:
           type: integer
           nullable: true
@@ -9338,9 +10262,26 @@ components:
         address:
           type: string
           maxLength: 255
+        area:
+          type: string
+          description: Quartier ou zone.
+          maxLength: 64
+        commune:
+          type: string
+          maxLength: 64
         city:
           type: string
           maxLength: 64
+        account_group:
+          type: string
+          maxLength: 64
+        sub_group:
+          type: string
+          maxLength: 32
+        sales_person:
+          type: string
+          description: Commercial rattaché au client.
+          maxLength: 120
         birth_date:
           type: string
           format: date
@@ -9349,7 +10290,15 @@ components:
           $ref: '#/components/schemas/CustomerTypeEnum'
         tax_id:
           type: string
-          description: NIF / ICE / RCCM du client.
+          description: Numéro d'impôt / identifiant fiscal du client.
+          maxLength: 64
+        id_nat:
+          type: string
+          description: Numéro d'Identification Nationale.
+          maxLength: 64
+        rccm:
+          type: string
+          description: Registre du Commerce et du Crédit Mobilier.
           maxLength: 64
         notes:
           type: string
@@ -9420,8 +10369,6 @@ components:
           nullable: true
         label:
           type: string
-          minLength: 1
-          description: 'Repère affiché au guichet, ex: ''Panier 2''.'
           maxLength: 64
         customer:
           type: integer
@@ -9471,6 +10418,46 @@ components:
         brand:
           type: string
           maxLength: 80
+        dci:
+          type: string
+          description: Dénomination commune internationale.
+          maxLength: 160
+        dosage:
+          type: string
+          description: Dosage affiché, ex. 500 mg.
+          maxLength: 80
+        form:
+          type: string
+          description: Forme galénique, ex. Comprimé.
+          maxLength: 80
+        packaging:
+          type: string
+          description: Conditionnement, ex. Boîte de 20.
+          maxLength: 120
+        amm_number:
+          type: string
+          description: Numéro d'AMM quand la source le fournit.
+          maxLength: 80
+        amm_document:
+          type: string
+          description: Document source de l'AMM.
+          maxLength: 120
+        verification_status:
+          $ref: '#/components/schemas/VerificationStatusEnum'
+        catalog_note:
+          type: string
+          description: Note de traçabilité de la source, jamais une posologie.
+        sale_mode:
+          oneOf:
+          - $ref: '#/components/schemas/SaleModeEnum'
+          - $ref: '#/components/schemas/BlankEnum'
+        package_size:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
+          nullable: true
+          description: Nombre d'unités du colis source.
         type:
           $ref: '#/components/schemas/TypeEnum'
         base_unit:
@@ -9558,6 +10545,22 @@ components:
         image_urls: {}
         status:
           $ref: '#/components/schemas/StatusD90Enum'
+    PatchedProformaRequest:
+      type: object
+      properties:
+        branch:
+          type: integer
+          nullable: true
+        register:
+          type: integer
+          nullable: true
+        customer:
+          type: integer
+          nullable: true
+        lines: {}
+        notes:
+          type: string
+          maxLength: 255
     PatchedPurchaseOrderRequest:
       type: object
       properties:
@@ -9722,6 +10725,9 @@ components:
             format: email
           - type: string
             maxLength: 0
+        username:
+          type: string
+          maxLength: 48
         full_name:
           type: string
           maxLength: 128
@@ -9967,9 +10973,12 @@ components:
         register:
           type: integer
           nullable: true
+        number:
+          type: string
+          readOnly: true
+          description: 'Ex: AT-0001.'
         label:
           type: string
-          description: 'Repère affiché au guichet, ex: ''Panier 2''.'
           maxLength: 64
         status:
           allOf:
@@ -9981,10 +10990,16 @@ components:
         customer:
           type: integer
           nullable: true
+        customer_name:
+          type: string
+          readOnly: true
         held_by:
           type: integer
           readOnly: true
           nullable: true
+        held_by_name:
+          type: string
+          readOnly: true
         lines:
           description: '[{''variant'': id, ''quantity'': ''2''}].'
         notes:
@@ -10011,9 +11026,11 @@ components:
       - branch_name
       - company
       - created_at
+      - customer_name
       - held_by
+      - held_by_name
       - id
-      - label
+      - number
       - sale
       - status
       - status_label
@@ -10030,8 +11047,6 @@ components:
           nullable: true
         label:
           type: string
-          minLength: 1
-          description: 'Repère affiché au guichet, ex: ''Panier 2''.'
           maxLength: 64
         customer:
           type: integer
@@ -10041,8 +11056,6 @@ components:
         notes:
           type: string
           maxLength: 255
-      required:
-      - label
     PendingBasketStatusEnum:
       enum:
       - open
@@ -10075,6 +11088,65 @@ components:
         brand:
           type: string
           maxLength: 80
+        dci:
+          type: string
+          description: Dénomination commune internationale.
+          maxLength: 160
+        dosage:
+          type: string
+          description: Dosage affiché, ex. 500 mg.
+          maxLength: 80
+        form:
+          type: string
+          description: Forme galénique, ex. Comprimé.
+          maxLength: 80
+        packaging:
+          type: string
+          description: Conditionnement, ex. Boîte de 20.
+          maxLength: 120
+        amm_number:
+          type: string
+          description: Numéro d'AMM quand la source le fournit.
+          maxLength: 80
+        amm_document:
+          type: string
+          description: Document source de l'AMM.
+          maxLength: 120
+        reference_id:
+          type: string
+          readOnly: true
+          description: Identifiant stable du catalogue de référence.
+        reference_source:
+          type: string
+          readOnly: true
+        reference_item:
+          type: string
+          readOnly: true
+        reference_page:
+          type: string
+          readOnly: true
+        verification_status:
+          $ref: '#/components/schemas/VerificationStatusEnum'
+        catalog_note:
+          type: string
+          description: Note de traçabilité de la source, jamais une posologie.
+        sale_mode:
+          oneOf:
+          - $ref: '#/components/schemas/SaleModeEnum'
+          - $ref: '#/components/schemas/BlankEnum'
+        package_size:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
+          nullable: true
+          description: Nombre d'unités du colis source.
+        document_count:
+          type: string
+          readOnly: true
+        documentation_status:
+          type: string
+          readOnly: true
         type:
           $ref: '#/components/schemas/TypeEnum'
         base_unit:
@@ -10138,8 +11210,14 @@ components:
       - company
       - created_at
       - default_price
+      - document_count
+      - documentation_status
       - id
       - name
+      - reference_id
+      - reference_item
+      - reference_page
+      - reference_source
       - status
       - updated_at
       - variant_count
@@ -10235,6 +11313,60 @@ components:
       - code
       - company
       - name
+    ProductDocument:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        product:
+          type: integer
+          readOnly: true
+        title:
+          type: string
+          readOnly: true
+        doc_type:
+          allOf:
+          - $ref: '#/components/schemas/DocTypeEnum'
+          readOnly: true
+        doc_type_label:
+          type: string
+          readOnly: true
+        original_name:
+          type: string
+          readOnly: true
+        mime_type:
+          type: string
+          readOnly: true
+        size:
+          type: integer
+          readOnly: true
+        source_reference:
+          type: string
+          readOnly: true
+        notes:
+          type: string
+          readOnly: true
+        uploaded_by_name:
+          type: string
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+      required:
+      - created_at
+      - doc_type
+      - doc_type_label
+      - id
+      - mime_type
+      - notes
+      - original_name
+      - product
+      - size
+      - source_reference
+      - title
+      - uploaded_by_name
     ProductRequest:
       type: object
       properties:
@@ -10252,6 +11384,46 @@ components:
         brand:
           type: string
           maxLength: 80
+        dci:
+          type: string
+          description: Dénomination commune internationale.
+          maxLength: 160
+        dosage:
+          type: string
+          description: Dosage affiché, ex. 500 mg.
+          maxLength: 80
+        form:
+          type: string
+          description: Forme galénique, ex. Comprimé.
+          maxLength: 80
+        packaging:
+          type: string
+          description: Conditionnement, ex. Boîte de 20.
+          maxLength: 120
+        amm_number:
+          type: string
+          description: Numéro d'AMM quand la source le fournit.
+          maxLength: 80
+        amm_document:
+          type: string
+          description: Document source de l'AMM.
+          maxLength: 120
+        verification_status:
+          $ref: '#/components/schemas/VerificationStatusEnum'
+        catalog_note:
+          type: string
+          description: Note de traçabilité de la source, jamais une posologie.
+        sale_mode:
+          oneOf:
+          - $ref: '#/components/schemas/SaleModeEnum'
+          - $ref: '#/components/schemas/BlankEnum'
+        package_size:
+          type: integer
+          maximum: 9223372036854775807
+          minimum: 0
+          format: int64
+          nullable: true
+          description: Nombre d'unités du colis source.
         type:
           $ref: '#/components/schemas/TypeEnum'
         base_unit:
@@ -10362,6 +11534,9 @@ components:
         total_stock:
           type: string
           readOnly: true
+        stock_state:
+          type: string
+          readOnly: true
         created_at:
           type: string
           format: date-time
@@ -10381,6 +11556,7 @@ components:
       - product_name
       - sku
       - stock
+      - stock_state
       - total_stock
       - updated_at
     ProductVariantRequest:
@@ -10437,6 +11613,123 @@ components:
       - name
       - product
       - sku
+    Proforma:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        company:
+          type: integer
+          readOnly: true
+        branch:
+          type: integer
+          nullable: true
+        branch_name:
+          type: string
+          readOnly: true
+        register:
+          type: integer
+          nullable: true
+        number:
+          type: string
+          readOnly: true
+          description: 'Ex: MP-PF-261216-0001.'
+        status:
+          allOf:
+          - $ref: '#/components/schemas/ProformaStatusEnum'
+          readOnly: true
+        status_label:
+          type: string
+          readOnly: true
+        customer:
+          type: integer
+          nullable: true
+        customer_name:
+          type: string
+          readOnly: true
+        created_by:
+          type: integer
+          readOnly: true
+          nullable: true
+        created_by_name:
+          type: string
+          readOnly: true
+        lines: {}
+        total:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,12}(?:\.\d{0,2})?$
+          readOnly: true
+        notes:
+          type: string
+          maxLength: 255
+        sale:
+          type: integer
+          readOnly: true
+          nullable: true
+        sale_number:
+          type: string
+          readOnly: true
+        converted_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        updated_at:
+          type: string
+          format: date-time
+          readOnly: true
+        document:
+          type: string
+          readOnly: true
+      required:
+      - branch_name
+      - company
+      - converted_at
+      - created_at
+      - created_by
+      - created_by_name
+      - customer_name
+      - document
+      - id
+      - number
+      - sale
+      - sale_number
+      - status
+      - status_label
+      - total
+      - updated_at
+    ProformaRequest:
+      type: object
+      properties:
+        branch:
+          type: integer
+          nullable: true
+        register:
+          type: integer
+          nullable: true
+        customer:
+          type: integer
+          nullable: true
+        lines: {}
+        notes:
+          type: string
+          maxLength: 255
+    ProformaStatusEnum:
+      enum:
+      - open
+      - converted
+      - cancelled
+      type: string
+      description: |-
+        * `open` - En cours
+        * `converted` - Converti en facture
+        * `cancelled` - Annulé
     PurchaseOrder:
       type: object
       properties:
@@ -11278,6 +12571,12 @@ components:
           description: Jeton du QR de vérification, généré par le poste hors-ligne
             ; sinon le serveur en crée un.
           maxLength: 64
+        basket:
+          type: integer
+          nullable: true
+        proforma:
+          type: integer
+          nullable: true
       required:
       - lines
       - payments
@@ -11342,6 +12641,12 @@ components:
           description: Jeton du QR de vérification, généré par le poste hors-ligne
             ; sinon le serveur en crée un.
           maxLength: 64
+        basket:
+          type: integer
+          nullable: true
+        proforma:
+          type: integer
+          nullable: true
       required:
       - lines
       - payments
@@ -11466,6 +12771,14 @@ components:
       required:
       - quantity
       - variant
+    SaleModeEnum:
+      enum:
+      - detail
+      - whole
+      type: string
+      description: |-
+        * `detail` - Détail
+        * `whole` - Gros
     SaleStatusEnum:
       enum:
       - completed
@@ -11588,6 +12901,149 @@ components:
       - value
       - variant
       - variant_name
+    StockCountLine:
+      type: object
+      description: 'Ligne d''inventaire : le stock théorique et l''écart restent masqués
+        sans stock.quantity.'
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        variant:
+          type: integer
+          readOnly: true
+        sku:
+          type: string
+          readOnly: true
+        barcode:
+          type: string
+          readOnly: true
+        product_name:
+          type: string
+          readOnly: true
+        variant_name:
+          type: string
+          readOnly: true
+        counted_quantity:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,11}(?:\.\d{0,3})?$
+          readOnly: true
+        counted_by_name:
+          type: string
+          readOnly: true
+        counted_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        system_quantity:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,11}(?:\.\d{0,3})?$
+          readOnly: true
+          nullable: true
+          description: Stock théorique relevé à la validation (jamais exposé sans
+            stock.quantity).
+        variance:
+          type: string
+          format: decimal
+          pattern: ^-?\d{0,11}(?:\.\d{0,3})?$
+          readOnly: true
+          nullable: true
+          description: Écart constaté à la validation (compté − théorique).
+      required:
+      - barcode
+      - counted_at
+      - counted_by_name
+      - counted_quantity
+      - id
+      - product_name
+      - sku
+      - system_quantity
+      - variance
+      - variant
+      - variant_name
+    StockCountSession:
+      type: object
+      properties:
+        id:
+          type: integer
+          readOnly: true
+        company:
+          type: integer
+          readOnly: true
+        branch:
+          type: integer
+          readOnly: true
+        branch_name:
+          type: string
+          readOnly: true
+        branch_code:
+          type: string
+          readOnly: true
+        number:
+          type: string
+          readOnly: true
+        status:
+          allOf:
+          - $ref: '#/components/schemas/StockCountSessionStatusEnum'
+          readOnly: true
+        status_label:
+          type: string
+          readOnly: true
+        note:
+          type: string
+          readOnly: true
+        created_by_name:
+          type: string
+          readOnly: true
+        created_at:
+          type: string
+          format: date-time
+          readOnly: true
+        validated_by_name:
+          type: string
+          readOnly: true
+        validated_at:
+          type: string
+          format: date-time
+          readOnly: true
+          nullable: true
+        line_count:
+          type: string
+          readOnly: true
+        lines:
+          type: array
+          items:
+            $ref: '#/components/schemas/StockCountLine'
+          readOnly: true
+      required:
+      - branch
+      - branch_code
+      - branch_name
+      - company
+      - created_at
+      - created_by_name
+      - id
+      - line_count
+      - lines
+      - note
+      - number
+      - status
+      - status_label
+      - validated_at
+      - validated_by_name
+    StockCountSessionStatusEnum:
+      enum:
+      - draft
+      - validated
+      - cancelled
+      type: string
+      description: |-
+        * `draft` - En cours
+        * `validated` - Validé
+        * `cancelled` - Annulé
     StockMovement:
       type: object
       properties:
@@ -11616,6 +13072,12 @@ components:
           type: integer
           readOnly: true
           nullable: true
+        lot_code:
+          type: string
+          readOnly: true
+        lot_expiry_date:
+          type: string
+          readOnly: true
         movement_type:
           allOf:
           - $ref: '#/components/schemas/MovementTypeEnum'
@@ -11675,6 +13137,8 @@ components:
       - id
       - idempotency_key
       - lot
+      - lot_code
+      - lot_expiry_date
       - movement_type
       - movement_type_label
       - product_name
@@ -12242,6 +13706,9 @@ components:
             format: email
           - type: string
             maxLength: 0
+        username:
+          type: string
+          maxLength: 48
         login_identifier:
           type: string
           readOnly: true
@@ -12327,6 +13794,9 @@ components:
             format: email
           - type: string
             maxLength: 0
+        username:
+          type: string
+          maxLength: 48
         login_identifier:
           type: string
           readOnly: true
@@ -12405,6 +13875,9 @@ components:
             format: email
           - type: string
             maxLength: 0
+        username:
+          type: string
+          maxLength: 48
         full_name:
           type: string
           maxLength: 128
@@ -12464,6 +13937,9 @@ components:
             format: email
           - type: string
             maxLength: 0
+        username:
+          type: string
+          maxLength: 48
         full_name:
           type: string
           maxLength: 128
@@ -12513,6 +13989,9 @@ components:
             format: email
           - type: string
             maxLength: 0
+        username:
+          type: string
+          maxLength: 48
         login_identifier:
           type: string
           readOnly: true
@@ -12591,6 +14070,9 @@ components:
             format: email
           - type: string
             maxLength: 0
+        username:
+          type: string
+          maxLength: 48
         full_name:
           type: string
           maxLength: 128
@@ -12635,6 +14117,16 @@ components:
         pin:
           type: string
           writeOnly: true
+    VerificationStatusEnum:
+      enum:
+      - verifie
+      - a-confirmer
+      - non-verifie
+      type: string
+      description: |-
+        * `verifie` - Vérifié
+        * `a-confirmer` - À confirmer
+        * `non-verifie` - Non vérifié
   securitySchemes:
     jwtAuth:
       type: http

@@ -15,6 +15,7 @@ import Requisition from './pages/Requisition'
 import Entries from './pages/Entries'
 import Categories from './pages/Categories'
 import Products from './pages/Products'
+import ReferenceCatalog from './pages/ReferenceCatalog'
 import Stock from './pages/Stock'
 import StockCounts from './pages/StockCounts'
 import Cash from './pages/Cash'
@@ -73,6 +74,7 @@ export default function App() {
             <Route path="pos" element={<Pos />} />
             <Route path="ventes" element={<Sales />} />
             <Route path="produits" element={<Products />} />
+            <Route path="catalogue-reference" element={<ReferenceCatalog />} />
             <Route path="categories" element={<Categories />} />
             <Route path="stocks" element={<Stock />} />
             <Route path="inventaire" element={<StockCounts />} />

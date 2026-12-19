@@ -1,8 +1,67 @@
-# Nouveautés de la caisse — version 1.0.6
+# Nouveautés de la caisse — version 1.0.7
 
 Ce guide se lit en cinq minutes et répond à une seule question : **qu'est-ce qui change pour vous
 depuis la version 1.0.3 ?** Rien dans vos ventes, vos produits ou vos réglages n'a été déplacé : les
 écrans que vous connaissez gardent la même place.
+
+## Ce qui change en 1.0.7
+
+### Un catalogue pharmaceutique de référence, prêt à importer
+
+La caisse embarque désormais un **catalogue de référence pharmaceutique** de **8 094 références**
+(issues de 8 167 lignes sources, **73 doublons fusionnés**), disponible dans le menu
+**Catalogue → Catalogue de référence**. Chaque référence rassemble ce que la source permet de
+savoir : désignation en majuscules, catégorie, DCI, dosage, forme galénique, marque,
+conditionnement, code-barres, mode de vente, taille de colis, numéro et document d'AMM, ainsi que
+la provenance (document, article, page, note) et le niveau de vérification (**6 983 vérifiées**,
+**1 111 à confirmer**).
+
+**Aucun prix, aucune posologie et aucune indication ne sont inventés.** Le catalogue livré ne
+contient aucun prix : les produits importés sont créés à **0 FC**, à vous de fixer vos prix avant
+la première vente. Les mentions cliniques restent à joindre au dossier documentaire à partir de
+vos documents validés. Les champs que la source ne fournit pas restent marqués « À compléter ».
+
+L'écran permet de chercher par nom, DCI, dosage, marque, code-barres ou AMM et de filtrer par
+catégorie, vérification, statut d'import ou présence d'AMM. Vous pouvez **importer tout le filtre,
+une sélection de références ou une seule fiche** :
+
+1. un **aperçu sans écriture** affiche ce qui sera créé, mis à jour, ignoré ou refusé ;
+2. après vérification, l'**import définitif** crée les produits manquants et enrichit les fiches
+   existantes sans jamais écraser vos prix.
+
+Les doublons sont évités : une référence déjà rattachée, un produit déjà à jour ou un code-barres
+déjà utilisé est reconnu et ignoré. Le rattachement contrôle le dosage, la forme et le
+conditionnement avant d'associer un produit existant. Chaque import est inscrit au journal
+d'audit et demande la permission « product.import ».
+
+### Un dossier documentaire par produit
+
+La fiche de chaque produit gagne un onglet **Documents** : vous pouvez y ajouter, consulter,
+télécharger et supprimer des pièces **PDF, PNG ou JPEG** (10 Mo maximum par fichier) — notice,
+AMM, certificat d'analyse, photo d'emballage, liste fournisseur ou autre pièce. Chaque document
+porte un titre, un type, une référence source et des notes internes. Les fichiers sont enregistrés
+sur le serveur de la boutique et restent disponibles sur le réseau local ; l'ajout et la
+suppression demandent la permission « product.manage » et sont tracés au journal d'audit.
+
+Un bouton **Fiche produit PDF** produit une fiche A4 imprimable avec l'identification enrichie
+(DCI, dosage, forme, conditionnement, marque, AMM, mode de vente, vérification), la traçabilité de
+la source et le sommaire du dossier documentaire.
+
+### Des désignations en majuscules et sans doublons
+
+Les noms de produits sont désormais enregistrés, importés et affichés **en majuscules** ; les
+produits déjà présents sont mis à niveau au premier démarrage. Les imports CSV/Excel acceptent
+les nouvelles colonnes (DCI, dosage, forme, conditionnement, marque, AMM, vérification) et
+reconnaissent les doublons par SKU, code-barres ou nom normalisé pour enrichir la fiche existante
+au lieu d'en créer une seconde. Un produit actif portant déjà le même nom ne peut pas être créé
+une deuxième fois.
+
+### Tout le reste de la 1.0.6 reste là
+
+L'accès mobile et distant par Wi-Fi ou Tailscale, la mise à jour silencieuse **MAJ**, la
+vérification publique des tickets par QR code, l'inventaire tournant mobile, le multi-devises
+USD/CDF avec rendu mixte, la synchronisation e-commerce signée, la caisse POS et le journal
+d'audit immuable continuent de fonctionner comme avant.
 
 ## Ce qui change en 1.0.6
 

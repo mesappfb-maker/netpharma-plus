@@ -23,8 +23,11 @@ import type {
   PermissionOption,
   PinOperator,
   Product,
+  ProductDocument,
   ProductHistory,
   ProductVariant,
+  ReferenceCatalogReport,
+  ReferenceCatalogResponse,
   Proforma,
   PurchaseOrder,
   PurchaseOrderDocument,
@@ -225,6 +228,51 @@ export const products = {
    */
   importCsv: (file: File, { dryRun = true }: { dryRun?: boolean } = {}) =>
     api.post<ImportReport>('/products/import-csv/', csvImportForm(file, dryRun)),
+  /** Dossier documentaire du produit : liste des pièces jointes (notice, AMM, photo…). */
+  documents: (id: number) => api.get<ProductDocument[]>(`/products/${id}/documents/`),
+  uploadDocument: (
+    id: number,
+    file: File,
+    fields: { title?: string; doc_type?: string; source_reference?: string; notes?: string } = {},
+  ) => {
+    const form = new FormData()
+    form.append('file', file)
+    for (const [key, value] of Object.entries(fields)) if (value) form.append(key, value)
+    return api.post<ProductDocument>(`/products/${id}/documents/`, form)
+  },
+  downloadDocument: (id: number, filename: string) =>
+    downloadFile(`/product-documents/${id}/download/`, filename || `document-${id}`, {
+      accept: 'application/octet-stream',
+    }),
+  deleteDocument: (id: number) => api.del<void>(`/product-documents/${id}/`),
+  /** Fiche produit A4 imprimable (identification, traçabilité et sommaire du dossier). */
+  fiche: (id: number) =>
+    downloadFile(`/products/${id}/fiche/`, `fiche-produit-${id}.pdf`, { accept: 'application/pdf' }),
+}
+
+export type ReferenceCatalogQuery = {
+  search?: string
+  category?: string
+  verification?: string
+  source_doc?: string
+  imported?: string
+  has_amm?: boolean
+  page?: number
+  page_size?: number
+}
+
+export type ReferenceCatalogImportInput = ReferenceCatalogQuery & {
+  ids?: string[]
+  all?: boolean
+  dry_run?: boolean
+}
+
+export const referenceCatalog = {
+  list: (query: ReferenceCatalogQuery = {}) =>
+    api.get<ReferenceCatalogResponse>('/reference-catalog/', { query }),
+  /** Aperçu (`dry_run: true`) puis import définitif sans doublon. */
+  import: (body: ReferenceCatalogImportInput) =>
+    api.post<ReferenceCatalogReport>('/reference-catalog/', body),
 }
 
 export const stock = {

@@ -9,7 +9,7 @@
 $ErrorActionPreference = "Stop"
 
 $Racine = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$Version = "1.0.6"
+$Version = "1.0.7"
 $Staging = Join-Path $Racine "packaging\staging"
 $Livraison = Join-Path $Racine "livraison\NetPharmaPlus-$Version"
 $Installeur = "NetPharmaPlus-Setup-$Version.exe"

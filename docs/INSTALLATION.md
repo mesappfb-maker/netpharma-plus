@@ -1,12 +1,12 @@
-# Installation chez un client — NetPharma+ 1.0.6
+# Installation chez un client — NetPharma+ 1.0.7
 
-Un seul fichier à apporter sur place : **`NetPharmaPlus-Setup-1.0.6.exe`**. Il contient la
+Un seul fichier à apporter sur place : **`NetPharmaPlus-Setup-1.0.7.exe`**. Il contient la
 caisse, le serveur local, la base de données et le moteur d'affichage Microsoft WebView2. Rien
 d'autre n'est nécessaire : ni Python, ni Node, ni terminal, ni connexion Internet.
 
 | Programme | Qui l'installe | Rôle |
 | --- | --- | --- |
-| `NetPharmaPlus-Setup-1.0.6.exe` | Chaque poste de caisse | Caisse + gestion + serveur local |
+| `NetPharmaPlus-Setup-1.0.7.exe` | Chaque poste de caisse | Caisse + gestion + serveur local |
 | `Keygen NetPharma+` | Vous uniquement | Créer les clés de licence — **ne jamais le laisser chez un client** |
 
 Aucune donnée de démonstration n'est livrée : la base du client naît vide, avec son établissement.
@@ -23,7 +23,7 @@ Aucune donnée de démonstration n'est livrée : la base du client naît vide, a
 
 ## 2 · Installation (5 minutes)
 
-1. Copier `NetPharmaPlus-Setup-1.0.6.exe` sur la clé USB, double-cliquer dessus.
+1. Copier `NetPharmaPlus-Setup-1.0.7.exe` sur la clé USB, double-cliquer dessus.
    Windows SmartScreen peut afficher « l'éditeur est inconnu » : le programme n'est pas
    signé numériquement. Cliquer sur **Plus d'informations → Exécuter quand même**.
 2. Laisser le dossier proposé (`…\AppData\Local\Programs\NetPharmaPlus`) et poursuivre.
@@ -52,7 +52,7 @@ quotidiennes et la clé secrète vivent dans `C:\ProgramData\NetPharmaPlus`, hor
 - Les nouvelles tables et colonnes se créent au premier démarrage du serveur, avec une sauvegarde
   automatique de la base avant migration.
 - Après mise à jour : vérifier **Paramètres → Système**, où l'écran affiche la version attendue
-  (« 1.0.6 »).
+  (« 1.0.7 »).
 
 ## 3 · Assistant « Première configuration »
 
@@ -63,6 +63,31 @@ La caisse s'ouvre sur l'assistant, en trois écrans, sans terminal :
 3. **Les postes de caisse** — nombre de caisses activables et durée de la licence.
 
 Le profil **Pharmacie** active d’emblée les lots, la péremption, les retours et le suivi de stock. L’assistant ne se ferme qu’une fois l’établissement créé. Tout reste modifiable ensuite dans **Paramètres** (logo, TVA, monnaie, imprimante, caisses).
+
+## 3 bis · Catalogue de référence et dossier documentaire
+
+La caisse embarque un **catalogue pharmaceutique de référence** de 8 094 fiches (désignations en
+majuscules, DCI, dosage, forme, conditionnement, marque, code-barres, AMM quand la source le
+fournit, provenance et niveau de vérification), accessible dans **Catalogue → Catalogue de
+référence**. Aucun prix ni contenu clinique n’y sont inventés : les produits importés sont créés à
+**0 FC** et les champs absents restent « À compléter ».
+
+1. Rechercher ou filtrer par catégorie, vérification, statut d’import ou présence d’AMM.
+2. Cliquer sur **Importer tout le filtre** (ou sélectionner des références puis **Importer la
+   sélection**) : un **aperçu sans écriture** liste les créations, enrichissements, ignorés et
+   erreurs.
+3. Après vérification, cliquer sur **Importer définitivement**. Les doublons déjà présents sont
+   reconnus par référence, code-barres ou nom normalisé (avec contrôle du dosage, de la forme et du
+   conditionnement) et ne sont jamais dupliqués ; les prix déjà saisis ne sont pas écrasés.
+4. Renseigner les prix avant la première vente. La feuille Excel
+   `Catalogue-reference-NetPharmaPlus-1.0.7.xlsx` livrée à côté de l’installeur reprend le même
+   référentiel pour consultation.
+
+Sur la fiche d’un produit, l’onglet **Documents** permet d’ajouter une notice, une AMM, un
+certificat, une photo d’emballage ou une liste fournisseur (PDF, PNG ou JPEG, 10 Mo maximum par
+fichier), de les télécharger ou de les supprimer. Le bouton **Fiche produit PDF** produit une fiche
+A4 imprimable avec l’identification enrichie et le sommaire du dossier. Les ajouts et suppressions
+de pièces sont inscrits au journal d’audit.
 
 ## 4 · Le port du serveur local
 
@@ -197,7 +222,7 @@ mises à jour. Le dépôt de distribution est `mesappfb-maker/netpharma-plus`. P
 Vérification côté client (facultative mais recommandée sous PowerShell) :
 
 ```powershell
-Get-FileHash .\NetPharmaPlus-Setup-1.0.6.exe -Algorithm SHA256
+Get-FileHash .\NetPharmaPlus-Setup-1.0.7.exe -Algorithm SHA256
 # Comparer avec la valeur du fichier .sha256 joint
 ```
 
@@ -287,6 +312,13 @@ d'audit (`app_update`). Sans source réglée, le bouton MAJ renvoie vers ce rég
 - [ ] Mise à jour silencieuse : avec un manifeste publié, le bouton MAJ télécharge (progression
   jusqu'à 100 %), affiche « Prête à installer », puis **Redémarrer et installer** ferme la caisse,
   réinstalle sans fenêtre et rouvre sur la nouvelle version ; `updates\apply.log` note les étapes.
+- [ ] **Catalogue de référence** (`Catalogue → Catalogue de référence`) : la recherche et les filtres
+  répondent, les compteurs affichent 8 094 références, l’aperçu n’écrit rien, puis l’import
+  définitif crée les fiches à 0 FC sans doublon ; relancer le même import les classe « Déjà à
+  jour ». Les désignations créées sont en majuscules.
+- [ ] **Fiche produit → Documents** : ajouter un PDF, un PNG et un JPEG, les télécharger puis en
+  supprimer un ; le compteur de documents et le journal d’audit suivent. Un fichier d’un autre type
+  ou de plus de 10 Mo est refusé. **Fiche produit PDF** se télécharge et s’imprime.
 - [ ] Produits → **Importer** : le modèle Excel P-Connect se télécharge, un petit fichier `.xlsx`
   de deux lignes crée les fiches sans doublon ; même essai sur Clients et Fournisseurs. Les deux
   listes P-Connect s'importent ensuite l'une après l'autre, et l'aperçu signale les prix provisoires

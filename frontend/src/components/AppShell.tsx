@@ -88,6 +88,7 @@ const GROUPS: { label: string; icon: string; items: NavItem[] }[] = [
     icon: icons.box,
     items: [
       { to: '/app/produits', label: 'Produits', icon: icons.box, codes: ['product.view'] },
+      { to: '/app/catalogue-reference', label: 'Catalogue de référence', icon: icons.list, codes: ['product.view'] },
       { to: '/app/categories', label: 'Rayons du catalogue', icon: icons.grid, codes: ['product.view'] },
     ],
   },

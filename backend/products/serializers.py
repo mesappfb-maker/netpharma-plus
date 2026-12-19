@@ -6,7 +6,15 @@ from rest_framework import serializers
 
 from core import permission_codes as pc
 from core.permissions import has_permission_code
-from products.models import UNIT_CHOICES, Category, Product, ProductAttribute, ProductAttributeLink, ProductVariant
+from products.models import (
+    UNIT_CHOICES,
+    Category,
+    Product,
+    ProductAttribute,
+    ProductAttributeLink,
+    ProductDocument,
+    ProductVariant,
+)
 from products.services import ensure_default_variant, generate_variants
 
 
@@ -234,12 +242,43 @@ class ProductVariantSerializer(serializers.ModelSerializer):
         return attrs
 
 
+class ProductDocumentSerializer(serializers.ModelSerializer):
+    doc_type_label = serializers.CharField(source="get_doc_type_display", read_only=True)
+    uploaded_by_name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ProductDocument
+        fields = [
+            "id",
+            "product",
+            "title",
+            "doc_type",
+            "doc_type_label",
+            "original_name",
+            "mime_type",
+            "size",
+            "source_reference",
+            "notes",
+            "uploaded_by_name",
+            "created_at",
+        ]
+        read_only_fields = fields
+
+    def get_uploaded_by_name(self, obj):
+        user = obj.uploaded_by
+        if user is None:
+            return ""
+        return user.full_name or user.email or user.username or ""
+
+
 class ProductSerializer(serializers.ModelSerializer):
     category_name = serializers.CharField(source="category.name", read_only=True)
     variants = serializers.SerializerMethodField()
     attribute_links = ProductAttributeLinkSerializer(many=True, required=False)
     variant_count = serializers.IntegerField(read_only=True)
     default_price = serializers.SerializerMethodField()
+    document_count = serializers.SerializerMethodField()
+    documentation_status = serializers.SerializerMethodField()
 
     class Meta:
         model = Product
@@ -251,6 +290,22 @@ class ProductSerializer(serializers.ModelSerializer):
             "name",
             "description",
             "brand",
+            "dci",
+            "dosage",
+            "form",
+            "packaging",
+            "amm_number",
+            "amm_document",
+            "reference_id",
+            "reference_source",
+            "reference_item",
+            "reference_page",
+            "verification_status",
+            "catalog_note",
+            "sale_mode",
+            "package_size",
+            "document_count",
+            "documentation_status",
             "type",
             "base_unit",
             "tax",
@@ -272,7 +327,26 @@ class ProductSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["created_at", "updated_at", "status"]
+        read_only_fields = [
+            "created_at",
+            "updated_at",
+            "status",
+            "reference_id",
+            "reference_source",
+            "reference_item",
+            "reference_page",
+            "document_count",
+            "documentation_status",
+        ]
+
+    def get_document_count(self, obj):
+        cached = getattr(obj, "document_count", None)
+        if isinstance(cached, int):
+            return cached
+        return obj.documents.count()
+
+    def get_documentation_status(self, obj):
+        return "documente" if self.get_document_count(obj) > 0 else "a-completer"
 
     def get_variants(self, obj):
         cached = getattr(obj, "_prefetched_objects_cache", {}).get("variants")
@@ -293,18 +367,39 @@ class ProductSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         attrs = super().validate(attrs)
-        if self.instance is not None and not has_permission_code(_actor(self), pc.PRODUCT_PRICE):
+        actor = _actor(self)
+        if self.instance is not None and not has_permission_code(actor, pc.PRODUCT_PRICE):
             for field in ("sale_price", "cost_price"):
                 if field in attrs and Decimal(attrs[field]) != Decimal(getattr(self.instance, field)):
                     raise serializers.ValidationError(
                         {field: "Modifier un prix de vente ou d'achat demande la permission « product.price »."}
                     )
+        company = attrs.get("company") or (self.instance.company if self.instance is not None else None)
+        name = attrs.get("name")
+        name_changed = self.instance is None or name != self.instance.name
+        if company is not None and name and name_changed:
+            duplicates = Product.objects.filter(
+                company=company,
+                status=Product.Status.ACTIVE,
+                name__iexact=name,
+            )
+            if self.instance is not None:
+                duplicates = duplicates.exclude(pk=self.instance.pk)
+            if duplicates.exists():
+                raise serializers.ValidationError(
+                    {
+                        "name": "Un produit actif porte déjà ce nom dans l'entreprise : "
+                        "modifiez sa fiche plutôt que de créer un doublon."
+                    }
+                )
         return attrs
 
     def validate_name(self, value):
-        value = value.strip()
+        value = " ".join(str(value or "").split()).strip().upper()
         if len(value) < 2:
             raise serializers.ValidationError("Le nom du produit est trop court.")
+        if len(value) > 160:
+            raise serializers.ValidationError("Le nom du produit ne peut pas dépasser 160 caractères.")
         return value
 
     def validate_company(self, value):

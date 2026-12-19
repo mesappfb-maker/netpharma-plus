@@ -29,8 +29,8 @@ le moteur d'affichage sera embarqué.
 ## 2. Vérifier
 
 ```powershell
-Get-FileHash livraison\NetPharmaPlus-1.0.6\NetPharmaPlus-Setup-1.0.6.exe -Algorithm SHA256
-Get-Content  livraison\NetPharmaPlus-1.0.6\INSTALLEUR-SHA256.txt
+Get-FileHash livraison\NetPharmaPlus-1.0.7\NetPharmaPlus-Setup-1.0.7.exe -Algorithm SHA256
+Get-Content  livraison\NetPharmaPlus-1.0.7\INSTALLEUR-SHA256.txt
 ```
 
 Les deux empreintes doivent être identiques. Contrôler aussi que `packaging\staging` ne contient
@@ -41,7 +41,7 @@ aucun `*.db`, `secret.key`, `server.json`, `.env`, journal ou dossier `media` / 
 Sur un poste qui a déjà l'application et des données :
 
 ```powershell
-Start-Process .\NetPharmaPlus-Setup-1.0.6.exe -ArgumentList '/S' -Wait
+Start-Process .\NetPharmaPlus-Setup-1.0.7.exe -ArgumentList '/S' -Wait
 ```
 
 Le code de sortie doit être `0`. En mode `/S`, aucune boîte de dialogue n'apparaît : si

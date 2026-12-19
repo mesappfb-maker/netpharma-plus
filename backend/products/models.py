@@ -1,6 +1,8 @@
-"""Catalogue: categories, attributes, products and variants."""
+"""Catalogue: categories, attributes, products, variants and documentation."""
 
+import uuid
 from decimal import Decimal
+from pathlib import Path
 
 from django.core.validators import MinValueValidator, RegexValidator
 from django.db import models
@@ -95,6 +97,15 @@ class Product(ArchivableModel, TimeStampedModel):
         SERVICE = "service", "Service (sans stock)"
         COMBO = "combo", "Ensemble"
 
+    class Verification(models.TextChoices):
+        VERIFIED = "verifie", "Vérifié"
+        TO_CONFIRM = "a-confirmer", "À confirmer"
+        NOT_VERIFIED = "non-verifie", "Non vérifié"
+
+    class SaleMode(models.TextChoices):
+        DETAIL = "detail", "Détail"
+        WHOLE = "whole", "Gros"
+
     company = models.ForeignKey("companies.Company", on_delete=models.CASCADE, related_name="products")
     category = models.ForeignKey(
         Category, null=True, blank=True, on_delete=models.SET_NULL, related_name="products"
@@ -126,6 +137,23 @@ class Product(ArchivableModel, TimeStampedModel):
     attributes = models.ManyToManyField(ProductAttribute, through="ProductAttributeLink", related_name="products")
     tags = models.JSONField(default=list, blank=True)
     image_urls = models.JSONField(default=list, blank=True)
+    # Fiche d'identification pharmaceutique enrichie (catalogue de référence ou saisie locale).
+    dci = models.CharField(max_length=160, blank=True, db_index=True, help_text="Dénomination commune internationale.")
+    dosage = models.CharField(max_length=80, blank=True, help_text="Dosage affiché, ex. 500 mg.")
+    form = models.CharField(max_length=80, blank=True, help_text="Forme galénique, ex. Comprimé.")
+    packaging = models.CharField(max_length=120, blank=True, help_text="Conditionnement, ex. Boîte de 20.")
+    amm_number = models.CharField(max_length=80, blank=True, help_text="Numéro d'AMM quand la source le fournit.")
+    amm_document = models.CharField(max_length=120, blank=True, help_text="Document source de l'AMM.")
+    reference_id = models.CharField(max_length=32, blank=True, db_index=True, help_text="Identifiant stable du catalogue de référence.")
+    reference_source = models.CharField(max_length=80, blank=True)
+    reference_item = models.CharField(max_length=120, blank=True)
+    reference_page = models.CharField(max_length=16, blank=True)
+    verification_status = models.CharField(
+        max_length=16, choices=Verification.choices, default=Verification.NOT_VERIFIED
+    )
+    catalog_note = models.TextField(blank=True, help_text="Note de traçabilité de la source, jamais une posologie.")
+    sale_mode = models.CharField(max_length=12, choices=SaleMode.choices, blank=True)
+    package_size = models.PositiveIntegerField(null=True, blank=True, help_text="Nombre d'unités du colis source.")
     created_by = models.ForeignKey(
         "accounts.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="products_created"
     )
@@ -136,9 +164,18 @@ class Product(ArchivableModel, TimeStampedModel):
         ordering = ["name"]
         indexes = [
             models.Index(fields=["company", "status"], name="product_company_status_idx"),
+            models.Index(fields=["company", "reference_id"], name="product_company_ref_idx"),
             models.Index(Lower("name"), name="product_name_lower_idx"),
             models.Index(Lower("brand"), name="product_brand_lower_idx"),
             models.Index(fields=["category"], name="product_category_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                Lower("reference_id"),
+                models.F("company"),
+                condition=~models.Q(reference_id=""),
+                name="uniq_product_reference_per_company",
+            )
         ]
 
     def __str__(self):
@@ -237,3 +274,46 @@ class GeneratedVariantRequest(TimeStampedModel):
 
     def __str__(self):
         return f"Génération variantes {self.product_id}"
+
+
+def product_document_path(instance, filename):
+    """Rangement par entreprise et produit, nom uuid : jamais le nom déclaré par le navigateur."""
+    suffix = Path(str(filename or "")).suffix.lower()[:12] or ".bin"
+    return f"produits/documents/{instance.company_id}/{instance.product_id}/{uuid.uuid4().hex}{suffix}"
+
+
+class ProductDocument(TimeStampedModel):
+    """Pièce du dossier produit : notice, AMM, certificat, photo ou autre document joint."""
+
+    class DocType(models.TextChoices):
+        NOTICE = "notice", "Notice / prospectus"
+        AMM = "amm", "AMM / autorisation"
+        CERTIFICATE = "certificate", "Certificat / analyse"
+        PHOTO = "photo", "Photo / emballage"
+        PRICE_LIST = "price_list", "Liste de prix fournisseur"
+        OTHER = "other", "Autre pièce"
+
+    company = models.ForeignKey("companies.Company", on_delete=models.CASCADE, related_name="product_documents")
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="documents")
+    title = models.CharField(max_length=160)
+    doc_type = models.CharField(max_length=16, choices=DocType.choices, default=DocType.OTHER)
+    file = models.FileField(upload_to=product_document_path, max_length=255)
+    original_name = models.CharField(max_length=255, blank=True)
+    mime_type = models.CharField(max_length=100, blank=True)
+    size = models.PositiveIntegerField(default=0)
+    source_reference = models.CharField(max_length=160, blank=True)
+    notes = models.TextField(blank=True)
+    uploaded_by = models.ForeignKey(
+        "accounts.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+
+    class Meta:
+        verbose_name = "document produit"
+        verbose_name_plural = "documents produit"
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(fields=["company", "product"], name="product_doc_company_idx"),
+        ]
+
+    def __str__(self):
+        return f"{self.product_id} — {self.title}"

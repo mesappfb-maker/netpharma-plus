@@ -11,7 +11,7 @@ conditionnement **desktop Windows** (installateur unique, sans terminal).
 - Frontend : **React 19 · TypeScript 6 · Vite 8 · Tailwind 4**, PWA installable
 - Desktop : **Tauri 2** — installateur NSIS compilé, installé et validé (activation par licence)
 - 13 apps métier, 45 modèles, 31 routers, 36 permissions, 22 modules activables
-- **379 tests backend** recensés
+- **439 tests backend** recensés
 
 Documentation : [ARCHITECTURE.md](ARCHITECTURE.md) ·
 [CHANGELOG.md](CHANGELOG.md) · [mise en production](docs/PRODUCTION.md) ·
@@ -60,7 +60,7 @@ Régénérer le jeu : `python manage.py seed_demo --reset`.
 
 | Objectif | Commande |
 | --- | --- |
-| Tests backend (379) | `cd backend && PYTHONIOENCODING=utf-8 C:/Python314/python.exe -m pytest -p no:warnings -q` |
+| Tests backend (439) | `cd backend && PYTHONIOENCODING=utf-8 C:/Python314/python.exe -m pytest -p no:warnings -q` |
 | Vérification des types | `cd frontend && npx tsc -b` |
 | Build de production | `cd frontend && npm run build` |
 | Lint | `cd frontend && npm run lint` |
@@ -150,7 +150,9 @@ modes + paniers en attente + retours + ticket, caisse (ouverture, mouvements, d�
 clôture et écarts), rapports et tableau de bord, journal d'audit, multi-devise et TVA,
 jeu de démonstration, **licences d'exploitation** (activation par poste, heartbeat,
 révocation, grâce hors-ligne), **import Excel P-Connect**, **sauvegardes et restauration en un
-clic**, **mise à jour de l'installateur en place** sans désinstallation. Interface : 13 écrans
+clic**, **mise à jour de l'installateur en place** sans désinstallation, **catalogue de référence
+pharmaceutique de 8 094 fiches** (désignations en majuscules, import idempotent avec aperçu) et
+**dossier documentaire par produit** (pièces PDF/PNG/JPEG, fiche produit PDF A4). Interface : 14 écrans
 câblés sur l'API, plus le hors-ligne (PWA + file d'attente) et l'**application desktop `.exe`**
 (installateur NSIS, écran d'activation de licence).
 

@@ -3,10 +3,11 @@ import uuid
 
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
-from django.db.models import Count, DecimalField, F, OuterRef, Prefetch, Q, Subquery, Sum
+from django.db.models import Count, DecimalField, F, IntegerField, OuterRef, Prefetch, Q, Subquery, Sum, Value
 from django.db.models.functions import Coalesce
-from rest_framework import viewsets
-from rest_framework.decorators import action
+from django.http import FileResponse, HttpResponse
+from rest_framework import mixins, status, viewsets
+from rest_framework.decorators import action, throttle_scope
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -14,21 +15,39 @@ from rest_framework.views import APIView
 from audit.services import record_audit
 from core import permission_codes as pc
 from core import uploads
-from core.branch_scope import resolve_active_branch
+from core.branch_scope import get_allowed_company_ids, resolve_active_branch
 from core.csv_views import CompanyCsvImportView
 from core.exceptions import InsufficientPermissions
-from core.mixins import AuditedModelMixin, CSVExportMixin, ScopedQuerysetMixin
+from core.mixins import AuditedModelMixin, CSVExportMixin, FichierBinaireMixin, ScopedQuerysetMixin
 from core.pagination import DefaultPagination
 from core.permissions import IsActiveUser, RolePermission, ScopedDataAccess, has_permission_code
 from inventory.models import Stock
+from products import documents as document_rules
 from products import services
 from products.csv_import import import_products
+from products.fiche import build_product_fiche_pdf
 from products.filters import CategoryFilter, ProductAttributeFilter, ProductFilter, VariantFilter
-from products.models import Category, Product, ProductAttribute, ProductAttributeLink, ProductVariant
+from products.models import (
+    Category,
+    Product,
+    ProductAttribute,
+    ProductAttributeLink,
+    ProductDocument,
+    ProductVariant,
+)
+from products.reference_catalog import (
+    ExistingIndex,
+    catalog_meta,
+    catalog_products,
+    filter_catalog,
+    import_reference_catalog,
+    serialize_item,
+)
 from products.serializers import (
     CategorySerializer,
     GenerateVariantsSerializer,
     ProductAttributeSerializer,
+    ProductDocumentSerializer,
     ProductSerializer,
     ProductVariantSerializer,
 )
@@ -58,6 +77,35 @@ _STOCK_VALUE = Coalesce(
     Decimal("0"),
     output_field=_MONEY,
 )
+
+_DOCUMENT_COUNT = Coalesce(
+    Subquery(
+        ProductDocument.objects.filter(product=OuterRef("pk"))
+        .values("product")
+        .annotate(total=Count("id"))
+        .values("total")[:1],
+        output_field=IntegerField(),
+    ),
+    Value(0),
+    output_field=IntegerField(),
+)
+
+
+def _company_for_request(request, *, raw_company=None):
+    """Entreprise de la branche active (ou entreprise autorisée explicitement)."""
+    branch = resolve_active_branch(request)
+    if branch is not None:
+        return branch.company
+    if raw_company not in (None, ""):
+        try:
+            company_id = int(raw_company)
+        except (TypeError, ValueError):
+            return None
+        if request.user.is_super_admin or company_id in get_allowed_company_ids(request.user):
+            from companies.models import Company
+
+            return Company.objects.filter(pk=company_id).first()
+    return None
 
 
 class ProductContextMixin:
@@ -116,7 +164,10 @@ class ProductAttributeViewSet(AuditedModelMixin, ScopedQuerysetMixin, viewsets.M
     audit_model_label = "ProductAttribute"
 
 
-class ProductViewSet(ProductContextMixin, AuditedModelMixin, CSVExportMixin, ScopedQuerysetMixin, viewsets.ModelViewSet):
+class ProductViewSet(
+    ProductContextMixin, FichierBinaireMixin, AuditedModelMixin, CSVExportMixin,
+    ScopedQuerysetMixin, viewsets.ModelViewSet
+):
     serializer_class = ProductSerializer
     permission_classes = [IsAuthenticated, IsActiveUser, RolePermission, ScopedDataAccess]
     required_permissions = {"GET": pc.PRODUCT_VIEW, "*": pc.PRODUCT_MANAGE}
@@ -126,12 +177,19 @@ class ProductViewSet(ProductContextMixin, AuditedModelMixin, CSVExportMixin, Sco
             Prefetch("variants", queryset=ProductVariant.objects.filter(status=ProductVariant.Status.ACTIVE))
         )
         .annotate(variant_count=Count("variants"))
+        .annotate(document_count=_DOCUMENT_COUNT)
         .order_by("name")
     )
     filterset_class = ProductFilter
-    search_fields = ["name", "brand", "variants__sku", "variants__barcode"]
+    search_fields = [
+        "name", "brand", "dci", "dosage", "form", "packaging", "amm_number", "reference_id",
+        "variants__sku", "variants__barcode",
+    ]
     ordering_fields = ["name", "created_at", "sale_price", "variant_count"]
-    export_fields = ["id", "name", "brand", "category_id", "type", "base_unit", "sale_price", "cost_price", "status"]
+    export_fields = [
+        "id", "name", "brand", "category_id", "type", "base_unit", "sale_price", "cost_price",
+        "dci", "dosage", "form", "packaging", "reference_id", "verification_status", "status",
+    ]
     export_filename = "produits"
     pagination_class = DefaultPagination
     audit_model_label = "Product"
@@ -151,6 +209,7 @@ class ProductViewSet(ProductContextMixin, AuditedModelMixin, CSVExportMixin, Sco
                 Prefetch("attribute_links", queryset=ProductAttributeLink.objects.select_related("attribute")),
             )
             .annotate(variant_count=Count("variants"))
+            .annotate(document_count=_DOCUMENT_COUNT)
             .order_by("name")
         )
 
@@ -215,6 +274,268 @@ class ProductViewSet(ProductContextMixin, AuditedModelMixin, CSVExportMixin, Sco
         if branch is None:
             raise InsufficientPermissions("Aucun point de vente accessible pour ce produit.")
         return Response(build_history(product, branch, request))
+
+    @action(
+        detail=True,
+        methods=["get", "post"],
+        url_path="documents",
+        required_permissions={"GET": pc.PRODUCT_VIEW, "POST": pc.PRODUCT_MANAGE},
+    )
+    def documents(self, request, pk=None):
+        """Dossier documentaire du produit : liste des pièces ou ajout d'un PDF / PNG / JPEG."""
+        product = self.get_object()
+        if request.method == "GET":
+            queryset = product.documents.select_related("uploaded_by").order_by("-created_at", "-id")
+            return Response(ProductDocumentSerializer(queryset, many=True).data)
+
+        upload = request.FILES.get("file")
+        if upload is None:
+            return Response(
+                {"error": {"code": "missing_file", "message": "Aucun document reçu (champ « file »).", "details": []}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if upload.size and upload.size > document_rules.DOCUMENT_MAX_BYTES:
+            return Response(
+                {"error": {"code": "file_too_large", "message": "Document trop volumineux : 10 Mo maximum.", "details": []}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        content = upload.read()
+        try:
+            mime, extension, _kind = document_rules.detect_document(content)
+        except ValueError as failure:
+            code = "file_too_large" if "trop volumineux" in str(failure) else "invalid_file"
+            return Response(
+                {"error": {"code": code, "message": str(failure), "details": []}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        original_name = document_rules.clean_original_name(getattr(upload, "name", "document"))
+        title = " ".join(str(request.data.get("title") or "").split()).strip()[:160]
+        if not title:
+            title = document_rules.default_title(original_name, f"Dossier {product.name}")[:160]
+        doc_type = document_rules.clean_doc_type(request.data.get("doc_type"))
+        source_reference = " ".join(str(request.data.get("source_reference") or "").split()).strip()[:160]
+        notes = str(request.data.get("notes") or "").strip()
+        document = ProductDocument.objects.create(
+            company=product.company,
+            product=product,
+            title=title,
+            doc_type=doc_type,
+            file=ContentFile(content, name=f"document{extension}"),
+            original_name=original_name,
+            mime_type=mime,
+            size=len(content),
+            source_reference=source_reference,
+            notes=notes,
+            uploaded_by=request.user,
+        )
+        record_audit(
+            request=request,
+            action="create",
+            company=product.company,
+            model_name="ProductDocument",
+            object_id=document.pk,
+            reason=f"Document ajouté au produit #{product.pk} : {title}",
+            changes={
+                "product": product.pk,
+                "title": title,
+                "doc_type": doc_type,
+                "original_name": original_name,
+                "mime_type": mime,
+                "size": len(content),
+                "source_reference": source_reference,
+            },
+        )
+        return Response(
+            ProductDocumentSerializer(document).data,
+            status=status.HTTP_201_CREATED,
+        )
+
+    @action(detail=True, methods=["get"], url_path="fiche", required_permissions=pc.PRODUCT_VIEW)
+    def fiche(self, request, pk=None):
+        """Fiche produit A4 : identification enrichie et sommaire du dossier documentaire."""
+        product = self.get_object()
+        content = build_product_fiche_pdf(product)
+        response = HttpResponse(content, content_type="application/pdf")
+        response["Content-Disposition"] = f'attachment; filename="fiche-produit-{product.pk}.pdf"'
+        response["Content-Length"] = str(len(content))
+        response["X-Content-Type-Options"] = "nosniff"
+        return response
+
+
+class ProductDocumentViewSet(
+    FichierBinaireMixin, ScopedQuerysetMixin, mixins.RetrieveModelMixin, mixins.DestroyModelMixin,
+    viewsets.GenericViewSet,
+):
+    """Téléchargement et suppression d'une pièce du dossier produit (jamais rendue inline)."""
+
+    serializer_class = ProductDocumentSerializer
+    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission, ScopedDataAccess]
+    required_permissions = {"GET": pc.PRODUCT_VIEW, "DELETE": pc.PRODUCT_MANAGE}
+    queryset = ProductDocument.objects.select_related("product", "company", "uploaded_by").order_by("-created_at", "-id")
+    audit_model_label = "ProductDocument"
+
+    def perform_destroy(self, instance):
+        file_name = instance.file.name if instance.file else ""
+        summary = {
+            "product": instance.product_id,
+            "title": instance.title,
+            "doc_type": instance.doc_type,
+            "original_name": instance.original_name,
+            "size": instance.size,
+        }
+        record_audit(
+            request=self.request,
+            action="delete",
+            company=instance.company,
+            model_name=self.audit_model_label,
+            object_id=instance.pk,
+            reason=f"Document supprimé du produit #{instance.product_id} : {instance.title}",
+            changes=summary,
+        )
+        instance.delete()
+        if file_name:
+            try:
+                default_storage.delete(file_name)
+            except OSError:
+                pass
+
+    @action(detail=True, methods=["get"], url_path="download", required_permissions=pc.PRODUCT_VIEW)
+    def download(self, request, pk=None):
+        document = self.get_object()
+        filename = document.original_name or f"document-{document.pk}"
+        try:
+            handle = document.file.open("rb")
+        except (FileNotFoundError, OSError):
+            return Response(
+                {"error": {"code": "not_found", "message": "Fichier introuvable sur le serveur.", "details": []}},
+                status=status.HTTP_404_NOT_FOUND,
+            )
+        response = FileResponse(handle, as_attachment=True, filename=filename, content_type="application/octet-stream")
+        response["X-Content-Type-Options"] = "nosniff"
+        return response
+
+
+@throttle_scope("sensitive")
+class ReferenceCatalogView(APIView):
+    """Catalogue de référence embarqué : recherche, compteurs et import sans doublon."""
+
+    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission, ScopedDataAccess]
+    required_permissions = {"GET": pc.PRODUCT_VIEW, "POST": pc.PRODUCT_IMPORT}
+
+    def _company(self, request, raw_company=None):
+        company = _company_for_request(request, raw_company=raw_company)
+        if company is None:
+            return None, Response(
+                {
+                    "error": {
+                        "code": "missing_company",
+                        "message": "Sélectionnez une branche active ou précisez une entreprise autorisée.",
+                        "details": [],
+                    }
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return company, None
+
+    def get(self, request):
+        company, error = self._company(request, request.query_params.get("company"))
+        if error is not None:
+            return error
+        catalog = catalog_products()
+        index = ExistingIndex(company)
+        search = (request.query_params.get("search") or "").strip()
+        category = (request.query_params.get("category") or "").strip()
+        verification = (request.query_params.get("verification") or "").strip()
+        source_doc = (request.query_params.get("source_doc") or "").strip()
+        imported = (request.query_params.get("imported") or "").strip()
+        has_amm = (request.query_params.get("has_amm") or "").strip().lower() in {"1", "true", "yes"}
+
+        base_rows = filter_catalog(
+            catalog,
+            search=search,
+            category=category,
+            verification=verification,
+            source_doc=source_doc,
+            has_amm=has_amm,
+        )
+        imported_count = sum(1 for item in base_rows if index.match(item) is not None)
+        missing_count = len(base_rows) - imported_count
+        rows = base_rows
+        if imported in {"yes", "no"}:
+            rows = filter_catalog(base_rows, imported=imported, index=index)
+
+        try:
+            page_size = int(request.query_params.get("page_size") or 25)
+        except (TypeError, ValueError):
+            page_size = 25
+        page_size = max(10, min(page_size, 200))
+        try:
+            page = int(request.query_params.get("page") or 1)
+        except (TypeError, ValueError):
+            page = 1
+        pages = max(1, (len(rows) + page_size - 1) // page_size)
+        page = max(1, min(page, pages))
+        start = (page - 1) * page_size
+        results = [serialize_item(item, index) for item in rows[start:start + page_size]]
+
+        meta = dict(catalog_meta())
+        meta["company"] = company.pk
+        return Response(
+            {
+                "meta": meta,
+                "filters": {
+                    "search": search,
+                    "category": category,
+                    "verification": verification,
+                    "source_doc": source_doc,
+                    "imported": imported,
+                    "has_amm": has_amm,
+                },
+                "counts": {
+                    "all": len(catalog),
+                    "filtered": len(rows),
+                    "base_filtered": len(base_rows),
+                    "imported": imported_count,
+                    "missing": missing_count,
+                },
+                "pagination": {"page": page, "pages": pages, "page_size": page_size, "total": len(rows)},
+                "results": results,
+            }
+        )
+
+    def post(self, request):
+        data = request.data if isinstance(request.data, dict) else {}
+        company, error = self._company(request, data.get("company"))
+        if error is not None:
+            return error
+        raw_ids = data.get("ids") or []
+        if isinstance(raw_ids, str):
+            raw_ids = [item.strip() for item in raw_ids.split(",") if item.strip()]
+        if not isinstance(raw_ids, list):
+            raw_ids = []
+        dry_raw = data.get("dry_run", True)
+        dry_run = not (dry_raw is False or str(dry_raw).strip().lower() in {"false", "0", "no"})
+        try:
+            report = import_reference_catalog(
+                company=company,
+                user=request.user,
+                ids=raw_ids,
+                all_matching=bool(data.get("all")),
+                search=str(data.get("search") or "").strip(),
+                category=str(data.get("category") or "").strip(),
+                verification=str(data.get("verification") or "").strip(),
+                source_doc=str(data.get("source_doc") or "").strip(),
+                imported=str(data.get("imported") or "").strip(),
+                has_amm=bool(data.get("has_amm")),
+                dry_run=dry_run,
+                request=request,
+            )
+        except ValueError as failure:
+            return Response(
+                {"error": {"code": "invalid_request", "message": str(failure), "details": []}},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        return Response(report)
 
 
 class VariantViewSet(

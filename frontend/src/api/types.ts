@@ -230,11 +230,78 @@ export type ReferenceCatalogReport = {
   }
 }
 
+export type PosCatalogItem = {
+  id: number
+  product: number
+  product_name: string
+  variant_name: string
+  sku: string
+  barcode: string
+  price: string
+  stock: string | null
+  stock_state: 'untracked' | 'in' | 'out' | null
+  min_stock: string | null
+  unit: string
+  category: number | null
+  /** Type métier du produit : simple, weighted, batch, service, combo. */
+  type: string
+  image: string
+  track_stock: boolean
+  is_weighted: boolean
+  sale_mode: string
+  package_size: number | null
+  has_lots: boolean
+  has_expiry: boolean
+}
+
+export type PosCatalogResponse = { count: number; results: PosCatalogItem[] }
+
+/** Ligne allégée du catalogue caisse (sélecteurs d'étiquettes et de promotions) : ni stock ni attributs. */
+export type PosSelectItem = Pick<
+  PosCatalogItem,
+  'id' | 'product' | 'product_name' | 'variant_name' | 'sku' | 'barcode' | 'price'
+>
+
+export type PosSelectResponse = { count: number; results: PosSelectItem[] }
+
+/** Produit proposé dans la fenêtre « produits en relation » (même forme que le catalogue caisse). */
+export type EquivalentItem = PosCatalogItem & {
+  dci: string
+  dosage: string
+  form: string
+  brand: string
+  /** same = même formule ; close = principes actifs proches ; manual = association de l'équipe. */
+  match: 'same' | 'close' | 'manual'
+  reason: string
+  relation_id: number | null
+}
+
+export type EquivalentTarget = {
+  id: number
+  name: string
+  brand: string
+  dci: string
+  dosage: string
+  form: string
+  category: number | null
+  image: string
+}
+
+export type EquivalentsResponse = {
+  product: EquivalentTarget
+  count: number
+  results: EquivalentItem[]
+}
+
 export type ProductVariant = {
   id: number
   product: number
   product_name: string
   category: number | null
+  product_type?: string
+  is_weighted?: boolean
+  track_stock?: boolean
+  unit?: string
   company: number
   name: string
   sku: string
@@ -352,6 +419,9 @@ export type SaleLine = {
   unit_price: string
   unit_cost: string
   discount_total: string
+  promotion: number | null
+  promotion_name: string
+  promotion_discount: string
   tax_rate: string
   tax_amount: string
   net_amount: string
@@ -401,6 +471,7 @@ export type Sale = {
   currency: string
   subtotal: string
   discount_total: string
+  promotion_discount: string
   loyalty_discount: string
   tax_total: string
   total_without_tax: string
@@ -653,6 +724,25 @@ export type Expense = {
   created_at: string
 }
 
+export type Lot = {
+  id: number
+  company: number
+  branch: number
+  branch_name: string
+  variant: number
+  variant_sku: string
+  variant_name: string
+  product_name: string
+  code: string
+  expiry_date: string | null
+  /** Masquée (null) sans la permission stock.quantity. */
+  quantity: string | null
+  unit_cost: string
+  supplier_reference: string
+  status: 'expired' | 'expiring' | 'ok' | 'no_expiry'
+  days_to_expiry: number | null
+}
+
 export type TransferLine = {
   id: number
   variant: number
@@ -661,6 +751,7 @@ export type TransferLine = {
   product_name: string
   quantity: string
   received_quantity: string
+  variance_reason: string
   lot: string
 }
 
@@ -898,6 +989,71 @@ export type SaleTicket = {
   escpos_base64: string
   payload: InvoicePayload
 }
+
+/** Document remis au client : texte lisible + octets ESC/POS pour l'imprimante thermique. */
+export type PrintableDocument = {
+  text: string
+  escpos_base64: string
+}
+
+export type ReturnOrderLine = {
+  id: number
+  sale_line: number
+  sku: string
+  product_name: string
+  quantity: string
+  amount: string
+}
+
+export type ReturnOrder = {
+  id: number
+  number: string
+  sale: number
+  sale_number: string
+  company: number
+  branch: number
+  status: string
+  reason: string
+  restock: boolean
+  refund_amount: string
+  refund_method: string
+  session: number | null
+  created_by: number | null
+  created_at: string
+  lines: ReturnOrderLine[]
+}
+
+export type ReturnTicketPayload = {
+  number: string
+  date: string
+  timezone: string | null
+  company: string
+  company_legal_name: string
+  company_address: string
+  company_city: string
+  company_phone: string
+  company_email: string
+  company_tax_id: string
+  branch: string
+  branch_code: string
+  branch_address: string
+  branch_city: string
+  branch_phone: string
+  receipt_footer: string
+  sale_number: string
+  customer: string
+  reason: string
+  restock: boolean
+  currency: string
+  currency_symbol: string
+  lines: { name: string; sku: string; quantity: string; amount: string }[]
+  total: string
+  refund_amount: string
+  refund_method: string
+  refund_method_label: string
+}
+
+export type ReturnTicket = PrintableDocument & { payload: ReturnTicketPayload }
 
 export type CustomerSummary = {
   customer: Customer
@@ -1267,6 +1423,104 @@ export type EcommerceEvent = {
   last_status_code: number | null
   last_error: string
   created_at: string
+}
+
+/** Modèle de TVA réutilisable : standard, réduit, nul ou exonéré. */
+export type TaxTemplateKind = 'standard' | 'reduced' | 'zero' | 'exempt'
+
+export type TaxTemplate = {
+  id: number
+  company: number | null
+  name: string
+  code: string
+  kind: TaxTemplateKind
+  rate: string
+  is_default: boolean
+  is_active: boolean
+  created_at: string
+  updated_at: string
+}
+
+export type TaxTemplateInput = {
+  company?: number | null
+  name: string
+  code: string
+  kind: TaxTemplateKind
+  rate: string
+  is_default?: boolean
+  is_active?: boolean
+}
+
+/** Promotion automatique calculée par le serveur à l'encaissement. */
+export type PromotionKind = 'percent' | 'amount'
+export type PromotionScope = 'all' | 'category' | 'product' | 'variant'
+
+export type Promotion = {
+  id: number
+  company: number | null
+  name: string
+  code: string
+  kind: PromotionKind
+  kind_label: string
+  value: string
+  scope: PromotionScope
+  scope_label: string
+  category: number | null
+  category_name: string
+  product: number | null
+  product_name: string
+  variant: number | null
+  variant_sku: string
+  min_purchase: string
+  starts_at: string | null
+  ends_at: string | null
+  is_active: boolean
+  created_at: string
+  updated_at: string
+}
+
+export type PromotionInput = {
+  name: string
+  code?: string
+  kind: PromotionKind
+  value: string
+  scope: PromotionScope
+  category?: number | null
+  product?: number | null
+  variant?: number | null
+  min_purchase?: string
+  starts_at?: string | null
+  ends_at?: string | null
+  is_active?: boolean
+}
+
+export type NotificationLevel = 'info' | 'success' | 'warning'
+
+export type NotificationItem = {
+  id: number
+  company: number
+  branch: number | null
+  branch_name: string
+  author: number | null
+  author_name: string
+  title: string
+  message: string
+  level: NotificationLevel
+  level_label: string
+  expires_at: string | null
+  is_active: boolean
+  is_read: boolean
+  created_at: string
+  updated_at: string
+}
+
+export type NotificationInput = {
+  title: string
+  message?: string
+  level?: NotificationLevel
+  branch?: number | null
+  expires_at?: string | null
+  is_active?: boolean
 }
 
 export type EcommerceState = {

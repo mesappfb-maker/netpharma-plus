@@ -27,9 +27,17 @@ class StockTransferLineSerializer(serializers.ModelSerializer):
             "product_name",
             "quantity",
             "received_quantity",
+            "variance_reason",
             "lot",
         ]
-        read_only_fields = ["id", "received_quantity", "variant_sku", "variant_name", "product_name"]
+        read_only_fields = [
+            "id",
+            "received_quantity",
+            "variance_reason",
+            "variant_sku",
+            "variant_name",
+            "product_name",
+        ]
 
 
 class StockTransferSerializer(serializers.ModelSerializer):

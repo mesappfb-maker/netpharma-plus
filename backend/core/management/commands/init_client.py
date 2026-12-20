@@ -6,6 +6,8 @@ existent déjà, la commande s'arrête pour ne rien écraser. La même création
 sans terminal par l'assistant « Première configuration » (voir ``core.bootstrap``).
 """
 
+import secrets
+
 from django.core.management.base import BaseCommand, CommandError
 
 from companies.models import BUSINESS_TYPE_CHOICES
@@ -19,7 +21,7 @@ class Command(BaseCommand):
         parser.add_argument("--company", required=True, help="Nom de la société cliente.")
         parser.add_argument("--email", required=True, help="E-mail du compte propriétaire (super-admin).")
         parser.add_argument("--password", default="", help="Mot de passe temporaire (sinon : généré).")
-        parser.add_argument("--pin", default="1234", help="PIN caisse du propriétaire (défaut : 1234).")
+        parser.add_argument("--pin", default="", help="PIN caisse du propriétaire, 6 à 8 chiffres (sinon : généré).")
         parser.add_argument("--city", default="Kinshasa", help="Ville du magasin principal.")
         parser.add_argument("--country", default="RD Congo", help="Pays de la société.")
         parser.add_argument(
@@ -32,11 +34,12 @@ class Command(BaseCommand):
         parser.add_argument("--devices", type=int, default=1, help="Nombre de caisses activables.")
 
     def handle(self, *args, **options):
+        pin = options["pin"] or f"{secrets.randbelow(900000) + 100000}"
         try:
             result = bootstrap_client(
                 company_name=options["company"],
                 email=options["email"],
-                pin=options["pin"],
+                pin=pin,
                 password=options["password"],
                 city=options["city"],
                 country=options["country"],
@@ -55,4 +58,4 @@ class Command(BaseCommand):
         self.stdout.write(f"  Valide jusqu'au : {license_obj.expires_at:%d/%m/%Y} · {license_obj.max_devices} poste(s)")
         self.stdout.write(f"  Compte          : {result.owner.email}")
         self.stdout.write(f"  Mot de passe    : {result.password}  (à changer à la première connexion)")
-        self.stdout.write(f"  PIN caisse      : {options['pin']}")
+        self.stdout.write(f"  PIN caisse      : {pin}")

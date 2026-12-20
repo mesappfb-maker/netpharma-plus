@@ -8,13 +8,14 @@
  */
 
 import { useEffect, useMemo, useState } from 'react'
-import { cash, stock } from '../api/resources'
+import { cash, notifications, stock } from '../api/resources'
 import { icons } from '../components/ui'
 import { moneyOf, plural } from '../lib/format'
 import type { Net, ServerIdentity } from '../api/client'
 import { licenseStore, isDesktop } from '../desktop/licensing'
 import { useAsync } from '../api/useAsync'
 import { restartCaisseServer } from '../lib/restartCaisse'
+import { emitNotificationsChanged, onNotificationsChanged } from './notificationsBus'
 
 export type Alert = {
   id: string
@@ -29,6 +30,8 @@ export type Alert = {
   to?: string
   /** Action sans navigation : relancer le serveur de la caisse. */
   fix?: 'restart'
+  /** Notification interne à marquer lue avant d'ouvrir l'écran des notifications. */
+  notificationId?: number
 }
 
 export type AlertRights = { shift: boolean; till: boolean; close: boolean; stock: boolean }
@@ -77,6 +80,17 @@ export function useAlerts({ branchId, userId, net, server, queued, refused, may 
     return () => window.clearInterval(timer)
   }, [])
 
+  // Une lecture ou une publication depuis un autre écran (cloche, page Notifications) doit se voir
+  // immédiatement ici, sans attendre le prochain battement.
+  useEffect(
+    () =>
+      onNotificationsChanged(() => {
+        setNow(Date.now())
+        setTick((value) => value + 1)
+      }),
+    [],
+  )
+
   const till = useAsync(() => cash.current(), [branchId, tick], mayReadTill)
   const levels = useAsync(
     async () =>
@@ -90,6 +104,14 @@ export function useAlerts({ branchId, userId, net, server, queued, refused, may 
   const refresh = () => {
     setNow(Date.now())
     setTick((value) => value + 1)
+  }
+
+  const notes = useAsync(() => notifications.list(), [branchId, tick], scoped)
+
+  /** Acquitte une notification avant que la cloche n'ouvre l'écran dédié. */
+  async function markNotificationRead(id: number) {
+    await notifications.read(id)
+    emitNotificationsChanged()
   }
 
   const [restarting, setRestarting] = useState(false)
@@ -189,6 +211,21 @@ export function useAlerts({ branchId, userId, net, server, queued, refused, may 
       })
     }
 
+    // 4 bis. Notifications internes non lues : messages du gérant à l'équipe.
+    for (const item of notes.data ?? []) {
+      if (item.is_read) continue
+      rows.push({
+        id: `notification-${item.id}`,
+        tone: item.level === 'warning' ? 'warn' : 'info',
+        icon: item.level === 'warning' ? icons.alert : item.level === 'success' ? icons.check : icons.bell,
+        title: item.title,
+        detail: item.message || 'Message de l’équipe.',
+        action: 'Lire la notification',
+        to: '/app/notifications',
+        notificationId: item.id,
+      })
+    }
+
     // 5. Stock : rupture avant le client, puis seuil bas.
     if (may.stock && levels.data) {
       const out = levels.data.out_of_stock ?? []
@@ -262,9 +299,18 @@ export function useAlerts({ branchId, userId, net, server, queued, refused, may 
     }
 
     return rows
-  }, [server, net, now, mayReadTill, may.till, may.close, may.stock, may.shift, userId, till.data, till.loading, levels.data, queued, refused])
+  }, [server, net, now, mayReadTill, may.till, may.close, may.stock, may.shift, userId, till.data, till.loading, levels.data, notes.data, queued, refused])
 
   /** Le total sert au badge et à la couleur : rouge seulement si cela gêne la vente maintenant. */
   const blocking = alerts.filter((row) => row.tone === 'bad').length
-  return { alerts, blocking, loading: till.loading || levels.loading, refresh, restarting, restartMessage, restart }
+  return {
+    alerts,
+    blocking,
+    loading: till.loading || levels.loading || notes.loading,
+    refresh,
+    restarting,
+    restartMessage,
+    restart,
+    markNotificationRead,
+  }
 }

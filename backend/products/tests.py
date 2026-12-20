@@ -6,6 +6,8 @@ from decimal import Decimal
 
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from PIL import Image
 from rest_framework import status
 
@@ -481,6 +483,38 @@ def test_une_categorie_expose_sa_couleur_et_les_chiffres_de_son_rayon(
     assert Decimal(ligne["stock_value"]) == Decimal("42000.00")
     # L'unité du rayon se lit à travers ses produits : c'est ce que la caisse compte ou pèse.
     assert ligne["base_units"] == ["unit"]
+
+
+def test_le_nombre_de_requetes_des_rayons_ne_depend_pas_du_nombre_de_produits(
+    login, manager, branch, company, category, product, stocked, vat, currency
+):
+    """10 000 produits importés ne doivent pas faire refaire une requête par produit."""
+    client = login(manager, branch)
+    client.get("/api/v1/categories/")
+    with CaptureQueriesContext(connection) as avant:
+        reponse = client.get("/api/v1/categories/")
+    assert reponse.status_code == status.HTTP_200_OK
+
+    for index in range(25):
+        Product.objects.create(
+            company=company,
+            category=category,
+            name=f"Produit importé {index}",
+            type="simple",
+            base_unit="pack",
+            tax=vat,
+            sale_price=Decimal(500),
+            cost_price=Decimal(300),
+            currency=currency,
+        )
+    with CaptureQueriesContext(connection) as apres:
+        reponse = client.get("/api/v1/categories/")
+    assert len(apres) == len(avant)
+    ligne = [c for c in reponse.data["results"] if c["id"] == category.id][0]
+    assert ligne["product_count"] == 26
+    assert Decimal(ligne["stock_quantity"]) == Decimal("100")
+    assert Decimal(ligne["stock_value"]) == Decimal("42000.00")
+    assert ligne["base_units"] == ["unit", "pack"]
 
 
 def test_un_couleur_de_categorie_invalide_est_refusee(login, manager, branch, category):

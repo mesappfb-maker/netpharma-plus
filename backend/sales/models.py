@@ -29,6 +29,61 @@ MOBILE_OPERATORS = [
 ]
 
 
+class Promotion(TimeStampedModel):
+    """Règle commerciale automatique appliquée en caisse par le moteur de vente.
+
+    Une seule promotion s'applique par vente : le serveur retient celle qui accorde le plus
+    gros avantage parmi celles actives à l'heure du ticket et éligibles au panier. Le calcul
+    reste autoritaire côté serveur ; la caisse n'envoie jamais de montant de promotion.
+    """
+
+    class Kind(models.TextChoices):
+        PERCENT = "percent", "Pourcentage"
+        AMOUNT = "amount", "Montant fixe"
+
+    class Scope(models.TextChoices):
+        ALL = "all", "Tout le panier"
+        CATEGORY = "category", "Catégorie"
+        PRODUCT = "product", "Produit"
+        VARIANT = "variant", "Variante"
+
+    company = models.ForeignKey("companies.Company", on_delete=models.CASCADE, related_name="promotions")
+    name = models.CharField(max_length=120)
+    code = models.CharField(max_length=32, blank=True)
+    kind = models.CharField(max_length=12, choices=Kind.choices, default=Kind.PERCENT)
+    value = models.DecimalField(
+        max_digits=12, decimal_places=2, help_text="Pourcentage, ou montant par unité / sur le panier."
+    )
+    scope = models.CharField(max_length=12, choices=Scope.choices, default=Scope.ALL)
+    category = models.ForeignKey(
+        "products.Category", null=True, blank=True, on_delete=models.SET_NULL, related_name="promotions"
+    )
+    product = models.ForeignKey(
+        "products.Product", null=True, blank=True, on_delete=models.SET_NULL, related_name="promotions"
+    )
+    variant = models.ForeignKey(
+        "products.ProductVariant", null=True, blank=True, on_delete=models.SET_NULL, related_name="promotions"
+    )
+    min_purchase = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+    starts_at = models.DateTimeField(null=True, blank=True)
+    ends_at = models.DateTimeField(null=True, blank=True)
+    is_active = models.BooleanField(default=True, db_index=True)
+
+    class Meta:
+        verbose_name = "promotion"
+        verbose_name_plural = "promotions"
+        ordering = ["-is_active", "name", "id"]
+        indexes = [
+            models.Index(fields=["company", "is_active", "starts_at", "ends_at"], name="promotion_company_window_idx"),
+        ]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(value__gt=Decimal("0")), name="promotion_value_positive"),
+        ]
+
+    def __str__(self):
+        return f"{self.name} ({self.get_kind_display()} {self.value})"
+
+
 class Sale(TimeStampedModel):
     """One checkout. Commercial data is never deleted: a wrong sale is voided."""
 
@@ -68,6 +123,10 @@ class Sale(TimeStampedModel):
 
     subtotal = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
     discount_total = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+    promotion_discount = models.DecimalField(
+        max_digits=14, decimal_places=2, default=Decimal("0"),
+        help_text="Part de discount_total provenant d'une promotion automatique (hors remise manuelle).",
+    )
     loyalty_discount = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
     tax_total = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
     total_without_tax = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
@@ -141,6 +200,10 @@ class SaleLine(models.Model):
     unit_price = models.DecimalField(max_digits=12, decimal_places=2)
     unit_cost = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0"))
     discount_total = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+    promotion = models.ForeignKey(
+        Promotion, null=True, blank=True, on_delete=models.SET_NULL, related_name="sale_lines"
+    )
+    promotion_discount = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
     tax_rate = models.DecimalField(max_digits=6, decimal_places=3, default=Decimal("0"))
     tax_amount = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
     net_amount = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))

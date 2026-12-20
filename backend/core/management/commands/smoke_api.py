@@ -108,10 +108,10 @@ class Command(BaseCommand):
             pin_user = json.loads(me.content).get("id")
         pin = c.post(
             "/api/v1/auth/login-pin/",
-            json.dumps({"user": pin_user or 1, "pin": "2468", "branch": 1}),
+            json.dumps({"user": pin_user or 1, "pin": "246824", "branch": 1}),
             content_type="application/json",
         )
-        check("POST /api/v1/auth/login-pin/ (PIN 2468)", pin.status_code)
+        check("POST /api/v1/auth/login-pin/ (PIN 246824)", pin.status_code)
 
         print("\n" + ("Tout est passé." if not failures else f"Échecs : {failures}"))
         if failures:

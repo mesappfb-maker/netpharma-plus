@@ -1,9 +1,10 @@
-/** Porte d'entrée du shell desktop : sans licence active, rien d'autre ne s'affiche. Jamais montée en web. */
+/** Porte d'entrée du shell : sans licence active, rien d'autre ne s'affiche. */
 
 import { useEffect, useState, type ReactNode } from 'react'
 import { Brand } from '../components/Brand'
+import { SplashCurtain } from '../components/Splash'
 import { Button, Field, Icon, Input, icons } from '../components/ui'
-import { ensureServer } from '../api/client'
+import { checkServerIdentity, ensureServer } from '../api/client'
 import { seedAutostart } from './bridge'
 import {
   LicenseError,
@@ -21,8 +22,71 @@ import {
 type Phase = 'boot' | 'checking' | 'activate' | 'refused' | 'grace_expired' | 'ready'
 
 export default function ActivationGate({ children }: { children: ReactNode }) {
-  if (!isDesktop()) return <>{children}</>
+  if (!isDesktop()) return <WebGate>{children}</WebGate>
   return <DesktopGate>{children}</DesktopGate>
+}
+
+/**
+ * Entrée navigateur (téléphone du réseau, poste sans caisse) : le serveur local n'ouvre son API
+ * qu'à un client portant un jeton de licence. Le navigateur s'active une fois avec la clé, puis
+ * garde son jeton et le renouvelle en silence à chaque ouverture. Sur un serveur hébergé sans
+ * verrou de licence, ou sur une installation neuve (c'est l'assistant de configuration qui
+ * active), l'accès reste direct.
+ */
+function WebGate({ children }: { children: ReactNode }) {
+  const [phase, setPhase] = useState<'checking' | 'activate' | 'ready'>('checking')
+
+  useEffect(() => {
+    let cancelled = false
+    ;(async () => {
+      const identity = await checkServerIdentity().catch(() => null)
+      if (cancelled) return
+      if (identity?.ours && (!identity.configured || !identity.licenseGate)) {
+        setPhase('ready')
+        return
+      }
+      const token = licenseStore.token
+      if (!token) {
+        setPhase('activate')
+        return
+      }
+      try {
+        const payload = await heartbeat(token)
+        if (cancelled) return
+        licenseStore.save(payload)
+        setPhase('ready')
+      } catch (error) {
+        if (cancelled) return
+        if ((error as LicenseError).unreachable) {
+          setPhase('ready')
+        } else {
+          licenseStore.clear()
+          setPhase('activate')
+        }
+      }
+    })()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  return (
+    <SplashCurtain ready={phase !== 'checking'}>
+      {phase === 'ready' ? (
+        children
+      ) : phase === 'activate' ? (
+        <Shell>
+          <ActivationForm
+            browser
+            onActivated={(payload) => {
+              licenseStore.save(payload)
+              setPhase('ready')
+            }}
+          />
+        </Shell>
+      ) : null}
+    </SplashCurtain>
+  )
 }
 
 function DesktopGate({ children }: { children: ReactNode }) {
@@ -86,73 +150,52 @@ function DesktopGate({ children }: { children: ReactNode }) {
     }
   }, [attempt])
 
-  if (phase === 'ready') return <>{children}</>
+  const enCours = phase === 'boot' || phase === 'checking'
 
   return (
-    <Shell>
-      {phase === 'boot' && (
-        <Card>
-          <div className="flex items-center gap-3">
-            <span className="spin h-5 w-5 rounded-full border-2 border-brand-200 border-t-brand-600" />
-            <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-              Démarrage de la caisse…
-            </p>
-          </div>
-          <p className="mt-2 text-xs text-slate-500">
-            La caisse prépare ses données sur ce poste. Le premier lancement peut prendre une minute ; ne fermez pas
-            l’application pendant cette opération.
-          </p>
-        </Card>
-      )}
+    <SplashCurtain ready={!enCours}>
+      {phase === 'ready' ? (
+        children
+      ) : (
+        <Shell>
+          {phase === 'grace_expired' && (
+            <Card>
+              <Header title="Licence à renouveler" tone="amber" />
+              <p className="mt-3 text-sm text-slate-600 dark:text-slate-300">
+                Cette caisse est hors-ligne depuis plus de {OFFLINE_GRACE_DAYS} jours. Reconnectez-la à Internet
+                pour vérifier sa licence, ou saisissez une nouvelle clé.
+              </p>
+              <div className="mt-5 flex flex-col gap-2">
+                <Button size="lg" onClick={() => setAttempt((n) => n + 1)}>
+                  <Icon path={icons.wifi} className="h-4 w-4" />
+                  Réessayer maintenant
+                </Button>
+                <Button
+                  variant="outline"
+                  size="lg"
+                  onClick={() => {
+                    licenseStore.clear()
+                    setPhase('activate')
+                  }}
+                >
+                  Saisir une nouvelle clé
+                </Button>
+              </div>
+            </Card>
+          )}
 
-      {phase === 'checking' && (
-        <Card>
-          <div className="flex items-center gap-3">
-            <span className="spin h-5 w-5 rounded-full border-2 border-brand-200 border-t-brand-600" />
-            <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">Vérification de la licence…</p>
-          </div>
-          <p className="mt-2 text-xs text-slate-500">
-            Contact du service d’activation. La caisse reste utilisable hors-ligne après la première activation.
-          </p>
-        </Card>
-      )}
-
-      {phase === 'grace_expired' && (
-        <Card>
-          <Header title="Licence à renouveler" tone="amber" />
-          <p className="mt-3 text-sm text-slate-600 dark:text-slate-300">
-            Cette caisse est hors-ligne depuis plus de {OFFLINE_GRACE_DAYS} jours. Reconnectez-la à Internet pour
-            vérifier sa licence, ou saisissez une nouvelle clé.
-          </p>
-          <div className="mt-5 flex flex-col gap-2">
-            <Button size="lg" onClick={() => setAttempt((n) => n + 1)}>
-              <Icon path={icons.wifi} className="h-4 w-4" />
-              Réessayer maintenant
-            </Button>
-            <Button
-              variant="outline"
-              size="lg"
-              onClick={() => {
-                licenseStore.clear()
-                setPhase('activate')
+          {(phase === 'activate' || phase === 'refused') && (
+            <ActivationForm
+              initialError={refusal}
+              onActivated={(payload) => {
+                licenseStore.save(payload)
+                setPhase('ready')
               }}
-            >
-              Saisir une nouvelle clé
-            </Button>
-          </div>
-        </Card>
+            />
+          )}
+        </Shell>
       )}
-
-      {(phase === 'activate' || phase === 'refused') && (
-        <ActivationForm
-          initialError={refusal}
-          onActivated={(payload) => {
-            licenseStore.save(payload)
-            setPhase('ready')
-          }}
-        />
-      )}
-    </Shell>
+    </SplashCurtain>
   )
 }
 
@@ -177,7 +220,15 @@ function Card({ children }: { children: ReactNode }) {
   )
 }
 
-function Header({ title, tone = 'brand' }: { title: string; tone?: 'brand' | 'amber' }) {
+function Header({
+  title,
+  tone = 'brand',
+  subtitle = 'Poste de caisse — application Windows',
+}: {
+  title: string
+  tone?: 'brand' | 'amber'
+  subtitle?: string
+}) {
   return (
     <div className="flex items-center gap-3">
       <span
@@ -191,7 +242,7 @@ function Header({ title, tone = 'brand' }: { title: string; tone?: 'brand' | 'am
       </span>
       <div>
         <p className="text-base font-bold text-slate-900 dark:text-white">{title}</p>
-        <p className="text-xs text-slate-500">Poste de caisse — application Windows</p>
+        <p className="text-xs text-slate-500">{subtitle}</p>
       </div>
     </div>
   )
@@ -200,13 +251,15 @@ function Header({ title, tone = 'brand' }: { title: string; tone?: 'brand' | 'am
 function ActivationForm({
   initialError,
   onActivated,
+  browser = false,
 }: {
-  initialError: string | null
+  initialError?: string | null
   onActivated: (payload: ActivationPayload) => void
+  browser?: boolean
 }) {
   const [key, setKey] = useState('')
   const [deviceName, setDeviceName] = useState('')
-  const [error, setError] = useState<string | null>(initialError)
+  const [error, setError] = useState<string | null>(initialError ?? null)
   const [busy, setBusy] = useState(false)
 
   useEffect(() => {
@@ -234,9 +287,14 @@ function ActivationForm({
 
   return (
     <Card>
-      <Header title="Activation de la licence" />
+      <Header
+        title="Activation de la licence"
+        subtitle={browser ? 'Accès navigateur — réseau de la pharmacie' : undefined}
+      />
       <p className="mt-3 text-sm text-slate-600 dark:text-slate-300">
-        Première utilisation de cette caisse. Saisissez la clé de licence : elle sera liée à ce poste.
+        {browser
+          ? 'Cet appareil n’est pas encore autorisé sur cette installation. Saisissez la clé de licence du poste.'
+          : 'Première utilisation de cette caisse. Saisissez la clé de licence : elle sera liée à ce poste.'}
       </p>
 
       <form onSubmit={submit} className="mt-5 space-y-4" noValidate>
@@ -251,8 +309,19 @@ function ActivationForm({
           />
         </Field>
 
-        <Field label="Nom du poste" hint="Apparaît dans la console d’administration (ex. « Caisse 1 »).">
-          <Input value={deviceName} onChange={(e) => setDeviceName(e.target.value)} placeholder="Caisse 1" />
+        <Field
+          label={browser ? 'Nom de l’appareil' : 'Nom du poste'}
+          hint={
+            browser
+              ? 'Apparaît dans la console d’administration (ex. « Téléphone caisse »).'
+              : 'Apparaît dans la console d’administration (ex. « Caisse 1 »).'
+          }
+        >
+          <Input
+            value={deviceName}
+            onChange={(e) => setDeviceName(e.target.value)}
+            placeholder={browser ? 'Téléphone caisse' : 'Caisse 1'}
+          />
         </Field>
 
         {error && (
@@ -268,6 +337,8 @@ function ActivationForm({
               <span className="spin h-4 w-4 rounded-full border-2 border-white/40 border-t-white" />
               Activation…
             </>
+          ) : browser ? (
+            'Autoriser cet appareil'
           ) : (
             'Activer cette caisse'
           )}

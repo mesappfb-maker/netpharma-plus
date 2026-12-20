@@ -5,13 +5,17 @@ ne doit pas en dépendre uniquement : le serveur les ajoute lui-même. La CSP di
 familles de réponses :
 
 * une réponse JSON ou un fichier n'a besoin d'aucune ressource : tout est interdit ;
-* une page HTML (interface gérant, admin Django) charge les scripts et styles du même site.
+* une page HTML (interface gérant) ne charge que des scripts du même site ;
+* seule la documentation OpenAPI (Swagger UI, activée à la demande) reçoit une CSP tolérant
+  son script d'initialisation en ligne.
 
 Aucun `unsafe-eval` n'est accordé. `style-src 'unsafe-inline'` reste nécessaire aux styles
 calculés de React et aux quelques attributs `style=` de l'admin Django.
 """
 
 from __future__ import annotations
+
+from django.conf import settings
 
 API_CSP = (
     "default-src 'none'; "
@@ -23,7 +27,7 @@ API_CSP = (
 
 HTML_CSP = (
     "default-src 'self'; "
-    "script-src 'self' 'unsafe-inline'; "
+    "script-src 'self'; "
     "style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data: blob: http: https:; "
     "font-src 'self' data:; "
@@ -34,6 +38,10 @@ HTML_CSP = (
     "base-uri 'self'; "
     "form-action 'self'"
 )
+
+# Swagger UI (drf-spectacular) embarque un script d'initialisation en ligne : cette variante
+# n'est appliquée qu'à /api/docs/, uniquement quand la documentation est activée.
+SWAGGER_CSP = HTML_CSP.replace("script-src 'self';", "script-src 'self' 'unsafe-inline';")
 
 PERMISSIONS_POLICY = "camera=(), microphone=(), geolocation=(), payment=()"
 
@@ -61,7 +69,11 @@ class SecurityHeadersMiddleware:
             response["X-Frame-Options"] = "DENY"
 
         content_type = response.get("Content-Type", "")
-        csp = HTML_CSP if content_type.lower().startswith("text/html") else API_CSP
+        if content_type.lower().startswith("text/html"):
+            is_swagger = request.path.startswith("/api/docs/") and bool(getattr(settings, "ENABLE_API_DOCS", False))
+            csp = SWAGGER_CSP if is_swagger else HTML_CSP
+        else:
+            csp = API_CSP
         if not response.has_header("Content-Security-Policy"):
             response["Content-Security-Policy"] = csp
 

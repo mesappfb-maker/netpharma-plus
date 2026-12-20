@@ -1,4 +1,4 @@
-# Hors-ligne et poste desktop — NetPharma+ 1.0.7
+# Hors-ligne et poste desktop — NetPharma+ 1.1.0
 
 Ce document couvre « le réseau coupe, la caisse continue », le serveur local congelé et la
 livraison `.exe`. Le mode opératoire client (ce que fait l'installateur sur place) est dans
@@ -8,7 +8,7 @@ livraison `.exe`. Le mode opératoire client (ce que fait l'installateur sur pla
 
 | Avant | Maintenant |
 | --- | --- |
-| Le client installait Python, `pip install`, `migrate`, `runserver` | Un seul `NetPharmaPlus-Setup-1.0.7.exe` ; le serveur est un binaire congelé |
+| Le client installait Python, `pip install`, `migrate`, `runserver` | Un seul `NetPharmaPlus-Setup-1.1.0.exe` ; le serveur est un binaire congelé |
 | Le shell desktop pointait sur une API du réseau définie à la compilation | La caisse découvre le serveur local et son port tout seule (`server.json`) |
 | L'installateur Tauri téléchargeait WebView2 au premier lancement | Le moteur d'affichage est embarqué dans l'installeur NSIS unique |
 | Le hors-ligne servait le dernier catalogue via le service worker | Le catalogue est aussi resservi depuis IndexedDB dans l'application `.exe` |
@@ -162,7 +162,7 @@ powershell -ExecutionPolicy Bypass -File packaging\construire-installeur.ps1
 L'script assemble : serveur congelé (PyInstaller onedir) → caisse (`npm run tauri build -- --no-bundle`)
 → `packaging\staging` → installeur NSIS unique, avec le moteur d'affichage embarqué si
 `packaging\webview2\MicrosoftEdgeWebView2RuntimeInstallerX64.exe` est présent (sinon l'installeur
-prévient au lieu de télécharger). Sortie : `livraison\NetPharmaPlus-1.0.7\NetPharmaPlus-Setup-1.0.7.exe`
+prévient au lieu de télécharger). Sortie : `livraison\NetPharmaPlus-1.1.0\NetPharmaPlus-Setup-1.1.0.exe`
 et son empreinte SHA-256 dans `INSTALLEUR-SHA256.txt`.
 
 L'installeur refuse de remplacer une caisse ouverte, n'installe WebView2 que si le poste ne l'a

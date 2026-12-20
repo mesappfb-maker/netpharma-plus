@@ -1,4 +1,4 @@
-import { api, downloadFile, list, type Query } from './client'
+import { api, downloadFile, list, type Paged, type Query } from './client'
 import type {
   AuditEntry,
   Branch,
@@ -14,10 +14,14 @@ import type {
   CustomerSummary,
   DashboardSummary,
   EcommerceState,
+  EquivalentsResponse,
   Expense,
   ImportReport,
+  Lot,
   LoyaltyEntry,
   MonthlyReport,
+  NotificationInput,
+  NotificationItem,
   Payment,
   PendingBasket,
   PermissionOption,
@@ -26,12 +30,19 @@ import type {
   ProductDocument,
   ProductHistory,
   ProductVariant,
+  PosCatalogResponse,
+  PosSelectResponse,
+  PrintableDocument,
+  Promotion,
+  PromotionInput,
   ReferenceCatalogReport,
   ReferenceCatalogResponse,
   Proforma,
   PurchaseOrder,
   PurchaseOrderDocument,
   Requisition,
+  ReturnOrder,
+  ReturnTicket,
   Role,
   Sale,
   SaleTicket,
@@ -43,6 +54,8 @@ import type {
   StockSnapshot,
   StockTransfer,
   Supplier,
+  TaxTemplate,
+  TaxTemplateInput,
 } from './types'
 import { session, type BranchBrief, type SessionUser, type Tokens } from './session'
 
@@ -199,8 +212,48 @@ export const companies = {
   taxes: (query: Query = {}) => list<{ id: number; name: string; code: string; kind: string; rate: string; is_default: boolean }>('/tax-templates/', query),
 }
 
+/** Modèles de TVA : CRUD réservé à `settings.manage`, modèles globaux inclus en lecture. */
+export const taxTemplates = {
+  list: (query: Query = {}) => list<TaxTemplate>('/tax-templates/', query),
+  create: (body: TaxTemplateInput) => api.post<TaxTemplate>('/tax-templates/', body),
+  update: (id: number, body: Partial<TaxTemplateInput>) => api.patch<TaxTemplate>(`/tax-templates/${id}/`, body),
+  remove: (id: number) => api.del<void>(`/tax-templates/${id}/`),
+}
+
+/** Promotions automatiques : calcul autoritaire côté serveur, gestion par le gérant. */
+export const promotions = {
+  list: (query: Query = {}) => list<Promotion>('/promotions/', query),
+  /** Promotions éligibles à l'instant courant, pour l'affichage indicatif de la caisse. */
+  active: () => api.get<{ count: number; results: Promotion[] }>('/promotions/active/'),
+  create: (body: PromotionInput) => api.post<Promotion>('/promotions/', body),
+  update: (id: number, body: Partial<PromotionInput>) => api.patch<Promotion>(`/promotions/${id}/`, body),
+  remove: (id: number) => api.del<void>(`/promotions/${id}/`),
+}
+
+/** Notifications internes : lecture par tout compte, publication réservée à `notification.manage`. */
+export const notifications = {
+  list: (query: Query = {}) => list<NotificationItem>('/notifications/', query),
+  create: (body: NotificationInput) => api.post<NotificationItem>('/notifications/', body),
+  update: (id: number, body: Partial<NotificationInput>) => api.patch<NotificationItem>(`/notifications/${id}/`, body),
+  remove: (id: number) => api.del<void>(`/notifications/${id}/`),
+  read: (id: number) => api.post<NotificationItem>(`/notifications/${id}/read/`),
+  readAll: () => api.post<{ marked: number }>('/notifications/read-all/'),
+}
+
 export const products = {
   list: (query: Query = {}) => list<Product>('/products/', query),
+  /** Une page du catalogue lue côté serveur : indispensable quand le catalogue compte des milliers de fiches. */
+  page: (query: Query = {}) => api.get<Paged<Product>>('/products/', { query }),
+  /** Catalogue allégé pour la caisse : une seule requête, sans fiches ni attributs inutiles. */
+  posCatalog: () => api.get<PosCatalogResponse>('/products/pos/'),
+  /** Catalogue allégé pour les listes de choix (sans stock ni attributs de vente). */
+  posSelect: () => api.get<PosSelectResponse>('/products/pos/', { query: { light: 1 } }),
+  /** Produits en relation : équivalents par formule (DCI) et associations manuelles de l'équipe. */
+  equivalents: (id: number) => api.get<EquivalentsResponse>(`/products/${id}/equivalents/`),
+  linkEquivalent: (id: number, related: number) =>
+    api.post<EquivalentsResponse>(`/products/${id}/equivalents/`, { related }),
+  unlinkEquivalent: (id: number, related: number) =>
+    api.del<EquivalentsResponse>(`/products/${id}/equivalents/`, { query: { related } }),
   get: (id: number) => api.get<Product>(`/products/${id}/`),
   create: (body: Record<string, unknown>) => api.post<Product>('/products/', body),
   update: (id: number, body: Record<string, unknown>) => api.patch<Product>(`/products/${id}/`, body),
@@ -280,6 +333,8 @@ export const stock = {
   alerts: () => api.get<unknown>('/stocks/alerts/'),
   valuation: () => api.get<{ cost_value: string; retail_value: string; total_units: string }>('/stocks/valuation/'),
   movements: (query: Query = {}) => list<StockMovement>('/stock-movements/', query),
+  /** Lots par branche avec statut de péremption (expired / expiring / ok / no_expiry). */
+  lots: (query: Query = {}) => list<Lot>('/lots/', query),
   adjust: (body: { variant: number; quantity: string; mode: 'delta' | 'set'; reason: string; branch?: number; idempotency_key?: string }) =>
     api.post<StockMovement>('/stocks/adjust/', body),
   adjustBulk: (body: {
@@ -312,8 +367,10 @@ export const transfers = {
   create: (body: { from_branch?: number; to_branch: number; note?: string; lines: { variant: number; quantity: string }[] }) =>
     api.post<StockTransfer>('/transfers/', body),
   dispatch: (id: number) => api.post<StockTransfer>(`/transfers/${id}/dispatch/`, {}),
-  receive: (id: number, body: { lines?: { line: number; quantity: string }[] } = {}) =>
-    api.post<StockTransfer>(`/transfers/${id}/receive/`, body),
+  receive: (
+    id: number,
+    body: { lines?: { line: number; quantity: string; variance_reason?: string }[] } = {},
+  ) => api.post<StockTransfer>(`/transfers/${id}/receive/`, body),
   cancel: (id: number, reason: string) => api.post<StockTransfer>(`/transfers/${id}/cancel/`, { reason }),
   availability: (branch: number, variants: number[]) =>
     api.get<{ branch: number; availability: { variant: number; available: string }[] }>('/transfer-availability/', {
@@ -414,11 +471,14 @@ export const sales = {
   requestApproval: (body: { pin: string; percent: string; amount: string }) =>
     api.post<DiscountApproval>('/discount-approvals/', body),
   ticket: (id: number) => api.get<SaleTicket>(`/sales/${id}/ticket/`),
+  /** Bon de livraison : quantités, SKU et lots à contrôler à la remise. */
+  deliveryNote: (id: number) => api.get<PrintableDocument>(`/sales/${id}/delivery-note/`),
+  /** Export CSV serveur, filtres de la liste appliqués côté serveur (jamais de 406). */
+  exportCsv: (query: Query = {}) =>
+    downloadFile('/sales/export/', 'ventes.csv', { accept: 'text/csv', query }),
   payments: (query: Query = {}) => list<Payment>('/payments/', query),
-  returns: (query: Query = {}) =>
-    list<{ id: number; number: string; sale: number; sale_number: string; reason: string; refund_amount: string; created_at: string }>(
-      '/sales-returns/', query,
-    ),
+  returns: (query: Query = {}) => list<ReturnOrder>('/sales-returns/', query),
+  returnTicket: (id: number) => api.get<ReturnTicket>(`/sales-returns/${id}/ticket/`),
   createReturn: (body: {
     sale: number
     lines: { sale_line: number; quantity: string }[]
@@ -427,7 +487,7 @@ export const sales = {
     refund?: boolean
     refund_method?: string
     idempotency_key?: string
-  }) => api.post<{ id: number; number: string }>(
+  }) => api.post<ReturnOrder>(
     '/sales-returns/',
     body,
     body.idempotency_key ? { queue: { dedupeKey: body.idempotency_key, label: `Retour ${body.sale}` } } : {},

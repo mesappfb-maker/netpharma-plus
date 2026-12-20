@@ -3,6 +3,7 @@
 from decimal import Decimal, ROUND_HALF_UP
 import uuid
 
+from django.conf import settings
 from django.db import models
 from django.utils import timezone
 
@@ -256,3 +257,63 @@ class OutboundEvent(TimeStampedModel):
 
     def __str__(self):
         return f"{self.event_type} {self.object_id} ({self.get_status_display()})"
+
+
+class Notification(TimeStampedModel):
+    """Message interne publié par le gérant à destination des équipes d'une entreprise.
+
+    Une notification sans branche s'adresse à toutes les branches de l'entreprise ; une
+    notification rattachée à une branche ne s'affiche que dans celle-ci. La lecture est
+    individuelle et conservée par utilisateur (``NotificationRead``).
+    """
+
+    class Level(models.TextChoices):
+        INFO = "info", "Information"
+        SUCCESS = "success", "Bonne nouvelle"
+        WARNING = "warning", "Avertissement"
+
+    company = models.ForeignKey(
+        "companies.Company", on_delete=models.CASCADE, related_name="notifications"
+    )
+    branch = models.ForeignKey(
+        "branches.Branch", null=True, blank=True, on_delete=models.CASCADE, related_name="notifications"
+    )
+    author = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="notifications_sent"
+    )
+    title = models.CharField(max_length=120)
+    message = models.TextField(blank=True)
+    level = models.CharField(max_length=12, choices=Level.choices, default=Level.INFO)
+    expires_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    is_active = models.BooleanField(default=True, db_index=True)
+
+    class Meta:
+        verbose_name = "notification"
+        verbose_name_plural = "notifications"
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(fields=["company", "branch", "created_at"], name="notif_company_branch_time_idx"),
+        ]
+
+    def __str__(self):
+        return self.title
+
+
+class NotificationRead(models.Model):
+    """Trace de lecture d'une notification par un utilisateur (une seule ligne par couple)."""
+
+    notification = models.ForeignKey(Notification, on_delete=models.CASCADE, related_name="reads")
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="notification_reads"
+    )
+    read_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name = "lecture de notification"
+        verbose_name_plural = "lectures de notifications"
+        constraints = [
+            models.UniqueConstraint(fields=["notification", "user"], name="uniq_notification_read_per_user"),
+        ]
+
+    def __str__(self):
+        return f"{self.notification_id} lu par {self.user_id}"

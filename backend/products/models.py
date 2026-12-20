@@ -317,3 +317,39 @@ class ProductDocument(TimeStampedModel):
 
     def __str__(self):
         return f"{self.product_id} — {self.title}"
+
+
+class ProductRelation(TimeStampedModel):
+    """Lien d'équivalence établi par l'équipe entre deux produits (même usage, même formule).
+
+    La paire est stockée une seule fois, toujours du plus petit identifiant vers le plus grand :
+    la relation est symétrique et se lit dans les deux sens au comptoir.
+    """
+
+    company = models.ForeignKey("companies.Company", on_delete=models.CASCADE, related_name="product_relations")
+    product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="relations_from")
+    related = models.ForeignKey(Product, on_delete=models.CASCADE, related_name="relations_to")
+    created_by = models.ForeignKey(
+        "accounts.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
+    )
+
+    class Meta:
+        verbose_name = "relation entre produits"
+        verbose_name_plural = "relations entre produits"
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(fields=["company", "product"], name="product_relation_from_idx"),
+            models.Index(fields=["company", "related"], name="product_relation_to_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(fields=["product", "related"], name="uniq_product_relation"),
+            models.CheckConstraint(
+                condition=~models.Q(product=models.F("related")), name="product_relation_not_self"
+            ),
+            models.CheckConstraint(
+                condition=models.Q(product__lt=models.F("related")), name="product_relation_canonical_order"
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.product_id} ↔ {self.related_id}"

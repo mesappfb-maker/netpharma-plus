@@ -5,8 +5,8 @@ from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 from django.db.models import Count, DecimalField, F, IntegerField, OuterRef, Prefetch, Q, Subquery, Sum, Value
 from django.db.models.functions import Coalesce
-from django.http import FileResponse, HttpResponse
-from rest_framework import mixins, status, viewsets
+from django.http import FileResponse, Http404, HttpResponse
+from rest_framework import mixins, serializers, status, viewsets
 from rest_framework.decorators import action, throttle_scope
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -19,11 +19,14 @@ from core.branch_scope import get_allowed_company_ids, resolve_active_branch
 from core.csv_views import CompanyCsvImportView
 from core.exceptions import InsufficientPermissions
 from core.mixins import AuditedModelMixin, CSVExportMixin, FichierBinaireMixin, ScopedQuerysetMixin
+from core.models import quantize_money
 from core.pagination import DefaultPagination
 from core.permissions import IsActiveUser, RolePermission, ScopedDataAccess, has_permission_code
 from inventory.models import Stock
 from products import documents as document_rules
 from products import services
+from products.equivalents import equivalents_for, link_products, product_summary, unlink_products
+from products.pos_catalog import build_pos_rows, build_pos_select_rows
 from products.csv_import import import_products
 from products.fiche import build_product_fiche_pdf
 from products.filters import CategoryFilter, ProductAttributeFilter, ProductFilter, VariantFilter
@@ -37,6 +40,7 @@ from products.models import (
 )
 from products.reference_catalog import (
     ExistingIndex,
+    cached_existing_index,
     catalog_meta,
     catalog_products,
     filter_catalog,
@@ -53,30 +57,43 @@ from products.serializers import (
 )
 
 
-_MONEY = DecimalField(max_digits=18, decimal_places=2)
 _QUANTITY = DecimalField(max_digits=18, decimal_places=3)
+_MONEY = DecimalField(max_digits=18, decimal_places=2)
 
-# Le stock d'un rayon se lit dans les dépôts : quantité en stock et valeur d'achat correspondante.
-_STOCK_QUANTITY = Coalesce(
-    Subquery(
-        Stock.objects.filter(variant__product__category=OuterRef("pk"))
-        .values("variant__product__category")
-        .annotate(total=Sum("quantity"))
-        .values("total")[:1]
-    ),
-    Decimal("0"),
-    output_field=_QUANTITY,
-)
-_STOCK_VALUE = Coalesce(
-    Subquery(
-        Stock.objects.filter(variant__product__category=OuterRef("pk"))
-        .values("variant__product__category")
-        .annotate(total=Sum(F("quantity") * F("variant__cost"), output_field=_MONEY))
-        .values("total")[:1]
-    ),
-    Decimal("0"),
-    output_field=_MONEY,
-)
+
+def _attach_category_extras(categories):
+    """Stock et unités de base des rayons de la page, en requêtes groupées.
+
+    Deux sous-requêtes corrélées par ligne forçaient SQLite à rebalayer le catalogue pour
+    chaque rayon (plusieurs secondes sur 10 000 produits), et précharger tous les produits
+    pour lire leur unité en instanciait des milliers d'objets Django : quelques agrégations
+    groupées prennent des millisecondes.
+    """
+    ids = [category.pk for category in categories if category.pk is not None]
+    totals = {}
+    units = {}
+    if ids:
+        rows = (
+            Stock.objects.filter(variant__product__category_id__in=ids)
+            .values("variant__product__category_id")
+            .annotate(
+                total_quantity=Sum("quantity"),
+                total_value=Sum(F("quantity") * F("variant__cost"), output_field=_MONEY),
+            )
+        )
+        totals = {row["variant__product__category_id"]: row for row in rows}
+        for category_id, base_unit in (
+            Product.objects.filter(category_id__in=ids, status="active")
+            .values_list("category_id", "base_unit")
+            .distinct()
+        ):
+            units.setdefault(category_id, set()).add(base_unit)
+    for category in categories:
+        row = totals.get(category.pk) or {}
+        category.stock_quantity_total = row.get("total_quantity") or Decimal("0")
+        category.stock_value_total = row.get("total_value") or Decimal("0")
+        category.base_units_codes = units.get(category.pk, set())
+
 
 _DOCUMENT_COUNT = Coalesce(
     Subquery(
@@ -129,15 +146,6 @@ class CategoryViewSet(AuditedModelMixin, ScopedQuerysetMixin, viewsets.ModelView
     queryset = (
         Category.objects.select_related("company", "parent")
         .annotate(product_count=Count("products"))
-        # Sous-requêtes et non des jointures : deux agrégats sur la même requête multiplient
-        # les lignes et faux-montent les totaux du rayon.
-        .annotate(stock_quantity_total=_STOCK_QUANTITY)
-        .annotate(stock_value_total=_STOCK_VALUE)
-        # Une seule requête pour les unités de tous les rayons : la liste ne doit pas interroger
-        # la base une fois par ligne.
-        .prefetch_related(
-            Prefetch("products", queryset=Product.objects.only("id", "base_unit", "status"), to_attr="units_products")
-        )
         .order_by("sort_order", "name")
     )
     filterset_class = CategoryFilter
@@ -145,6 +153,14 @@ class CategoryViewSet(AuditedModelMixin, ScopedQuerysetMixin, viewsets.ModelView
     ordering_fields = ["name", "sort_order", "created_at"]
     pagination_class = DefaultPagination
     audit_model_label = "Category"
+
+    def get_serializer(self, *args, **kwargs):
+        instance = args[0] if args else kwargs.get("instance")
+        if isinstance(instance, (list, tuple)):
+            _attach_category_extras(instance)
+        elif instance is not None and getattr(instance, "pk", None) is not None:
+            _attach_category_extras([instance])
+        return super().get_serializer(*args, **kwargs)
 
     def perform_destroy(self, instance):
         if instance.products.exists() or instance.children.exists():
@@ -201,6 +217,19 @@ class ProductViewSet(
             ProductVariant.objects.filter(status=ProductVariant.Status.ACTIVE)
             .select_related("product", "company", "currency")
             .prefetch_related(Prefetch("stocks", queryset=stocks, to_attr="branch_stock_rows"))
+            .annotate(
+                total_stock_value=Coalesce(
+                    Subquery(
+                        Stock.objects.filter(variant=OuterRef("pk"))
+                        .values("variant")
+                        .annotate(total=Sum("quantity"))
+                        .values("total")[:1],
+                        output_field=_QUANTITY,
+                    ),
+                    Decimal("0"),
+                    output_field=_QUANTITY,
+                )
+            )
         )
         return (
             Product.objects.select_related("company", "category", "tax")
@@ -212,6 +241,104 @@ class ProductViewSet(
             .annotate(document_count=_DOCUMENT_COUNT)
             .order_by("name")
         )
+
+    @action(detail=False, methods=["get"], url_path="pos", required_permissions=pc.PRODUCT_VIEW)
+    def pos_catalog(self, request):
+        """Catalogue plat et allégé pour la caisse : une requête, aucune variante imbriquée.
+
+        La liste générique ``/products/`` sérialise toute la fiche (documents, attributs, variantes
+        complètes) et agrège le stock variante par variante : sur un catalogue de plusieurs milliers
+        de références, la caisse mettait une dizaine de secondes à ouvrir. Ici on ne lit que les
+        colonnes nécessaires à l'encaissement, avec le stock de la branche active en sous-requête.
+        """
+        branch = self.get_active_branch()
+        queryset = ProductVariant.objects.filter(
+            status=ProductVariant.Status.ACTIVE,
+            product__status=Product.Status.ACTIVE,
+        )
+        values_scope = self.scope_values()
+        if branch is not None:
+            queryset = queryset.filter(company_id=branch.company_id)
+        elif values_scope is not None:
+            queryset = queryset.filter(company_id__in=values_scope)
+        if str(request.query_params.get("light", "")).strip().lower() in {"1", "true", "yes"}:
+            results = build_pos_select_rows(queryset)
+        else:
+            results = build_pos_rows(
+                queryset,
+                branch=branch,
+                can_quantity=has_permission_code(request.user, pc.STOCK_QUANTITY),
+            )
+        response = Response({"count": len(results), "results": results})
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+    def _equivalents_target(self, pk):
+        """Produit ciblé, cadré sur la branche active (ou les entreprises autorisées)."""
+        branch = self.get_active_branch()
+        queryset = Product.objects.filter(status=Product.Status.ACTIVE)
+        if branch is not None:
+            queryset = queryset.filter(company_id=branch.company_id)
+        else:
+            values_scope = self.scope_values()
+            if values_scope is not None:
+                queryset = queryset.filter(company_id__in=values_scope)
+        return branch, queryset.filter(pk=pk).first()
+
+    def _equivalents_response(self, request, target):
+        branch = self.get_active_branch()
+        rows = equivalents_for(
+            target,
+            branch=branch,
+            can_quantity=has_permission_code(request.user, pc.STOCK_QUANTITY),
+        )
+        response = Response(
+            {
+                "product": product_summary(target),
+                "count": len(rows),
+                "results": rows,
+            }
+        )
+        response["Cache-Control"] = "private, no-store"
+        return response
+
+    @action(
+        detail=True,
+        methods=["get", "post", "delete"],
+        url_path="equivalents",
+        required_permissions={"GET": pc.PRODUCT_VIEW, "POST": pc.PRODUCT_MANAGE, "DELETE": pc.PRODUCT_MANAGE},
+    )
+    def equivalents(self, request, pk=None):
+        """Fenêtre « produits en relation » : équivalents par DCI + associations de l'équipe.
+
+        GET liste les produits de remplacement proposables au comptoir. POST associe un produit
+        (``related``) et DELETE retire l'association ; les deux renvoient la liste actualisée.
+        """
+        branch, target = self._equivalents_target(pk)
+        if target is None:
+            raise Http404
+        if request.method == "GET":
+            return self._equivalents_response(request, target)
+
+        other_id = request.data.get("related") if request.method == "POST" else request.query_params.get("related")
+        try:
+            other_id = int(other_id)
+        except (TypeError, ValueError):
+            raise serializers.ValidationError({"related": "Produit associé manquant."})
+        if other_id == target.pk:
+            raise serializers.ValidationError({"related": "Un produit ne peut pas être associé à lui-même."})
+        other = Product.objects.filter(
+            pk=other_id, company_id=target.company_id, status=Product.Status.ACTIVE
+        ).first()
+        if other is None:
+            raise serializers.ValidationError({"related": "Produit introuvable dans cette entreprise."})
+        if request.method == "POST":
+            relation, created = link_products(target, other, user=request.user)
+            payload = self._equivalents_response(request, target)
+            payload.status_code = status.HTTP_201_CREATED if created else status.HTTP_200_OK
+            return payload
+        unlink_products(target, other)
+        return self._equivalents_response(request, target)
 
     @action(detail=True, methods=["post"], url_path="image", required_permissions=pc.PRODUCT_MANAGE)
     def upload_image(self, request, pk=None):
@@ -442,7 +569,7 @@ class ReferenceCatalogView(APIView):
         if error is not None:
             return error
         catalog = catalog_products()
-        index = ExistingIndex(company)
+        index = cached_existing_index(company)
         search = (request.query_params.get("search") or "").strip()
         category = (request.query_params.get("category") or "").strip()
         verification = (request.query_params.get("verification") or "").strip()

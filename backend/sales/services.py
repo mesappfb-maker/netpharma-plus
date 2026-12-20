@@ -31,6 +31,7 @@ from sales.models import (
     PaymentMethod,
     PendingBasket,
     Proforma,
+    Promotion,
     Return,
     ReturnLine,
     Sale,
@@ -50,6 +51,29 @@ DISCOUNT_APPROVAL_TTL = timedelta(minutes=10)
 # Une vente hors-ligne peut être rejouée après une coupure prolongée (la grâce desktop est de
 # 30 jours) ; au-delà, l'horloge du terminal n'est plus croyable et il faut passer par le gérant.
 MAX_OFFLINE_BACKDATE = timedelta(days=45)
+
+
+def refresh_customer_stats(customer_id):
+    """Recalcule le total dépensé et la date du dernier achat à partir des ventes réelles.
+
+    Les champs ``Customer.total_spent`` et ``last_purchase_at`` sont dénormalisés pour être
+    triables et exportables sans agrégat : ils doivent suivre chaque vente et chaque annulation.
+    """
+    if not customer_id:
+        return
+    from django.db.models import Max, Sum
+
+    from customers.models import Customer
+
+    totals = (
+        Sale.objects.filter(customer_id=customer_id)
+        .exclude(status=Sale.Status.VOIDED)
+        .aggregate(total=Sum("grand_total"), last=Max("occurred_at"))
+    )
+    Customer.objects.filter(pk=customer_id).update(
+        total_spent=quantize_money(totals["total"] or Decimal("0")),
+        last_purchase_at=totals["last"],
+    )
 
 
 def _occurrence(occurred_at):
@@ -74,39 +98,34 @@ def _occurrence(occurred_at):
 
 
 
-def _next_number(branch, prefix, model, day=None):
-    """Série par branche et par jour ; la ligne de branche est verrouillée pour éviter les doublons.
-
-    La séquence suit le plus grand numéro déjà posé sur la série du jour, et non le nombre de
-    ventes du jour : une annulation, un import ou un jeu de démonstration daté en arrière ne
-    peuvent alors plus provoquer de collision sur la contrainte unique.
-
-    `day` est le jour réel de la vente — pas celui de la synchronisation — pour que la série
-    reste celle du ticket de caisse original.
-    """
+def next_return_number(branch, day=None):
+    """Numéro court d'un avoir : initiales de la pharmacie + A + jour/mois + séquence du jour (FAA1912001)."""
     day = day or timezone.localdate()
     Branch.objects.select_for_update().get(pk=branch.pk)
-    stem = f"{branch.code}-{prefix}{day:%y%m%d}-"
-    last = (
-        model.objects.filter(number__startswith=stem).order_by("-number").values_list("number", flat=True).first()
-    )
-    sequence = int(last[len(stem) :]) + 1 if last and last[len(stem) :].isdigit() else 1
-    return f"{stem}{sequence:04d}"
+    stem = f"{branch.company.resolved_invoice_initials()}A{day:%d%m}"
+    highest = 0
+    for number in Return.objects.filter(
+        company_id=branch.company_id, number__startswith=stem
+    ).values_list("number", flat=True):
+        suffix = number[len(stem):]
+        if suffix.isdigit():
+            highest = max(highest, int(suffix))
+    return f"{stem}{highest + 1:03d}"
 
 
 def next_proforma_number(branch, day=None):
-    """Série de proformas par branche et par jour : CODE-PF-AAAAMMJJ-0001."""
+    """Numéro court de proforma : initiales de la pharmacie + P + jour/mois + séquence (FAP1912001)."""
     day = day or timezone.localdate()
     Branch.objects.select_for_update().get(pk=branch.pk)
-    stem = f"{branch.code}-PF-{day:%y%m%d}-"
-    last = (
-        Proforma.objects.filter(branch=branch, number__startswith=stem)
-        .order_by("-number")
-        .values_list("number", flat=True)
-        .first()
-    )
-    sequence = int(last[len(stem) :]) + 1 if last and last[len(stem) :].isdigit() else 1
-    return f"{stem}{sequence:04d}"
+    stem = f"{branch.company.resolved_invoice_initials()}P{day:%d%m}"
+    highest = 0
+    for number in Proforma.objects.filter(
+        company_id=branch.company_id, number__startswith=stem
+    ).values_list("number", flat=True):
+        suffix = number[len(stem):]
+        if suffix.isdigit():
+            highest = max(highest, int(suffix))
+    return f"{stem}{highest + 1:03d}"
 
 
 def next_pending_number(branch):
@@ -248,6 +267,98 @@ def _percent(part, whole):
     if not whole or Decimal(whole) <= 0:
         return Decimal("0.00")
     return quantize_money(Decimal(part) * 100 / Decimal(whole), places=2)
+
+
+def active_promotions(company, moment=None):
+    """Promotions actives à l'instant du ticket pour l'entreprise."""
+    moment = moment or timezone.now()
+    return list(
+        Promotion.objects.filter(company=company, is_active=True)
+        .filter(Q(starts_at__isnull=True) | Q(starts_at__lte=moment))
+        .filter(Q(ends_at__isnull=True) | Q(ends_at__gt=moment))
+        .order_by("id")
+    )
+
+
+def _promotion_matches(promotion, row):
+    variant = row["variant"]
+    if promotion.scope == Promotion.Scope.ALL:
+        return True
+    if promotion.scope == Promotion.Scope.CATEGORY:
+        return promotion.category_id is not None and variant.product.category_id == promotion.category_id
+    if promotion.scope == Promotion.Scope.PRODUCT:
+        return promotion.product_id is not None and variant.product_id == promotion.product_id
+    if promotion.scope == Promotion.Scope.VARIANT:
+        return promotion.variant_id is not None and variant.id == promotion.variant_id
+    return False
+
+
+def _promotion_vector(promotion, rows, subtotal):
+    """Remise brute par variante avant plafonnement par la remise manuelle."""
+    discounts = {}
+    if promotion.kind == Promotion.Kind.PERCENT:
+        for row in rows:
+            if not _promotion_matches(promotion, row):
+                continue
+            discounts[row["variant"].id] = quantize_money(
+                row["gross"] * promotion.value / Decimal("100")
+            )
+        return discounts
+    if promotion.scope == Promotion.Scope.ALL:
+        if subtotal <= 0:
+            return discounts
+        amount = min(quantize_money(promotion.value), subtotal)
+        allocated = Decimal("0")
+        eligible = [row for row in rows if row["gross"] > 0]
+        for index, row in enumerate(eligible):
+            remaining = max(Decimal("0"), amount - allocated)
+            if index == len(eligible) - 1:
+                share = quantize_money(remaining)
+            else:
+                share = quantize_money(amount * row["gross"] / subtotal)
+            share = min(max(share, Decimal("0")), row["gross"], remaining)
+            if share > 0:
+                allocated += share
+                discounts[row["variant"].id] = share
+        return discounts
+    for row in rows:
+        if not _promotion_matches(promotion, row):
+            continue
+        amount = quantize_money(promotion.value * Decimal(row["quantity"]))
+        discounts[row["variant"].id] = min(amount, row["gross"])
+    return discounts
+
+
+def best_promotion(company, rows, subtotal, moment=None):
+    """Retient la promotion la plus avantageuse pour le panier et renvoie (promotion, remises).
+
+    Les remises par ligne sont plafonnées à ce qui reste après la remise manuelle du caissier :
+    la promotion ne rend jamais une ligne négative et ne touche pas au plafond d'approbation,
+    qui ne concerne que la remise tapée en caisse.
+    """
+    best = None
+    best_total = Decimal("0")
+    for promotion in active_promotions(company, moment):
+        if promotion.min_purchase and subtotal < quantize_money(promotion.min_purchase):
+            continue
+        raw = _promotion_vector(promotion, rows, subtotal)
+        if not raw:
+            continue
+        capped = {}
+        total = Decimal("0")
+        for row in rows:
+            raw_discount = raw.get(row["variant"].id, Decimal("0"))
+            if raw_discount <= 0:
+                continue
+            available = max(Decimal("0"), row["gross"] - row["manual_discount"])
+            discount = min(quantize_money(raw_discount), available)
+            if discount > 0:
+                capped[row["variant"].id] = discount
+                total += discount
+        if total > best_total:
+            best = (promotion, capped)
+            best_total = total
+    return best
 
 
 def discount_ceiling(branch):
@@ -417,7 +528,7 @@ def create_sale(
 
     # Deux rejeux simultanés pouvaient dépasser le premier SELECT avant que le premier n'ait
     # créé sa vente. Le verrou de branche sérialise les encaissements et permet de revérifier
-    # la clé après l'attente ; `_next_number` réutilise le même verrou plus loin.
+    # la clé après l'attente ; la numérotation réutilise le même verrou plus loin.
     Branch.objects.select_for_update().get(pk=branch.pk)
     if idempotency_key:
         existing = Sale.objects.filter(idempotency_key=idempotency_key).first()
@@ -453,13 +564,8 @@ def create_sale(
     ):
         raise BusinessRuleViolation(f"Appliquer une remise demande la permission « {pc.DISCOUNT_APPLY} ».")
 
-    totals = Decimal("0")
+    rows = []
     subtotal = Decimal("0")
-    discount_total = Decimal("0")
-    tax_total = Decimal("0")
-    without_tax = Decimal("0")
-    worst_line_percent = Decimal("0.00")
-    computed = []
     for position, line in enumerate(lines):
         variant = variants[line["variant"]]
         product = variant.product
@@ -467,37 +573,70 @@ def create_sale(
         quantity = Decimal(line["quantity"])
         if quantity <= 0:
             raise BusinessRuleViolation(f"Quantité invalide pour {variant.sku}.")
-        gross, net_before_tax = _line_total(variant, quantity, line.get("discount_total") or 0)
-        base, tax = _tax_split(net_before_tax, tax_rate, includes_tax)
-        line_total = quantize_money(base + tax)
-        computed.append(
+        gross, net_after_manual = _line_total(variant, quantity, line.get("discount_total") or 0)
+        rows.append(
             {
                 "variant": variant,
+                "product": product,
                 "quantity": quantity,
                 "gross": gross,
-                "discount": quantize_money(gross - net_before_tax),
-                "net": base,
-                "tax": tax,
+                "manual_discount": quantize_money(gross - net_after_manual),
                 "tax_rate": tax_rate,
-                "line_total": line_total,
                 "position": position,
             }
         )
         subtotal += gross
-        discount_total += quantize_money(gross - net_before_tax)
-        worst_line_percent = max(worst_line_percent, _percent(gross - net_before_tax, gross))
+
+    promotion_result = best_promotion(branch.company, rows, subtotal, moment)
+    applied_promotion, promotion_discounts = promotion_result if promotion_result else (None, {})
+
+    totals = Decimal("0")
+    discount_total = Decimal("0")
+    manual_discount_total = Decimal("0")
+    promotion_discount_total = Decimal("0")
+    tax_total = Decimal("0")
+    without_tax = Decimal("0")
+    worst_line_percent = Decimal("0.00")
+    computed = []
+    for row in rows:
+        variant = row["variant"]
+        promotion_amount = quantize_money(promotion_discounts.get(variant.id, Decimal("0")))
+        discount = quantize_money(row["manual_discount"] + promotion_amount)
+        net_before_tax = quantize_money(row["gross"] - discount)
+        base, tax = _tax_split(net_before_tax, row["tax_rate"], includes_tax)
+        line_total = quantize_money(base + tax)
+        computed.append(
+            {
+                "variant": variant,
+                "quantity": row["quantity"],
+                "gross": row["gross"],
+                "manual_discount": row["manual_discount"],
+                "promotion": applied_promotion if promotion_amount > 0 else None,
+                "promotion_discount": promotion_amount,
+                "discount": discount,
+                "net": base,
+                "tax": tax,
+                "tax_rate": row["tax_rate"],
+                "line_total": line_total,
+                "position": row["position"],
+            }
+        )
+        discount_total += discount
+        manual_discount_total += row["manual_discount"]
+        promotion_discount_total += promotion_amount
+        worst_line_percent = max(worst_line_percent, _percent(row["manual_discount"], row["gross"]))
         tax_total += tax
         without_tax += base
         totals += line_total
 
-    applied_percent = max(worst_line_percent, _percent(discount_total, subtotal))
+    applied_percent = max(worst_line_percent, _percent(manual_discount_total, subtotal))
     ceiling = discount_ceiling(branch)
     approval = _take_approval(
         discount_approval,
         branch=branch,
         cashier=cashier,
         percent=applied_percent,
-        amount=quantize_money(discount_total),
+        amount=quantize_money(manual_discount_total),
         offline=source == Sale.Source.OFFLINE,
         ceiling=ceiling,
     )
@@ -535,6 +674,7 @@ def create_sale(
         verification_token=token,
         subtotal=quantize_money(subtotal),
         discount_total=quantize_money(discount_total),
+        promotion_discount=quantize_money(promotion_discount_total),
         loyalty_discount=quantize_money(loyalty_discount),
         tax_total=quantize_money(tax_total),
         total_without_tax=quantize_money(without_tax),
@@ -565,6 +705,8 @@ def create_sale(
             unit_price=quantize_money(variant.price),
             unit_cost=quantize_money(variant.cost),
             discount_total=row["discount"],
+            promotion=row["promotion"],
+            promotion_discount=row["promotion_discount"],
             tax_rate=row["tax_rate"],
             tax_amount=row["tax"],
             net_amount=row["net"],
@@ -580,6 +722,7 @@ def create_sale(
     if customer is not None:
         sale.points_earned = _accrue_points(sale, customer, branch=branch, created_by=cashier)
         sale.save(update_fields=["points_earned", "updated_at"])
+        refresh_customer_stats(customer.pk)
 
     record_audit(
         action=AuditAction.SALE,
@@ -609,11 +752,19 @@ def create_sale(
             model_name="Sale",
             object_id=sale.pk,
             reason=f"Remise {applied_percent}% sur {sale.number}"
-            + (f" — accordée par {approval.approver}" if approval else ""),
+            + (f" — accordée par {approval.approver}" if approval else "")
+            + (f" — promotion « {applied_promotion.name} »" if promotion_discount_total > 0 else ""),
             changes={
                 "sale": sale.number,
                 "subtotal": str(sale.subtotal),
                 "discount_total": str(sale.discount_total),
+                "manual_discount_total": str(quantize_money(manual_discount_total)),
+                "promotion_discount": str(quantize_money(promotion_discount_total)),
+                "promotion": (
+                    {"id": applied_promotion.pk, "name": applied_promotion.name}
+                    if applied_promotion is not None and promotion_discount_total > 0
+                    else None
+                ),
                 "percent": str(applied_percent),
                 "ceiling": str(ceiling),
                 "needs_approval": applied_percent > ceiling,
@@ -623,8 +774,10 @@ def create_sale(
                     {
                         "sku": row["variant"].sku,
                         "gross": str(row["gross"]),
+                        "manual_discount": str(row["manual_discount"]),
                         "discount": str(row["discount"]),
-                        "percent": str(_percent(row["discount"], row["gross"])),
+                        "promotion_discount": str(row["promotion_discount"]),
+                        "percent": str(_percent(row["manual_discount"], row["gross"])),
                     }
                     for row in computed
                     if row["discount"] > 0
@@ -1190,6 +1343,7 @@ def void_sale(sale, user, reason, *, request=None):
     sale.voided_at = timezone.now()
     sale.void_reason = void_reason
     sale.save(update_fields=["status", "voided_by", "voided_at", "void_reason", "updated_at"])
+    refresh_customer_stats(sale.customer_id)
 
     record_audit(
         action=AuditAction.SALE_VOID,
@@ -1279,7 +1433,7 @@ def create_return(
         company=sale.company,
         branch=sale.branch,
         sale=sale,
-        number=_next_number(sale.branch, "AV-", Return),
+        number=next_return_number(sale.branch),
         reason=reason.strip()[:255],
         restock=restock,
         refund_amount=quantize_money(amount_total) if refund else Decimal("0.00"),
@@ -1351,6 +1505,7 @@ def create_return(
     fully_returned = all(line.returnable_quantity <= 0 for line in sale.lines.all())
     sale.status = Sale.Status.RETURNED if fully_returned else Sale.Status.PARTIALLY_RETURNED
     sale.save(update_fields=["status", "updated_at"])
+    refresh_customer_stats(sale.customer_id)
 
     record_audit(
         action=AuditAction.RETURN,

@@ -6,7 +6,7 @@
     <link rel="apple-touch-icon" href="/icons/icon-180.png" />
     <link rel="manifest" href="/manifest.webmanifest" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#082B52" />
+    <meta name="theme-color" content="#03204B" />
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -17,46 +17,157 @@
     />
     <title>NetPharma+ — Gestion de la pharmacie</title>
     <style>
-      /* Écran de chargement statique : le temps que le bundle React s'exécute, la fenêtre serait
-         blanche. Retiré dès le premier rendu de la caisse (main.tsx), dans la même palette sobre. */
+      /* Écran de démarrage statique : le temps que le bundle React s'exécute, la fenêtre montrerait le
+         fond nu. Même intro que le composant Splash (src/components/Splash.tsx) : le N grandit sur le
+         bleu nuit de l'icône, le nom et le filet turquoise se dessinent. Retiré dès le premier rendu
+         de la caisse (main.tsx), qui reprend l'animation là où elle en est. */
+      @font-face {
+        font-family: 'Plex Splash';
+        font-weight: 600;
+        font-display: swap;
+        src: url('/fonts/ibm-plex-sans-600-latin.woff2') format('woff2');
+      }
       #demarrage {
         position: fixed;
         inset: 0;
+        z-index: 150;
         display: grid;
         place-items: center;
-        background: #f4f8fb;
-        color: #082b52;
-        font: 500 15px/1.4 'Segoe UI', system-ui, -apple-system, sans-serif;
-        text-align: center;
+        background: #03204b;
       }
-      #demarrage img {
-        height: 44px;
-        width: auto;
-        margin: 0 auto 10px;
+      #demarrage .splash-mark {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+      }
+      #demarrage .splash-icon {
+        width: 128px;
+        height: 128px;
+        animation: dem-icon-in 1000ms cubic-bezier(0.22, 0.61, 0.36, 1) both;
+      }
+      #demarrage .splash-icon-core {
+        width: 100%;
+        height: 100%;
+        animation: dem-breathe 2400ms ease-in-out 1000ms infinite;
+      }
+      #demarrage .splash-icon img {
         display: block;
+        width: 100%;
+        height: 100%;
       }
-      #demarrage .tourne {
-        display: inline-block;
-        width: 14px;
-        height: 14px;
-        margin-top: 14px;
-        border: 2px solid #cfe6ec;
-        border-top-color: #10b8c4;
-        border-radius: 50%;
-        animation: demarrage 900ms linear infinite;
+      #demarrage .splash-name {
+        margin-top: 6px;
+        font: 600 28px/1.2 'Plex Splash', 'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif;
+        letter-spacing: -0.01em;
+        color: #ffffff;
+        animation: dem-name-in 480ms cubic-bezier(0.2, 0.7, 0.2, 1) 900ms both;
       }
-      @keyframes demarrage {
+      #demarrage .splash-line {
+        position: relative;
+        overflow: hidden;
+        width: 104px;
+        height: 2px;
+        margin-top: 12px;
+        background: rgb(16 184 196 / 0.28);
+      }
+      #demarrage .splash-line-fill {
+        position: absolute;
+        inset: 0;
+        background: #10b8c4;
+        transform-origin: center;
+        animation: dem-line-draw 520ms cubic-bezier(0.22, 0.61, 0.36, 1) 1020ms both;
+      }
+      #demarrage .splash-line-sweep {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        left: 0;
+        width: 34px;
+        background: #a6eef2;
+        animation: dem-line-sweep 1900ms ease-in-out 1560ms infinite;
+      }
+      @keyframes dem-icon-in {
+        0% {
+          opacity: 0;
+          transform: translateY(14px) scale(0.34375);
+        }
+        25% {
+          opacity: 1;
+          transform: translateY(12px) scale(0.36);
+        }
+        100% {
+          opacity: 1;
+          transform: translateY(0) scale(1);
+        }
+      }
+      @keyframes dem-breathe {
+        0%,
+        100% {
+          transform: scale(1);
+        }
+        50% {
+          transform: scale(1.015);
+        }
+      }
+      @keyframes dem-name-in {
+        from {
+          opacity: 0;
+          transform: translateY(6px);
+        }
         to {
-          transform: rotate(360deg);
+          opacity: 1;
+          transform: translateY(0);
+        }
+      }
+      @keyframes dem-line-draw {
+        from {
+          transform: scaleX(0);
+        }
+        to {
+          transform: scaleX(1);
+        }
+      }
+      @keyframes dem-line-sweep {
+        0% {
+          opacity: 0;
+          transform: translateX(-36px);
+        }
+        15%,
+        85% {
+          opacity: 1;
+        }
+        100% {
+          opacity: 0;
+          transform: translateX(106px);
+        }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #demarrage .splash-icon,
+        #demarrage .splash-icon-core,
+        #demarrage .splash-name,
+        #demarrage .splash-line-fill,
+        #demarrage .splash-line-sweep {
+          animation: none;
+        }
+        #demarrage .splash-line-sweep {
+          display: none;
         }
       }
     </style>
   </head>
   <body>
-    <div id="demarrage">
-      <div>
-        <img src="/logo.png" alt="NetPharma+" />
-        <span class="tourne"></span>
+    <div id="demarrage" role="status" aria-label="NetPharma+ — démarrage">
+      <div class="splash-mark" aria-hidden="true">
+        <div class="splash-icon">
+          <div class="splash-icon-core">
+            <img src="/icons/icon-512.png" alt="" draggable="false" />
+          </div>
+        </div>
+        <div class="splash-name">NetPharma+</div>
+        <div class="splash-line">
+          <span class="splash-line-fill"></span>
+          <span class="splash-line-sweep"></span>
+        </div>
       </div>
     </div>
     <div id="root"></div>

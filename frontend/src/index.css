@@ -161,6 +161,147 @@ body {
   animation: spin-slow 900ms linear infinite;
 }
 
+/* Écran de démarrage : le N grandit au centre du bleu nuit, le nom et un filet turquoise se dessinent,
+   puis l'icône respire et le filet balaie tant que la caisse charge. `--splash-shift` négatif reprend
+   l'intro commencée par l'écran statique de index.html. Fond #03204b = fond de l'icône, sans bord. */
+@keyframes splash-icon-in {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.34375);
+  }
+  25% {
+    opacity: 1;
+    transform: translateY(12px) scale(0.36);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes splash-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.015);
+  }
+}
+@keyframes splash-name-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes splash-line-draw {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+@keyframes splash-line-sweep {
+  0% {
+    opacity: 0;
+    transform: translateX(-36px);
+  }
+  15%,
+  85% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(106px);
+  }
+}
+
+.splash {
+  position: fixed;
+  inset: 0;
+  z-index: 150;
+  display: grid;
+  place-items: center;
+  background: #03204b;
+  opacity: 1;
+  transition: opacity 280ms ease;
+}
+.splash--leaving {
+  opacity: 0;
+  pointer-events: none;
+}
+.splash-mark {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.splash-icon {
+  width: 128px;
+  height: 128px;
+  animation: splash-icon-in 1000ms cubic-bezier(0.22, 0.61, 0.36, 1) var(--splash-shift, 0ms) both;
+  will-change: transform, opacity;
+}
+.splash-icon-core {
+  width: 100%;
+  height: 100%;
+  animation: splash-breathe 2400ms ease-in-out calc(var(--splash-shift, 0ms) + 1000ms) infinite;
+}
+.splash-icon img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.splash-name {
+  margin-top: 6px;
+  font-family: var(--font-sans);
+  font-weight: 600;
+  font-size: 28px;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  color: #ffffff;
+  animation: splash-name-in 480ms cubic-bezier(0.2, 0.7, 0.2, 1) calc(var(--splash-shift, 0ms) + 900ms) both;
+}
+.splash-line {
+  position: relative;
+  overflow: hidden;
+  width: 104px;
+  height: 2px;
+  margin-top: 12px;
+  background: rgb(16 184 196 / 0.28);
+}
+.splash-line-fill {
+  position: absolute;
+  inset: 0;
+  background: #10b8c4;
+  transform-origin: center;
+  animation: splash-line-draw 520ms cubic-bezier(0.22, 0.61, 0.36, 1) calc(var(--splash-shift, 0ms) + 1020ms) both;
+}
+.splash-line-sweep {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 34px;
+  background: #a6eef2;
+  animation: splash-line-sweep 1900ms ease-in-out calc(var(--splash-shift, 0ms) + 1560ms) infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .splash-icon,
+  .splash-icon-core,
+  .splash-name,
+  .splash-line-fill,
+  .splash-line-sweep {
+    animation: none;
+  }
+  .splash-line-sweep {
+    display: none;
+  }
+}
+
 /* Impression des factures : #root est masqué, seul le portail #print-root (monté sur <body>) est imprimé. */
 
 @media print {

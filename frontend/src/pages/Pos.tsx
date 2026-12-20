@@ -1,17 +1,20 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Badge, Button, Empty, ErrorState, Field, Icon, Input, Modal, Select, Skeleton, cx, icons } from '../components/ui'
 import { useApp } from '../components/AppShell'
 import { InvoiceDocument, InvoicePrintOverlay } from '../components/Invoice'
 import { CompanyIdentity } from '../components/CompanyIdentity'
 import { ApiError } from '../api/client'
-import { cash, customers as customersApi, platform, products, purchases, sales } from '../api/resources'
+import { cash, customers as customersApi, platform, products, promotions as promotionsApi, purchases, sales } from '../api/resources'
 import type { DiscountApproval } from '../api/resources'
-import type { CashRegister, CashSession, Customer, PendingBasket, ProductVariant, Proforma, ProformaDocument as ProformaDoc, Sale, SaleTicket } from '../api/types'
+import type { CashRegister, CashSession, Customer, EquivalentItem, PendingBasket, PosCatalogItem, ProductVariant, Proforma, ProformaDocument as ProformaDoc, Sale, SaleTicket } from '../api/types'
 import { useAsync, useMutation } from '../api/useAsync'
 import { CURRENCY, dateTimeLabel, money, moneyOf, num, plural, qty, qtyOf } from '../lib/format'
 import { mediaUrl } from '../lib/media'
+import { escPosSupported, printEscPos } from '../lib/printer'
+import { computePromotion } from '../lib/promotions'
 import { unitShort } from '../lib/units'
+import { PosCatalog, StockBadge, type Item } from './PosCatalog'
 
 /** Reflet de `LOYALTY_POINT_VALUE` côté `sales/services.py` : sert à l'estimation pré-encaissement uniquement. */
 const POINT_VALUE = 10
@@ -22,22 +25,7 @@ const CART_MAX = 720
 const CART_DEFAULT = 420
 const clampCart = (width: number) => Math.min(CART_MAX, Math.max(CART_MIN, width))
 
-type Item = {
-  variant: ProductVariant
-  name: string
-  sku: string
-  barcode: string
-  price: number
-  stock: number | null
-  /** Disponibilité sans la quantité exacte (caissier) : rupture, en stock ou stock non suivi. */
-  stockState: 'untracked' | 'in' | 'out' | null
-  minStock: number
-  unit: string
-  category: number | null
-  image: string
-}
-
-type CartLine = { variantId: number; name: string; sku: string; price: number; quantity: number; discount: number; stock: number | null; unit: string }
+type CartLine = { variantId: number; name: string; sku: string; price: number; quantity: number; discount: number; stock: number | null; unit: string; weighted: boolean }
 
 type Part = {
   id: number
@@ -78,62 +66,8 @@ const OPERATORS = [
 
 const operatorLabel = (key?: string) => (key ? OPERATORS.find((o) => o.key === key)?.label ?? key : '')
 
-/** Colonnes redimensionnables de la liste produits (largeurs mémorisées dans le navigateur). */
-type ColKey = 'sku' | 'name' | 'category' | 'stock' | 'price'
-const COL_MIN: Record<ColKey, number> = { sku: 60, name: 120, category: 60, stock: 60, price: 70 }
-const COL_DEFAULT: Record<ColKey, number> = { sku: 110, name: 320, category: 130, stock: 90, price: 110 }
-
-function loadColWidths(): Record<ColKey, number> {
-  const base = { ...COL_DEFAULT }
-  try {
-    const saved = JSON.parse(localStorage.getItem('pos.colWidths') ?? '{}') as Partial<Record<ColKey, number>>
-    for (const key of Object.keys(base) as ColKey[]) {
-      const width = Number(saved[key])
-      if (width > 0) base[key] = Math.max(COL_MIN[key], Math.round(width))
-    }
-  } catch {
-    // stockage illisible : largeurs par défaut
-  }
-  return base
-}
-
-type ColFilters = { sku: string; name: string; category: string; stock: string; price: string }
-const EMPTY_FILTERS: ColFilters = { sku: '', name: '', category: '', stock: '', price: '' }
-
-/** Filtre numérique façon tableur : « 5 », « =5 », « >5 », « >=5 », « <5 », « <=5 ». */
-function matchNumberFilter(value: number | null, raw: string): boolean {
-  const text = raw.trim().replace(',', '.')
-  if (!text) return true
-  if (value === null || !Number.isFinite(value)) return false
-  const match = text.match(/^(>=|<=|>|<|=)?\s*(-?\d+(?:\.\d+)?)$/)
-  if (!match) return true
-  const target = Number(match[2])
-  switch (match[1]) {
-    case '>':
-      return value > target
-    case '>=':
-      return value >= target
-    case '<':
-      return value < target
-    case '<=':
-      return value <= target
-    default:
-      return Math.abs(value - target) < 1e-9
-  }
-}
-
-const filterInput =
-  'h-6 w-full min-w-0 border border-teal-600/50 bg-white px-1 text-[11px] font-medium text-slate-800 placeholder:text-slate-400 focus:border-teal-300 focus:outline-none dark:bg-slate-800 dark:text-slate-100'
-
-/** Navigation clavier de proche en proche dans le catalogue (lignes ou vignettes). */
-function movePosFocus(current: HTMLElement, delta: number) {
-  const scope = current.closest('[data-pos-catalog]')
-  if (!scope) return
-  const items = Array.from(scope.querySelectorAll<HTMLElement>('[data-pos-item]'))
-  const index = items.indexOf(current)
-  const next = items[index + delta]
-  if (next) next.focus()
-}
+const EMPTY_ITEMS: Item[] = []
+const EMPTY_CATS: { id: number; name: string }[] = []
 
 export default function Pos() {
   const { branch, user, net, can, server } = useApp()
@@ -143,8 +77,6 @@ export default function Pos() {
   // croire au ticket qu'il est enregistré. La caisse s'arrête avant d'encaisser.
   const foreignServer = Boolean(server && server.reachable && !server.ours)
   const navigate = useNavigate()
-  const [cat, setCat] = useState<number | 'all'>('all')
-  const [query, setQuery] = useState('')
   const [lines, setLines] = useState<CartLine[]>([])
   const [customerId, setCustomerId] = useState<number | 'none'>('none')
   const [points, setPoints] = useState(0)
@@ -159,44 +91,24 @@ export default function Pos() {
   const [proformaLabel, setProformaLabel] = useState('')
   const [proformaOpen, setProformaOpen] = useState(false)
   const [notice, setNotice] = useState('')
-  const [view, setView] = useState<'grid' | 'list'>('list')
   const [quickClientOpen, setQuickClientOpen] = useState(false)
   const [cartW, setCartW] = useState(() => {
     const saved = Number(localStorage.getItem('pos.cartWidth'))
     return saved > 0 ? clampCart(saved) : CART_DEFAULT
   })
   const resizeDrag = useRef<{ startX: number; startW: number; width: number } | null>(null)
+  const pickRef = useRef<(item: Item) => void>(() => {})
+  const handlePick = useCallback((item: Item) => pickRef.current(item), [])
   const [selectedVariantId, setSelectedVariantId] = useState<number | null>(null)
   const [ruptureFor, setRuptureFor] = useState<Item | null>(null)
-  const [colWidths, setColWidths] = useState<Record<ColKey, number>>(loadColWidths)
-  const colDrag = useRef<{ key: ColKey; startX: number; startW: number; width: number } | null>(null)
-  const [filters, setFilters] = useState<ColFilters>(EMPTY_FILTERS)
+  const [weightFor, setWeightFor] = useState<Item | null>(null)
+  const [equivalentsFor, setEquivalentsFor] = useState<Item | null>(null)
   const [proformaPrint, setProformaPrint] = useState<ProformaDoc | null>(null)
 
   const catalog = useAsync(
     async () => {
-      const [cats, prods] = await Promise.all([products.categories(), products.list({ status: 'active' })])
-      const items: Item[] = []
-      for (const p of prods) {
-        for (const v of p.variants) {
-          items.push({
-            variant: v,
-            name: `${p.name}${v.name && v.name !== p.name ? ` · ${v.name}` : ''}`,
-            sku: v.sku,
-            barcode: v.barcode,
-            price: num(v.price),
-            stock: p.track_stock ? (v.stock === null ? null : num(v.stock)) : null,
-            stockState: !p.track_stock
-              ? 'untracked'
-              : v.stock_state ?? (v.stock === null ? null : num(v.stock) > 0 ? 'in' : 'out'),
-            minStock: num(v.min_stock || p.min_stock),
-            unit: p.base_unit,
-            category: v.category ?? p.category,
-            image: p.image_urls[0] ?? '',
-          })
-        }
-      }
-      return { cats, items }
+      const [cats, pos] = await Promise.all([products.categories(), products.posCatalog()])
+      return { cats, items: pos.results.map(rowToItem) }
     },
     [branch?.id],
     Boolean(branch),
@@ -246,56 +158,48 @@ export default function Pos() {
   const parked = useAsync(() => sales.baskets({ status: 'open' }), [branch?.id])
   const proformas = useAsync(() => sales.proformas({ status: 'open', ordering: '-created_at' }), [branch?.id])
   const rules = useAsync(() => platform.posRules(), [branch?.id], Boolean(branch))
+  const activePromos = useAsync(async () => (await promotionsApi.active()).results, [branch?.id], Boolean(branch))
 
   const customer = customerId === 'none' ? undefined : clientList.data?.find((c) => c.id === customerId)
-  const categoryNames = useMemo(
-    () => new Map((catalog.data?.cats ?? []).map((c) => [c.id, c.name])),
+  const itemsByVariant = useMemo(
+    () => new Map((catalog.data?.items ?? []).map((i) => [i.variant.id, i])),
     [catalog.data],
   )
-  const catCounts = useMemo(() => {
-    const counts = new Map<number, number>()
-    for (const item of catalog.data?.items ?? []) {
-      if (item.category !== null) counts.set(item.category, (counts.get(item.category) ?? 0) + 1)
+  const selectedItem = selectedVariantId === null ? null : (itemsByVariant.get(selectedVariantId) ?? null)
+  const openScan = useCallback(() => setScanOpen(true), [])
+  const openHold = useCallback(() => setHoldOpen(true), [])
+  const openProforma = useCallback(() => setProformaOpen(true), [])
+  const openEquivalents = useCallback(() => {
+    if (!selectedItem) {
+      setNotice('Sélectionnez un produit dans le catalogue (clic ou flèches) puis Ctrl+F pour voir ses produits en relation.')
+      return
     }
-    return counts
-  }, [catalog.data])
-
-  const list = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    return (catalog.data?.items ?? [])
-      .filter((i) => (cat === 'all' ? true : i.category === cat))
-      .filter((i) => (!q ? true : i.name.toLowerCase().includes(q) || i.sku.toLowerCase().includes(q) || i.barcode.includes(q)))
-  }, [catalog.data, cat, query])
-
-  const filtersActive = Object.values(filters).some((v) => v.trim() !== '')
-  const tableList = useMemo(() => {
-    if (!filtersActive) return list
-    const fSku = filters.sku.trim().toLowerCase()
-    const fName = filters.name.trim().toLowerCase()
-    const fCat = filters.category.trim().toLowerCase()
-    return list.filter((i) => {
-      if (fSku && !i.sku.toLowerCase().includes(fSku)) return false
-      if (fName && !`${i.name} ${i.barcode}`.toLowerCase().includes(fName)) return false
-      if (fCat) {
-        const label = (i.category === null ? '—' : categoryNames.get(i.category) ?? '—').toLowerCase()
-        if (!label.includes(fCat)) return false
-      }
-      if (showStockQty && !matchNumberFilter(i.stock, filters.stock)) return false
-      if (!matchNumberFilter(i.price, filters.price)) return false
-      return true
-    })
-  }, [list, filters, filtersActive, categoryNames, showStockQty])
-  const visibleList = view === 'list' ? tableList : list
-  const selectedItem = useMemo(
-    () => (catalog.data?.items ?? []).find((i) => i.variant.id === selectedVariantId) ?? null,
-    [catalog.data, selectedVariantId],
-  )
-  const colTotal = 36 + 44 + (Object.keys(COL_MIN) as ColKey[]).reduce((s, key) => s + colWidths[key], 0)
+    setEquivalentsFor(selectedItem)
+  }, [selectedItem])
 
   const gross = lines.reduce((s, l) => s + l.price * l.quantity, 0)
   const discounts = lines.reduce((s, l) => s + l.discount, 0)
-  const loyaltyValue = Math.min(POINT_VALUE * points, Math.max(0, gross - discounts - 1))
-  const total = Math.max(0, gross - discounts - loyaltyValue)
+  // Estimation locale de la promotion automatique : le serveur reste seul juge à l'encaissement.
+  const promoLines = useMemo(() => {
+    return lines.map((l) => {
+      const item = itemsByVariant.get(l.variantId)
+      return {
+        variantId: l.variantId,
+        productId: item?.productId ?? null,
+        categoryId: item?.category ?? null,
+        quantity: l.quantity,
+        price: l.price,
+        manualDiscount: l.discount,
+      }
+    })
+  }, [lines, itemsByVariant])
+  const promo = useMemo(
+    () => computePromotion(activePromos.data ?? [], promoLines),
+    [activePromos.data, promoLines],
+  )
+  const promoDiscount = promo.total
+  const loyaltyValue = Math.min(POINT_VALUE * points, Math.max(0, gross - discounts - promoDiscount - 1))
+  const total = Math.max(0, gross - discounts - promoDiscount - loyaltyValue)
 
   // Le serveur applique son propre plafond : le pourcentage qui compte est le plus sévère
   // entre la ligne la plus remise et le ticket entier.
@@ -317,7 +221,8 @@ export default function Pos() {
 
   function push(item: Item, quantity = 1) {
     const inCart = lines.find((l) => l.variantId === item.variant.id)?.quantity ?? 0
-    if (item.stock !== null && inCart + quantity > item.stock) {
+    // Services et produits sans suivi de stock : jamais bloqués par une rupture ou un compteur.
+    if (item.trackStock && item.stock !== null && inCart + quantity > item.stock) {
       const enough = can('stock.allow_negative')
       setNotice(
         enough
@@ -325,7 +230,7 @@ export default function Pos() {
           : `Stock insuffisant : ${qtyOf(item.stock)} ${unitShort(item.unit)} en stock en caisse pour « ${item.name} ».`,
       )
       if (!enough) return
-    } else if (item.stock === null && item.stockState === 'out') {
+    } else if (item.trackStock && item.stock === null && item.stockState === 'out') {
       const enough = can('stock.allow_negative')
       setNotice(
         enough
@@ -351,16 +256,51 @@ export default function Pos() {
               discount: 0,
               stock: item.stock,
               unit: item.unit,
+              weighted: item.isWeighted,
             },
           ]
     })
+  }
+
+  /**
+   * Au clic sur un produit : en rupture, la fenêtre des produits en relation s'ouvre pour
+   * proposer un équivalent disponible ; une vente au poids demande d'abord la quantité.
+   */
+  function pick(item: Item) {
+    if (item.trackStock && (item.stockState === 'out' || (item.stock !== null && item.stock <= 0))) {
+      setSelectedVariantId(item.variant.id)
+      setEquivalentsFor(item)
+      return
+    }
+    if (item.isWeighted) {
+      setWeightFor(item)
+      return
+    }
+    push(item)
+  }
+  useEffect(() => {
+    pickRef.current = pick
+  })
+
+  /** Ajoute au panier un produit proposé dans la fenêtre des équivalents. */
+  function addEquivalent(item: Item, forName: string) {
+    setEquivalentsFor(null)
+    if (item.isWeighted) {
+      setWeightFor(item)
+      return
+    }
+    push(item)
+    const unavailable =
+      item.trackStock &&
+      ((item.stock !== null && item.stock <= 0) || (item.stock === null && item.stockState === 'out'))
+    if (!unavailable) setNotice(`« ${item.name} » ajouté au panier à la place de « ${forName} ».`)
   }
 
   function change(id: number, delta: number) {
     setLines((prev) =>
       prev.flatMap((l) => {
         if (l.variantId !== id) return [l]
-        const next = l.quantity + delta
+        const next = Math.round((l.quantity + delta) * 1000) / 1000
         return next <= 0 ? [] : [{ ...l, quantity: next }]
       }),
     )
@@ -400,49 +340,38 @@ export default function Pos() {
     localStorage.setItem('pos.cartWidth', String(drag.width))
   }
 
-  function startColResize(event: React.PointerEvent<HTMLSpanElement>, key: ColKey) {
-    event.preventDefault()
-    event.stopPropagation()
-    colDrag.current = { key, startX: event.clientX, startW: colWidths[key], width: colWidths[key] }
-    event.currentTarget.setPointerCapture(event.pointerId)
-    document.body.style.userSelect = 'none'
-    document.body.style.cursor = 'col-resize'
-  }
-
-  function moveColResize(event: React.PointerEvent<HTMLSpanElement>) {
-    const drag = colDrag.current
-    if (!drag) return
-    drag.width = Math.max(COL_MIN[drag.key], Math.round(drag.startW + event.clientX - drag.startX))
-    setColWidths((prev) => ({ ...prev, [drag.key]: drag.width }))
-  }
-
-  function endColResize() {
-    const drag = colDrag.current
-    if (!drag) return
-    colDrag.current = null
-    document.body.style.userSelect = ''
-    document.body.style.cursor = ''
-    setColWidths((prev) => {
-      localStorage.setItem('pos.colWidths', JSON.stringify(prev))
-      return prev
-    })
-  }
-
-  // Ctrl+R sur le produit sélectionné : noter une rupture demandée au comptoir. F8 : passer à l'encaissement.
+  // Alt+R : noter une rupture demandée au comptoir. Ctrl+F : produits en relation. F8 : encaisser.
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
-      if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'r') {
-        const modalOpen =
-          payOpen || scanOpen || holdOpen || discountOpen || proformaOpen || quickClientOpen || Boolean(ticketOf) ||
-          Boolean(tillMode) || Boolean(ruptureFor) || Boolean(proformaPrint)
-        if (modalOpen || !selectedItem) return
+      const modalOpen =
+        payOpen || scanOpen || holdOpen || discountOpen || proformaOpen || quickClientOpen || Boolean(ticketOf) ||
+        Boolean(tillMode) || Boolean(ruptureFor) || Boolean(weightFor) || Boolean(proformaPrint) ||
+        Boolean(equivalentsFor)
+      const ctrl = (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey
+      const alt = event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
+      if (alt && (event.code === 'KeyR' || event.key.toLowerCase() === 'r')) {
+        if (modalOpen) return
         event.preventDefault()
+        if (!selectedItem) {
+          setNotice('Sélectionnez un produit dans le catalogue (clic ou flèches) puis Alt+R pour signaler une rupture.')
+          return
+        }
         setRuptureFor(selectedItem)
+        return
+      }
+      if (ctrl && event.key.toLowerCase() === 'f') {
+        if (modalOpen) return
+        event.preventDefault()
+        if (!selectedItem) {
+          setNotice('Sélectionnez un produit dans le catalogue (clic ou flèches) puis Ctrl+F pour voir ses produits en relation.')
+          return
+        }
+        setEquivalentsFor(selectedItem)
         return
       }
       if (event.key === 'F8') {
         event.preventDefault()
-        if (payOpen || ruptureFor || proformaPrint) return
+        if (payOpen || ruptureFor || proformaPrint || equivalentsFor) return
         if (lines.length && can('sale.create') && approvalCovers && !foreignServer) setPayOpen(true)
       }
     }
@@ -526,426 +455,26 @@ export default function Pos() {
       style={{ '--cart-w': `${cartW}px` } as React.CSSProperties}
     >
       {/* Catalogue */}
-      <section className="flex min-h-0 min-w-0 flex-col gap-3 min-[1200px]:order-2" data-pos-catalog>
-        <div className="sticky top-0 z-20 -mx-1 shrink-0 space-y-2 border-b border-slate-200 bg-paper/95 px-1 pb-2 pt-1 backdrop-blur min-[1200px]:static min-[1200px]:z-auto dark:border-white/10 dark:bg-slate-950/95">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative min-w-[220px] flex-1">
-              <Icon path={icons.search} className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <Input
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Rechercher un produit, un SKU, un code-barres…"
-                className="pl-10"
-                data-shortcut-search
-                data-enter-ignore
-              />
-            </div>
-            <div className="flex overflow-hidden border border-slate-300 dark:border-white/15" role="group" aria-label="Affichage du catalogue">
-              <button
-                type="button"
-                title="Vue grille — vignettes"
-                onClick={() => setView('grid')}
-                className={cx(
-                  'grid h-11 w-11 place-items-center transition',
-                  view === 'grid' ? 'bg-teal-800 text-white' : 'bg-white text-slate-500 hover:bg-slate-50 dark:bg-white/5 dark:text-slate-300 dark:hover:bg-white/10',
-                )}
-              >
-                <Icon path={icons.grid} className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                title="Vue liste compacte — tableau dense"
-                onClick={() => setView('list')}
-                className={cx(
-                  'grid h-11 w-11 place-items-center transition',
-                  view === 'list' ? 'bg-teal-800 text-white' : 'bg-white text-slate-500 hover:bg-slate-50 dark:bg-white/5 dark:text-slate-300 dark:hover:bg-white/10',
-                )}
-              >
-                <Icon path={icons.list} className="h-4 w-4" />
-              </button>
-            </div>
-            <Button variant="outline" icon={<Icon path={icons.scan} className="h-4 w-4" />} onClick={() => setScanOpen(true)}>
-              Scanner
-            </Button>
-            <Button
-              variant="outline"
-              icon={<Icon path={icons.clock} className="h-4 w-4" />}
-              onClick={() => setHoldOpen(true)}
-            >
-              En attente{parked.data?.length ? ` (${parked.data.length})` : ''}
-            </Button>
-            <Button
-              variant="outline"
-              icon={<Icon path={icons.receipt} className="h-4 w-4" />}
-              onClick={() => setProformaOpen(true)}
-            >
-              Proforma{proformas.data?.length ? ` (${proformas.data.length})` : ''}
-            </Button>
-            <span
-              className="hidden text-[10px] font-semibold leading-tight text-slate-400 xl:inline"
-              title="Sélectionnez un produit (flèches ou clic) puis Ctrl+R pour signaler une rupture. F8 ouvre l’encaissement."
-            >
-              Ctrl+R rupture · F8 encaisser
-            </span>
-          </div>
-          {catalog.data && (
-            <div className="flex flex-wrap items-center gap-2">
-              <label
-                htmlFor="pos-category"
-                className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400"
-              >
-                Rayon
-              </label>
-              <Select
-                id="pos-category"
-                value={cat === 'all' ? 'all' : String(cat)}
-                onChange={(e) => setCat(e.target.value === 'all' ? 'all' : Number(e.target.value))}
-                className="h-9 w-auto min-w-[220px] py-1 text-xs"
-              >
-                <option value="all">Tous les rayons ({catalog.data.items.length})</option>
-                {catalog.data.cats.map((c) => {
-                  const count = catCounts.get(c.id) ?? 0
-                  if (!count) return null
-                  return (
-                    <option key={c.id} value={c.id}>
-                      {c.name} ({count})
-                    </option>
-                  )
-                })}
-              </Select>
-            </div>
-          )}
-        </div>
-
-        {catalog.error ? (
-          <div className="border border-slate-200 bg-white dark:border-white/10 dark:bg-slate-900">
-            <ErrorState message={catalog.error} onRetry={catalog.refetch} />
-          </div>
-        ) : catalog.loading && !catalog.data ? (
-          <div className="border border-slate-200 bg-white dark:border-white/10 dark:bg-slate-900">
-            <Skeleton rows={8} />
-          </div>
-        ) : (
-          <>
-            {notice && (
-              <p className="shake flex items-start gap-2 border border-amber-300/70 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/15 dark:text-amber-200">
-                <Icon path={icons.alert} className="mt-0.5 h-4 w-4 shrink-0" />
-                {notice}
-              </p>
-            )}
-
-            {visibleList.length === 0 ? (
-              <div className="border border-dashed border-slate-300 py-16 text-center dark:border-white/15">
-                <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">Aucun produit trouvé</p>
-                <p className="mt-1 text-xs text-slate-500">
-                  {catalog.data?.items.length
-                    ? filtersActive && view === 'list'
-                      ? 'Aucun produit ne correspond aux filtres de colonnes.'
-                      : 'Modifiez la recherche ou changez de catégorie.'
-                    : `Aucune variante active vendable sur ${branch.name}.`}
-                </p>
-                {filtersActive && view === 'list' && (
-                  <Button size="sm" variant="secondary" className="mt-3" onClick={() => setFilters(EMPTY_FILTERS)}>
-                    Effacer les filtres
-                  </Button>
-                )}
-              </div>
-            ) : view === 'grid' ? (
-              <div className="grid auto-rows-max grid-cols-2 gap-3 sm:grid-cols-3 min-[1200px]:min-h-0 min-[1200px]:flex-1 min-[1200px]:content-start min-[1200px]:overflow-y-auto 2xl:grid-cols-4">
-                {list.map((p) => (
-                  <button
-                    key={p.variant.id}
-                    data-pos-item
-                    data-variant-id={p.variant.id}
-                    onClick={() => {
-                      setSelectedVariantId(p.variant.id)
-                      push(p)
-                    }}
-                    onFocus={() => setSelectedVariantId(p.variant.id)}
-                    onMouseEnter={() => setSelectedVariantId(p.variant.id)}
-                    onKeyDown={(event) => {
-                      if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-                        event.preventDefault()
-                        movePosFocus(event.currentTarget, event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : -1)
-                      }
-                    }}
-                    title="Entrée : ajouter au panier · Ctrl+R : signaler une rupture"
-                    className={cx(
-                      'touch-btn flex flex-col items-start gap-1 border bg-white p-3 text-left transition hover:border-teal-600 active:scale-[0.98]',
-                      'border-slate-200 dark:border-white/10 dark:bg-slate-900',
-                      p.stock === 0 && 'opacity-60',
-                      p.stockState === 'out' && 'opacity-60',
-                      selectedVariantId === p.variant.id && 'ring-1 ring-inset ring-teal-600 dark:ring-teal-400',
-                    )}
-                  >
-                    <div className="flex w-full items-start justify-between">
-                      {p.image ? (
-                        <img src={mediaUrl(p.image)} alt="" className="h-9 w-9 rounded-xl object-cover" />
-                      ) : (
-                        <span className="grid h-9 w-9 place-items-center rounded-xl bg-slate-100 text-slate-400 dark:bg-white/10">
-                          <Icon path={icons.box} className="h-5 w-5" />
-                        </span>
-                      )}
-                      <StockBadge item={p} showQty={showStockQty} />
-                    </div>
-                    <p className="mt-1 line-clamp-2 text-[13px] font-bold leading-tight text-slate-800 dark:text-slate-100">
-                      {p.name}
-                    </p>
-                    <p className="text-[11px] text-slate-400">{p.sku}</p>
-                    <div className="mt-1 flex w-full items-end justify-between">
-                      <span className="text-base font-extrabold text-teal-800 dark:text-teal-300">{money(p.price)}</span>
-                      <span className="text-[11px] text-slate-500">
-                        {showStockQty
-                          ? p.stock === null
-                            ? '—'
-                            : `${qty(p.stock)} ${unitShort(p.unit)}`
-                          : p.stockState === 'out'
-                            ? 'Rupture'
-                            : p.stockState === 'in'
-                              ? 'En stock'
-                              : '—'}
-                      </span>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <div className="max-h-[calc(100vh-8.5rem)] min-h-[320px] overflow-auto border border-slate-300 bg-white min-[1200px]:max-h-none min-[1200px]:min-h-0 min-[1200px]:flex-1 dark:border-white/10 dark:bg-slate-900">
-                <table className="w-full table-fixed border-collapse text-left">
-                  <colgroup>
-                    <col style={{ width: `${(36 / colTotal) * 100}%` }} />
-                    {(['sku', 'name', 'category', 'stock', 'price'] as ColKey[]).map((key) => (
-                      <col key={key} style={{ width: `${(colWidths[key] / colTotal) * 100}%` }} />
-                    ))}
-                    <col style={{ width: `${(44 / colTotal) * 100}%` }} />
-                  </colgroup>
-                  <thead className="sticky top-0 z-10 text-[10px] font-semibold uppercase tracking-[0.07em] text-teal-50">
-                    <tr className="bg-teal-800 dark:bg-teal-900">
-                      <th className="border-b border-teal-950/40 bg-teal-800 px-2 py-1.5 text-center dark:bg-teal-900">#</th>
-                      <th className="relative border-b border-l border-teal-950/40 bg-teal-800 px-2 py-1.5 dark:bg-teal-900">
-                        Code produit
-                        <span
-                          role="separator"
-                          aria-orientation="vertical"
-                          title="Glisser pour élargir ou rétrécir la colonne"
-                          onPointerDown={(event) => startColResize(event, 'sku')}
-                          onPointerMove={moveColResize}
-                          onPointerUp={endColResize}
-                          onPointerCancel={endColResize}
-                          className="absolute right-0 top-0 z-10 h-full w-1.5 cursor-col-resize touch-none hover:bg-teal-400/70"
-                        />
-                      </th>
-                      <th className="relative border-b border-l border-teal-950/40 bg-teal-800 px-2 py-1.5 dark:bg-teal-900">
-                        Produit
-                        <span
-                          role="separator"
-                          aria-orientation="vertical"
-                          title="Glisser pour élargir ou rétrécir la colonne"
-                          onPointerDown={(event) => startColResize(event, 'name')}
-                          onPointerMove={moveColResize}
-                          onPointerUp={endColResize}
-                          onPointerCancel={endColResize}
-                          className="absolute right-0 top-0 z-10 h-full w-1.5 cursor-col-resize touch-none hover:bg-teal-400/70"
-                        />
-                      </th>
-                      <th className="relative border-b border-l border-teal-950/40 bg-teal-800 px-2 py-1.5 dark:bg-teal-900">
-                        Catégorie
-                        <span
-                          role="separator"
-                          aria-orientation="vertical"
-                          title="Glisser pour élargir ou rétrécir la colonne"
-                          onPointerDown={(event) => startColResize(event, 'category')}
-                          onPointerMove={moveColResize}
-                          onPointerUp={endColResize}
-                          onPointerCancel={endColResize}
-                          className="absolute right-0 top-0 z-10 h-full w-1.5 cursor-col-resize touch-none hover:bg-teal-400/70"
-                        />
-                      </th>
-                      <th className="relative border-b border-l border-teal-950/40 bg-teal-800 px-2 py-1.5 text-right dark:bg-teal-900">
-                        Stock
-                        <span
-                          role="separator"
-                          aria-orientation="vertical"
-                          title="Glisser pour élargir ou rétrécir la colonne"
-                          onPointerDown={(event) => startColResize(event, 'stock')}
-                          onPointerMove={moveColResize}
-                          onPointerUp={endColResize}
-                          onPointerCancel={endColResize}
-                          className="absolute right-0 top-0 z-10 h-full w-1.5 cursor-col-resize touch-none hover:bg-teal-400/70"
-                        />
-                      </th>
-                      <th className="relative border-b border-l border-teal-950/40 bg-teal-800 px-2 py-1.5 text-right dark:bg-teal-900">
-                        Prix de vente
-                        <span
-                          role="separator"
-                          aria-orientation="vertical"
-                          title="Glisser pour élargir ou rétrécir la colonne"
-                          onPointerDown={(event) => startColResize(event, 'price')}
-                          onPointerMove={moveColResize}
-                          onPointerUp={endColResize}
-                          onPointerCancel={endColResize}
-                          className="absolute right-0 top-0 z-10 h-full w-1.5 cursor-col-resize touch-none hover:bg-teal-400/70"
-                        />
-                      </th>
-                      <th className="border-b border-l border-teal-950/40 bg-teal-800 px-2 py-1.5 text-center dark:bg-teal-900">+</th>
-                    </tr>
-                    <tr className="bg-teal-800 normal-case tracking-normal dark:bg-teal-900">
-                      <th className="border-b border-teal-950/40 bg-teal-800 dark:bg-teal-900" />
-                      <th className="border-b border-l border-teal-950/40 bg-teal-800 px-1 py-1 dark:bg-teal-900">
-                        <input
-                          value={filters.sku}
-                          onChange={(e) => setFilters((f) => ({ ...f, sku: e.target.value }))}
-                          placeholder="Filtrer…"
-                          aria-label="Filtrer par code produit"
-                          data-enter-ignore
-                          className={filterInput}
-                        />
-                      </th>
-                      <th className="border-b border-l border-teal-950/40 bg-teal-800 px-1 py-1 dark:bg-teal-900">
-                        <input
-                          value={filters.name}
-                          onChange={(e) => setFilters((f) => ({ ...f, name: e.target.value }))}
-                          placeholder="Filtrer…"
-                          aria-label="Filtrer par produit ou code-barres"
-                          data-enter-ignore
-                          className={filterInput}
-                        />
-                      </th>
-                      <th className="border-b border-l border-teal-950/40 bg-teal-800 px-1 py-1 dark:bg-teal-900">
-                        <input
-                          value={filters.category}
-                          onChange={(e) => setFilters((f) => ({ ...f, category: e.target.value }))}
-                          placeholder="Filtrer…"
-                          aria-label="Filtrer par catégorie"
-                          data-enter-ignore
-                          className={filterInput}
-                        />
-                      </th>
-                      <th className="border-b border-l border-teal-950/40 bg-teal-800 px-1 py-1 dark:bg-teal-900">
-                        {showStockQty ? (
-                          <input
-                            value={filters.stock}
-                            onChange={(e) => setFilters((f) => ({ ...f, stock: e.target.value }))}
-                            placeholder="=, >0…"
-                            inputMode="decimal"
-                            title="Filtre numérique : 0, =0, >5, >=5, <10, <=10"
-                            aria-label="Filtrer par stock (nombre ou comparaison)"
-                            data-enter-ignore
-                            className={cx(filterInput, 'text-right')}
-                          />
-                        ) : (
-                          <span className="block text-center text-[10px] text-teal-100/70">—</span>
-                        )}
-                      </th>
-                      <th className="border-b border-l border-teal-950/40 bg-teal-800 px-1 py-1 dark:bg-teal-900">
-                        <input
-                          value={filters.price}
-                          onChange={(e) => setFilters((f) => ({ ...f, price: e.target.value }))}
-                          placeholder="=, >1000…"
-                          inputMode="decimal"
-                          title="Filtre numérique : 1000, >1000, >=1000, <5000, <=5000"
-                          aria-label="Filtrer par prix de vente (nombre ou comparaison)"
-                          data-enter-ignore
-                          className={cx(filterInput, 'text-right')}
-                        />
-                      </th>
-                      <th className="border-b border-l border-teal-950/40 bg-teal-800 dark:bg-teal-900" />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {tableList.map((p, index) => {
-                      const category = p.category === null ? '—' : categoryNames.get(p.category) ?? '—'
-                      return (
-                        <tr
-                          key={p.variant.id}
-                          data-pos-item
-                          data-variant-id={p.variant.id}
-                          tabIndex={0}
-                          onClick={() => {
-                            setSelectedVariantId(p.variant.id)
-                            push(p)
-                          }}
-                          onFocus={() => setSelectedVariantId(p.variant.id)}
-                          onMouseEnter={() => setSelectedVariantId(p.variant.id)}
-                          onKeyDown={(event) => {
-                            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-                              event.preventDefault()
-                              movePosFocus(event.currentTarget, event.key === 'ArrowDown' ? 1 : -1)
-                              return
-                            }
-                            if (event.key === 'Enter' && event.target === event.currentTarget) {
-                              event.preventDefault()
-                              push(p)
-                            }
-                          }}
-                          title="Cliquer ou Entrée : ajouter au panier · Ctrl+R : signaler une rupture"
-                          className={cx(
-                            'cursor-pointer border-b border-slate-100 transition odd:bg-white even:bg-slate-50/70 hover:bg-teal-50 focus:bg-teal-50 dark:border-white/5 dark:odd:bg-slate-900 dark:even:bg-slate-900/50 dark:hover:bg-teal-500/10 dark:focus:bg-teal-500/10',
-                            p.stock === 0 && 'opacity-55',
-                            p.stockState === 'out' && 'opacity-55',
-                            selectedVariantId === p.variant.id && 'ring-1 ring-inset ring-teal-600 dark:ring-teal-400',
-                          )}
-                        >
-                          <td className="overflow-hidden px-2 py-[5px] text-center font-mono text-[10px] text-slate-400">{index + 1}</td>
-                          <td className="overflow-hidden border-l border-slate-100 px-2 py-[5px] font-mono text-[11px] text-slate-500 dark:border-white/5">
-                            <span className="block truncate">{p.sku}</span>
-                          </td>
-                          <td className="overflow-hidden border-l border-slate-100 px-2 py-[5px] dark:border-white/5">
-                            <div className="flex min-w-0 items-center gap-1.5">
-                              {p.image ? (
-                                <img src={mediaUrl(p.image)} alt="" className="h-5 w-5 shrink-0 object-cover" />
-                              ) : null}
-                              <span className="min-w-0 truncate text-[12px] font-semibold text-slate-800 dark:text-slate-100">{p.name}</span>
-                              {p.barcode && (
-                                <span className="hidden shrink-0 font-mono text-[10px] text-slate-400 xl:inline">{p.barcode}</span>
-                              )}
-                            </div>
-                          </td>
-                          <td className="overflow-hidden border-l border-slate-100 px-2 py-[5px] text-[11px] text-slate-500 dark:border-white/5">
-                            <span className="block truncate">{category}</span>
-                          </td>
-                          <td
-                            className={cx(
-                              'overflow-hidden whitespace-nowrap border-l border-slate-100 px-2 py-[5px] text-right font-mono text-[11px] font-semibold dark:border-white/5',
-                              p.stock === 0 || p.stockState === 'out'
-                                ? 'text-rose-600'
-                                : p.stock === null
-                                  ? p.stockState === 'in'
-                                    ? 'font-sans text-teal-700 dark:text-teal-300'
-                                    : 'text-slate-400'
-                                  : p.stock <= p.minStock
-                                    ? 'text-amber-600'
-                                    : 'text-slate-700 dark:text-slate-200',
-                            )}
-                          >
-                            {showStockQty
-                              ? p.stock === null
-                                ? '—'
-                                : `${qty(p.stock)} ${unitShort(p.unit)}`
-                              : p.stockState === 'out'
-                                ? 'Rupture'
-                                : p.stockState === 'in'
-                                  ? 'En stock'
-                                  : '—'}
-                          </td>
-                          <td className="overflow-hidden whitespace-nowrap border-l border-slate-100 px-2 py-[5px] text-right font-mono text-[12px] font-bold text-teal-800 dark:border-white/5 dark:text-teal-300">
-                            {money(p.price)}
-                          </td>
-                          <td className="border-l border-slate-100 px-2 py-[5px] text-center dark:border-white/5">
-                            <span className="inline-grid h-5 w-5 place-items-center bg-teal-700 text-white">
-                              <Icon path={icons.plus} className="h-3 w-3" />
-                            </span>
-                          </td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </>
-        )}
-      </section>
+      <PosCatalog
+        items={catalog.data?.items ?? EMPTY_ITEMS}
+        cats={catalog.data?.cats ?? EMPTY_CATS}
+        loaded={Boolean(catalog.data)}
+        loading={catalog.loading}
+        error={catalog.error}
+        onRetry={catalog.refetch}
+        notice={notice}
+        branchName={branch.name}
+        showStockQty={showStockQty}
+        selectedVariantId={selectedVariantId}
+        onSelectVariant={setSelectedVariantId}
+        onPick={handlePick}
+        parkedCount={parked.data?.length ?? 0}
+        proformaCount={proformas.data?.length ?? 0}
+        onScan={openScan}
+        onHold={openHold}
+        onProforma={openProforma}
+        onEquivalents={openEquivalents}
+      />
 
       {/* Panier */}
       <aside className="relative flex h-fit min-h-0 flex-col border border-slate-200 bg-white shadow-sm min-[1200px]:order-1 min-[1200px]:max-h-full dark:border-white/10 dark:bg-slate-900">
@@ -1072,9 +601,11 @@ export default function Pos() {
                   </p>
                 </div>
                 <div className="flex items-center gap-1">
-                  <QtyBtn icon={icons.minus} onClick={() => change(l.variantId, -1)} />
-                  <span className="w-7 text-center text-sm font-bold text-slate-800 dark:text-slate-100">{l.quantity}</span>
-                  <QtyBtn icon={icons.plus} onClick={() => change(l.variantId, 1)} />
+                  <QtyBtn icon={icons.minus} onClick={() => change(l.variantId, l.weighted ? -0.1 : -1)} />
+                  <span className="w-9 text-center text-sm font-bold tabular-nums text-slate-800 dark:text-slate-100">
+                    {qty(l.quantity)}
+                  </span>
+                  <QtyBtn icon={icons.plus} onClick={() => change(l.variantId, l.weighted ? 0.1 : 1)} />
                 </div>
                 <span className="w-24 text-right text-sm font-extrabold text-slate-900 dark:text-white">
                   {money(l.price * l.quantity - l.discount)}
@@ -1175,6 +706,9 @@ export default function Pos() {
           <div className="space-y-1 text-sm">
             <Row label="Sous-total" value={money(gross)} />
             {discounts > 0 && <Row label="Remises lignes" value={`−${money(discounts)}`} muted />}
+            {promoDiscount > 0 && promo.promotion && (
+              <Row label={`Promotion · ${promo.promotion.name}`} value={`−${money(promoDiscount)}`} muted />
+            )}
             {loyaltyValue > 0 && <Row label={`Fidélité (${points} pts)`} value={`−${money(loyaltyValue)}`} muted />}
             <div className="flex items-baseline justify-between border-t border-dashed border-slate-200 pt-2 dark:border-white/10">
               <span className="text-sm font-bold text-slate-600 dark:text-slate-300">Total à payer</span>
@@ -1319,6 +853,7 @@ export default function Pos() {
                 stock: null,
                 stockState: null,
                 unit: 'unit',
+                weighted: false,
               }
             )
           })
@@ -1332,6 +867,34 @@ export default function Pos() {
           setProformaOpen(false)
         }}
       />
+
+      {equivalentsFor && (
+        <EquivalentsModal
+          item={equivalentsFor}
+          canManage={can('product.manage')}
+          allowNegative={can('stock.allow_negative')}
+          showStockQty={showStockQty}
+          onClose={() => setEquivalentsFor(null)}
+          onAdd={(related) => addEquivalent(related, equivalentsFor.name)}
+          onSellAnyway={() => {
+            const target = equivalentsFor
+            setEquivalentsFor(null)
+            push(target)
+          }}
+        />
+      )}
+
+      {weightFor && (
+        <WeightModal
+          item={weightFor}
+          onClose={() => setWeightFor(null)}
+          onConfirm={(quantity) => {
+            const item = weightFor
+            setWeightFor(null)
+            push(item, quantity)
+          }}
+        />
+      )}
 
       {ruptureFor && (
         <RuptureModal
@@ -1425,12 +988,36 @@ function rehydrate(items: Item[], row: { variant: number; quantity: string }): C
     discount: 0,
     stock: item.stock,
     unit: item.unit,
+    weighted: item.isWeighted,
+  }
+}
+
+/** Ligne du catalogue caisse (ou d'un équivalent) → article manipulable par la caisse. */
+function rowToItem(row: PosCatalogItem): Item {
+  return {
+    variant: { id: row.id },
+    productId: row.product,
+    name: `${row.product_name}${row.variant_name && row.variant_name !== row.product_name ? ` · ${row.variant_name}` : ''}`,
+    sku: row.sku,
+    barcode: row.barcode,
+    price: num(row.price),
+    stock: row.track_stock && row.stock !== null ? num(row.stock) : null,
+    stockState: row.stock_state,
+    minStock: num(row.min_stock || 0),
+    unit: row.unit,
+    category: row.category,
+    image: row.image,
+    type: row.type,
+    trackStock: row.type !== 'service' && row.track_stock,
+    isWeighted: row.type === 'weighted' || row.is_weighted,
   }
 }
 
 function variantToItem(v: ProductVariant): Item {
+  const type = v.product_type ?? 'simple'
   return {
     variant: v,
+    productId: v.product,
     name: v.product_name === v.name ? v.product_name : `${v.product_name} · ${v.name}`,
     sku: v.sku,
     barcode: v.barcode,
@@ -1438,9 +1025,12 @@ function variantToItem(v: ProductVariant): Item {
     stock: v.stock === null ? null : num(v.stock),
     stockState: v.stock_state ?? (v.stock === null ? null : num(v.stock) > 0 ? 'in' : 'out'),
     minStock: num(v.min_stock),
-    unit: 'unit',
+    unit: v.unit ?? 'unit',
     category: v.category,
     image: v.image_urls[0] ?? '',
+    type,
+    trackStock: type !== 'service' && (v.track_stock ?? true),
+    isWeighted: type === 'weighted' || Boolean(v.is_weighted),
   }
 }
 
@@ -1464,19 +1054,6 @@ function Row({ label, value, children, muted }: { label: string; value?: string;
       )}
     </div>
   )
-}
-
-function StockBadge({ item, showQty }: { item: Item; showQty: boolean }) {
-  if (!showQty) {
-    if (item.stockState === 'untracked') return <Badge tone="slate">Sans stock suivi</Badge>
-    if (item.stockState === 'out') return <Badge tone="red">Rupture</Badge>
-    if (item.stockState === 'in') return <Badge tone="green">En stock</Badge>
-    return null
-  }
-  if (item.stock === null) return <Badge tone="slate">Sans stock suivi</Badge>
-  if (item.stock === 0) return <Badge tone="red">Rupture</Badge>
-  if (item.stock <= item.minStock) return <Badge tone="amber">Faible</Badge>
-  return null
 }
 
 function QuickCustomerModal({ onClose, onCreated }: { onClose: () => void; onCreated: (customer: Customer) => void }) {
@@ -1728,7 +1305,248 @@ function TillModal({
   )
 }
 
-/** Ctrl+R sur un produit : le caissier note au comptoir que le produit est demandé mais en rupture. */
+/** Libellés des rapprochements proposés dans la fenêtre des produits en relation. */
+const EQUIVALENT_MATCH: Record<EquivalentItem['match'], { label: string; tone: 'green' | 'blue' | 'violet' }> = {
+  same: { label: 'Même formule', tone: 'green' },
+  close: { label: 'Formule proche', tone: 'blue' },
+  manual: { label: 'Association', tone: 'violet' },
+}
+
+/**
+ * Fenêtre contextuelle « produits en relation » : ce que le comptoir peut proposer quand le
+ * produit demandé manque. Elle rassure, rappelle de demander pour qui c'est, puis justifie
+ * chaque équivalence (formule commune ou association de l'équipe).
+ */
+function EquivalentsModal({
+  item,
+  canManage,
+  allowNegative,
+  showStockQty,
+  onClose,
+  onAdd,
+  onSellAnyway,
+}: {
+  item: Item
+  canManage: boolean
+  allowNegative: boolean
+  showStockQty: boolean
+  onClose: () => void
+  onAdd: (related: Item) => void
+  onSellAnyway: () => void
+}) {
+  const state = useAsync(() => products.equivalents(item.productId), [item.productId])
+  const payload = state.data
+  const target = payload?.product
+  const inRupture =
+    item.trackStock && (item.stockState === 'out' || (item.stock !== null && item.stock <= 0))
+
+  return (
+    <Modal
+      open
+      title="Produits en relation"
+      subtitle={`Demandé : ${item.name}`}
+      width="max-w-2xl"
+      onClose={onClose}
+      footer={
+        <>
+          {inRupture && allowNegative && (
+            <Button variant="secondary" onClick={onSellAnyway}>
+              Vendre malgré la rupture
+            </Button>
+          )}
+          <Button variant="ghost" onClick={onClose}>
+            Fermer
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        <div className="border border-teal-700/20 bg-teal-50/80 px-3.5 py-3 dark:border-teal-300/20 dark:bg-teal-500/10">
+          <p className="text-[13px] font-bold text-teal-900 dark:text-teal-200">
+            {inRupture
+              ? '« Je n’ai plus cette marque, mais j’ai la même formule. »'
+              : 'À qui ce produit est-il destiné ?'}
+          </p>
+          <p className="mt-1 text-[11px] leading-relaxed text-teal-800/80 dark:text-teal-200/75">
+            Demandez pour qui c’est (enfant, femme enceinte, adulte) : sirop ou comprimé ne se remplacent pas au hasard.
+            {target?.dci
+              ? ` Formule du produit demandé : ${target.dci}${target.dosage ? ` — ${target.dosage}` : ''}.`
+              : ''}{' '}
+            Annoncez la formule commune avant de proposer le produit.
+          </p>
+        </div>
+
+        {state.loading && !payload ? (
+          <Skeleton rows={4} />
+        ) : state.error ? (
+          <ErrorState message={state.error} onRetry={state.refetch} />
+        ) : payload && payload.results.length === 0 ? (
+          <Empty
+            title="Aucun produit en relation pour l’instant"
+            hint={
+              canManage
+                ? 'Associez des produits depuis la fiche produit (Produits → Modifier → Produits en relation), ou renseignez la DCI pour un rapprochement automatique.'
+                : 'Signalez la rupture (Alt+R) : le gérant pourra associer un produit de remplacement.'
+            }
+          />
+        ) : (
+          <>
+            <ul className="divide-y divide-slate-100 border border-slate-200 dark:divide-white/5 dark:border-white/10">
+              {payload?.results.map((row) => {
+                const related = rowToItem(row)
+                const unavailable =
+                  related.trackStock &&
+                  (row.stock_state === 'out' || (row.stock !== null && num(row.stock) <= 0))
+                const badge = EQUIVALENT_MATCH[row.match]
+                const details = [row.form, row.dosage, row.brand].filter(Boolean).join(' · ')
+                return (
+                  <li
+                    key={row.id}
+                    className={cx('flex items-start gap-3 px-3 py-3', unavailable && 'opacity-70')}
+                  >
+                    {row.image ? (
+                      <img
+                        src={mediaUrl(row.image)}
+                        alt=""
+                        className="h-10 w-10 shrink-0 rounded-xl object-cover"
+                      />
+                    ) : (
+                      <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-slate-100 text-slate-400 dark:bg-white/10">
+                        <Icon path={icons.box} className="h-5 w-5" />
+                      </span>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <p className="text-[13px] font-bold leading-tight text-slate-800 dark:text-slate-100">
+                          {row.product_name}
+                        </p>
+                        <Badge tone={badge.tone}>{badge.label}</Badge>
+                      </div>
+                      {details && <p className="mt-0.5 text-[11px] text-slate-500">{details}</p>}
+                      <p className="mt-0.5 text-[11px] font-medium text-teal-800 dark:text-teal-300">
+                        {row.reason}
+                      </p>
+                    </div>
+                    <div className="flex shrink-0 flex-col items-end gap-1.5">
+                      <div className="flex items-center gap-1.5">
+                        <StockBadge item={related} showQty={showStockQty} />
+                        <span className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                          {moneyOf(row.price)}
+                        </span>
+                      </div>
+                      <Button
+                        size="sm"
+                        disabled={unavailable && !allowNegative}
+                        title={
+                          unavailable && !allowNegative
+                            ? 'Produit en rupture : impossible de l’ajouter'
+                            : undefined
+                        }
+                        onClick={() => onAdd(related)}
+                        icon={<Icon path={icons.plus} className="h-3.5 w-3.5" />}
+                      >
+                        Ajouter
+                      </Button>
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
+          </>
+        )}
+        <p className="text-[10px] leading-relaxed text-slate-400">
+          Les propositions viennent des principes actifs (DCI) renseignés sur les fiches et des associations
+          établies par l’équipe. Elles ne remplacent pas l’avis du pharmacien : vérifiez l’âge, la posologie
+          et les contre-indications.
+        </p>
+      </div>
+    </Modal>
+  )
+}
+
+/** Vente au poids / à la mesure : saisie d'une quantité décimale (3 décimales maximum côté serveur). */
+function WeightModal({
+  item,
+  onClose,
+  onConfirm,
+}: {
+  item: Item
+  onClose: () => void
+  onConfirm: (quantity: number) => void
+}) {
+  const [raw, setRaw] = useState('1')
+  const text = raw.trim()
+  const valid = /^\d+([.,]\d{1,3})?$/.test(text) && Number(text.replace(',', '.')) > 0
+  const value = Number(text.replace(',', '.'))
+  const measure = unitShort(item.unit)
+
+  function submit() {
+    if (valid) onConfirm(value)
+  }
+
+  return (
+    <Modal
+      open
+      title={`Quantité — ${item.name}`}
+      subtitle={`Vente au poids / à la mesure · ${money(item.price)} par ${measure}`}
+      width="max-w-md"
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Annuler
+          </Button>
+          <Button disabled={!valid} onClick={submit} icon={<Icon path={icons.check} className="h-4 w-4" />}>
+            Ajouter au panier
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <Field
+          label={`Quantité (${measure})`}
+          required
+          error={text !== '' && !valid ? `Quantité positive avec 3 décimales maximum (ex. 0,250 ${measure}).` : undefined}
+        >
+          <Input
+            autoFocus
+            value={raw}
+            onChange={(e) => setRaw(e.target.value)}
+            inputMode="decimal"
+            placeholder="Ex. 0,250"
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault()
+                submit()
+              }
+            }}
+            data-enter-ignore
+          />
+        </Field>
+        <div className="flex flex-wrap gap-1.5">
+          {['0,1', '0,25', '0,5', '1', '2'].map((preset) => (
+            <Button key={preset} size="sm" variant="secondary" onClick={() => setRaw(preset)}>
+              {preset} {measure}
+            </Button>
+          ))}
+        </div>
+        <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2.5 dark:bg-white/5">
+          <span className="text-xs text-slate-500">Montant de la ligne</span>
+          <span className="text-lg font-extrabold text-teal-800 dark:text-teal-300">
+            {money(valid ? item.price * value : 0)}
+          </span>
+        </div>
+        {item.stock !== null && item.trackStock && (
+          <p className="text-[11px] text-slate-500">
+            Stock disponible : {qty(item.stock)} {measure}.
+          </p>
+        )}
+      </div>
+    </Modal>
+  )
+}
+
+/** Alt+R sur un produit : le caissier note au comptoir que le produit est demandé mais en rupture. */
 function RuptureModal({
   item,
   onClose,
@@ -3209,6 +3027,19 @@ function TicketModal({ sale, onClose }: { sale: Sale; onClose: () => void }) {
   const view = useAsync(() => sales.ticket(sale.id), [sale.id])
   const ticket = view.data as SaleTicket | null
   const [printing, setPrinting] = useState(false)
+  const [thermalBusy, setThermalBusy] = useState(false)
+  const [thermalNotice, setThermalNotice] = useState('')
+
+  async function printThermal() {
+    if (!ticket) return
+    setThermalBusy(true)
+    setThermalNotice('')
+    const outcome = await printEscPos(ticket.escpos_base64, sale.number)
+    setThermalBusy(false)
+    if (outcome.kind === 'printed') setThermalNotice('Ticket envoyé à l’imprimante thermique.')
+    else if (outcome.kind === 'downloaded')
+      setThermalNotice(`Imprimante non accessible : fichier ESC/POS enregistré (${outcome.fileName}).`)
+  }
 
   function download(text: string) {
     const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }))
@@ -3239,6 +3070,15 @@ function TicketModal({ sale, onClose }: { sale: Sale; onClose: () => void }) {
             >
               Ticket .txt
             </Button>
+            {escPosSupported() && (
+              <Button
+                variant="secondary"
+                disabled={!ticket || thermalBusy}
+                onClick={() => void printThermal()}
+              >
+                {thermalBusy ? 'Impression…' : 'Imprimante thermique'}
+              </Button>
+            )}
             <Button
               icon={<Icon path={icons.print} className="h-4 w-4" />}
               disabled={!ticket}
@@ -3255,6 +3095,11 @@ function TicketModal({ sale, onClose }: { sale: Sale; onClose: () => void }) {
             <Badge tone="blue">{sale.branch_name}</Badge>
             <Badge tone="slate">{sale.cashier_name || 'caissier'}</Badge>
           </div>
+          {thermalNotice && (
+            <p className="rounded-xl bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-200">
+              {thermalNotice}
+            </p>
+          )}
           {view.error && !ticket ? (
             <ErrorState message={view.error} onRetry={view.refetch} />
           ) : !ticket ? (
@@ -3265,7 +3110,8 @@ function TicketModal({ sale, onClose }: { sale: Sale; onClose: () => void }) {
             </div>
           )}
           <p className="text-[11px] leading-relaxed text-slate-500">
-            L’impression directe sur l’imprimante de ticket arrive avec la prochaine version de la caisse.{' '}
+            « Imprimante thermique » envoie le ticket en ESC/POS sur l’imprimante USB (premier envoi : choisir le
+            port) ; sans imprimante accessible, le fichier ESC/POS est enregistré.{' '}
             <button className="font-semibold text-brand-700 hover:underline dark:text-brand-300" onClick={() => navigate('/app/rapports')}>
               Voir toutes les ventes
             </button>

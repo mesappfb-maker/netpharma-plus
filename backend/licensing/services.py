@@ -13,13 +13,17 @@ from django.utils import timezone
 from rest_framework.exceptions import APIException
 
 from core.base_models import ArchivableModel
-from licensing.models import Activation, License
+from licensing.models import WEB_FINGERPRINT_PREFIX, Activation, License
 
 TOKEN_SALT = "netpharma.license"
 # Jetons émis avant le changement de marque : ils restent vérifiables jusqu'à leur expiration,
 # sinon un poste déjà activé devrait ressaisir sa clé après une simple mise à jour.
 LEGACY_TOKEN_SALTS = ("multicommerce.license",)
 OFFLINE_GRACE_DAYS = 30
+# Les navigateurs ne consomment pas de siège de caisse, mais chaque poste souscrit ouvre droit
+# à un nombre borné de navigateurs simultanés (au moins trois par licence).
+WEB_SEATS_PER_DEVICE = 3
+WEB_SEATS_MINIMUM = 3
 
 
 class LicenseRefused(APIException):
@@ -47,6 +51,17 @@ def _too_many_devices(license_obj):
     )
 
 
+def _web_seat_limit(license_obj):
+    return max(WEB_SEATS_MINIMUM, license_obj.max_devices * WEB_SEATS_PER_DEVICE)
+
+
+def _too_many_web_seats(license_obj):
+    return LicenseRefused(
+        f"Trop de navigateurs activés pour cette licence ({_web_seat_limit(license_obj)} maximum). "
+        "Fermez une session sur un autre appareil ou demandez plus de postes."
+    )
+
+
 def activate(*, key, fingerprint, device_name="", ip=None):
     license_obj = License.objects.filter(key__iexact=key).select_related("company").first()
     if license_obj is None:
@@ -55,11 +70,20 @@ def activate(*, key, fingerprint, device_name="", ip=None):
     with transaction.atomic():
         license_obj = License.objects.select_for_update().select_related("company").get(pk=license_obj.pk)
         _ensure_usable(license_obj)
-        active_seats = license_obj.activations.filter(deactivated_at__isnull=True)
+        is_web = fingerprint.startswith(WEB_FINGERPRINT_PREFIX)
+        active_seats = license_obj.activations.filter(deactivated_at__isnull=True).exclude(
+            fingerprint__startswith=WEB_FINGERPRINT_PREFIX
+        )
+        other_web_seats = license_obj.activations.filter(
+            deactivated_at__isnull=True, fingerprint__startswith=WEB_FINGERPRINT_PREFIX
+        ).exclude(fingerprint=fingerprint)
         activation = license_obj.activations.filter(fingerprint=fingerprint).first()
 
         if activation is None:
-            if active_seats.count() >= license_obj.max_devices:
+            if is_web:
+                if other_web_seats.count() >= _web_seat_limit(license_obj):
+                    raise _too_many_web_seats(license_obj)
+            elif active_seats.count() >= license_obj.max_devices:
                 raise _too_many_devices(license_obj)
             activation = Activation.objects.create(
                 license=license_obj,
@@ -69,8 +93,11 @@ def activate(*, key, fingerprint, device_name="", ip=None):
                 last_ip=ip,
             )
         else:
-            if activation.deactivated_at and active_seats.count() >= license_obj.max_devices:
-                raise _too_many_devices(license_obj)
+            if activation.deactivated_at is not None:
+                if is_web and other_web_seats.count() >= _web_seat_limit(license_obj):
+                    raise _too_many_web_seats(license_obj)
+                if not is_web and active_seats.count() >= license_obj.max_devices:
+                    raise _too_many_devices(license_obj)
             activation.deactivated_at = None
             activation.device_name = device_name or activation.device_name
             activation.last_seen_at = timezone.now()
@@ -90,6 +117,7 @@ def resume(*, fingerprint, ip=None):
     """
     activation = (
         Activation.objects.filter(fingerprint=fingerprint, deactivated_at__isnull=True)
+        .exclude(fingerprint__startswith=WEB_FINGERPRINT_PREFIX)
         .select_related("license", "license__company")
         .order_by("-last_seen_at")
         .first()
@@ -116,7 +144,12 @@ def _read_token(token):
     raise LicenseRefused("Jeton d'activation invalide.")
 
 
-def heartbeat(*, token, ip=None):
+def check_token(token):
+    """Valide un jeton sans rien écrire : le verrou serveur l'exige à chaque requête API.
+
+    La signature et la base locale font foi à chaque appel : révoquer la licence ou désactiver
+    le poste coupe l'accès immédiatement, sans attendre la fin de la grâce hors-ligne.
+    """
     payload = _read_token(token)
 
     activation = (
@@ -133,7 +166,11 @@ def heartbeat(*, token, ip=None):
     if activation.deactivated_at is not None:
         raise LicenseRefused("Ce poste a été désactivé côté serveur.")
     _ensure_usable(activation.license)
+    return activation
 
+
+def heartbeat(*, token, ip=None):
+    activation = check_token(token)
     activation.last_seen_at = timezone.now()
     activation.last_ip = ip
     activation.save(update_fields=["last_seen_at", "last_ip", "updated_at"])

@@ -7,4 +7,4 @@ serveur, et l'échec de connexion ressemble à une panne de la caisse.
 
 PRODUCT = "netpharma"
 LABEL = "NetPharma+"
-VERSION = "1.0.7"
+VERSION = "1.1.0"

@@ -1,8 +1,10 @@
 from decimal import Decimal
 
+from django.utils import timezone
 from rest_framework import serializers
 
 from core import permission_codes as pc
+from core.models import quantize_money
 from core.permissions import has_permission_code
 from inventory.models import (
     Lot,
@@ -154,9 +156,60 @@ class BulkAdjustmentSerializer(serializers.Serializer):
 
 
 class LotSerializer(serializers.ModelSerializer):
+    """Lot avec statut de péremption ; la quantité exacte reste masquée sans stock.quantity."""
+
+    branch_name = serializers.CharField(source="branch.name", read_only=True)
+    variant_sku = serializers.CharField(source="variant.sku", read_only=True)
+    variant_name = serializers.CharField(source="variant.name", read_only=True)
+    product_name = serializers.CharField(source="variant.product.name", read_only=True)
+    quantity = serializers.SerializerMethodField()
+    status = serializers.SerializerMethodField()
+    days_to_expiry = serializers.SerializerMethodField()
+
     class Meta:
         model = Lot
-        fields = ["id", "company", "branch", "variant", "code", "expiry_date", "quantity", "unit_cost", "supplier_reference"]
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "branch_name",
+            "variant",
+            "variant_sku",
+            "variant_name",
+            "product_name",
+            "code",
+            "expiry_date",
+            "quantity",
+            "unit_cost",
+            "supplier_reference",
+            "status",
+            "days_to_expiry",
+        ]
+        read_only_fields = fields
+
+    def get_quantity(self, obj):
+        user = _actor(self)
+        if user is not None and not has_permission_code(user, pc.STOCK_QUANTITY):
+            return None
+        return str(quantize_money(obj.quantity or 0, places=3))
+
+    def _days(self, obj):
+        if obj.expiry_date is None:
+            return None
+        return (obj.expiry_date - timezone.localdate()).days
+
+    def get_days_to_expiry(self, obj):
+        return self._days(obj)
+
+    def get_status(self, obj):
+        days = self._days(obj)
+        if days is None:
+            return "no_expiry"
+        if days < 0:
+            return "expired"
+        if days <= 30:
+            return "expiring"
+        return "ok"
 
 
 class StockSnapshotSerializer(serializers.ModelSerializer):

@@ -1,6 +1,7 @@
 """API des ventes : encaissement, annulation, ticket, retours et paniers en attente."""
 
 from django.core.exceptions import PermissionDenied
+from django.db import transaction
 from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -13,7 +14,7 @@ from audit.models import AuditAction
 from audit.services import record_audit
 from branches.models import Branch
 from core import permission_codes as pc
-from core.branch_scope import get_allowed_branch_ids, resolve_active_branch
+from core.branch_scope import get_allowed_branch_ids, get_allowed_company_ids, resolve_active_branch
 from core.exceptions import BusinessRuleViolation
 from core.mixins import AuditedModelMixin, CSVExportMixin, ScopedQuerysetMixin
 from core.models import SystemSetting, quantize_money
@@ -21,8 +22,14 @@ from core.pagination import DefaultPagination
 from core.permissions import IsActiveUser, RolePermission, ScopedDataAccess, has_permission_code
 from sales import services
 from sales.filters import PaymentFilter, PendingBasketFilter, ProformaFilter, ReturnFilter, SaleFilter
-from sales.models import Payment, PendingBasket, Proforma, Return, Sale
-from sales.receipts import build_ticket, ticket_payload
+from sales.models import Payment, PendingBasket, Proforma, Promotion, Return, Sale
+from sales.receipts import (
+    build_delivery_note,
+    build_return_ticket,
+    build_ticket,
+    return_ticket_payload,
+    ticket_payload,
+)
 from sales.serializers import (
     DiscountApprovalInputSerializer,
     DiscountApprovalSerializer,
@@ -30,6 +37,7 @@ from sales.serializers import (
     PendingBasketSerializer,
     PosRulesInputSerializer,
     ProformaSerializer,
+    PromotionSerializer,
     ReturnCreateSerializer,
     ReturnSerializer,
     SaleCreateSerializer,
@@ -178,6 +186,17 @@ class SaleViewSet(BranchSelectionMixin, ScopedQuerysetMixin, CSVExportMixin, vie
             }
         )
 
+    @action(detail=True, methods=["get"], url_path="delivery-note")
+    def delivery_note(self, request, pk=None):
+        """Bon de livraison : quantités et lots remis au client, imprimable ou téléchargeable."""
+        sale = self.get_object()
+        return Response(
+            {
+                "text": build_delivery_note(sale, request=request),
+                "escpos_base64": _document_base64(build_delivery_note(sale, escpos=True, request=request)),
+            }
+        )
+
 
 class VerifySaleView(APIView):
     """Contrôle public d'un ticket par son jeton QR : aucune donnée client n'est exposée."""
@@ -227,10 +246,14 @@ def _session_model():
     return CashSession
 
 
-def _escpos_base64(sale, request=None):
+def _document_base64(text):
     import base64
 
-    return base64.b64encode(build_ticket(sale, escpos=True, request=request).encode("utf-8", "replace")).decode("ascii")
+    return base64.b64encode(text.encode("utf-8", "replace")).decode("ascii")
+
+
+def _escpos_base64(sale, request=None):
+    return _document_base64(build_ticket(sale, escpos=True, request=request))
 
 
 class ReturnViewSet(BranchSelectionMixin, ScopedQuerysetMixin, viewsets.ModelViewSet):
@@ -275,6 +298,18 @@ class ReturnViewSet(BranchSelectionMixin, ScopedQuerysetMixin, viewsets.ModelVie
         )
         output = ReturnSerializer(return_order, context={"request": request}).data
         return Response(output, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=["get"])
+    def ticket(self, request, pk=None):
+        """Reçu de remboursement / avoir : texte lisible, octets ESC/POS et payload structuré."""
+        return_order = self.get_object()
+        return Response(
+            {
+                "text": build_return_ticket(return_order, request=request),
+                "escpos_base64": _document_base64(build_return_ticket(return_order, escpos=True, request=request)),
+                "payload": return_ticket_payload(return_order, request=request),
+            }
+        )
 
 
 class PendingBasketViewSet(BranchSelectionMixin, AuditedModelMixin, ScopedQuerysetMixin, viewsets.ModelViewSet):
@@ -413,6 +448,165 @@ class ProformaViewSet(BranchSelectionMixin, AuditedModelMixin, ScopedQuerysetMix
     def perform_destroy(self, instance):
         if instance.status == Proforma.Status.OPEN:
             services.cancel_proforma(instance, self.request.user, request=self.request)
+
+
+class PromotionViewSet(AuditedModelMixin, ScopedQuerysetMixin, viewsets.ModelViewSet):
+    """Promotions automatiques : gérées par le siège, lues par la caisse.
+
+    Les promotions vivent au niveau de l'entreprise : elles s'appliquent à toutes ses
+    branches. La caisse peut lire la liste active pour afficher l'avantage avant encaissement,
+    mais le serveur reste seul juge du calcul final dans ``create_sale``.
+    """
+
+    serializer_class = PromotionSerializer
+    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission, ScopedDataAccess]
+    required_permissions = {
+        "GET": [pc.PROMOTION_MANAGE, pc.SALE_CREATE],
+        "POST": pc.PROMOTION_MANAGE,
+        "PUT": pc.PROMOTION_MANAGE,
+        "PATCH": pc.PROMOTION_MANAGE,
+        "DELETE": pc.PROMOTION_MANAGE,
+    }
+    queryset = Promotion.objects.select_related("category", "product", "variant").order_by(
+        "-is_active", "name", "id"
+    )
+    pagination_class = DefaultPagination
+    audit_model_label = "Promotion"
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        active = self.request.query_params.get("is_active")
+        if active in ("1", "true", "True"):
+            qs = qs.filter(is_active=True)
+        elif active in ("0", "false", "False"):
+            qs = qs.filter(is_active=False)
+        scope = self.request.query_params.get("scope")
+        if scope:
+            qs = qs.filter(scope=scope)
+        return qs
+
+    def _resolve_company(self, requested_company=None):
+        branch = resolve_active_branch(self.request)
+        if branch is not None:
+            return branch.company
+        if self.request.user.is_super_admin:
+            if requested_company in (None, ""):
+                return None
+            from companies.models import Company
+
+            company = Company.objects.filter(pk=requested_company).first()
+            if company is None:
+                raise BusinessRuleViolation("Entreprise introuvable.")
+            return company
+        from companies.models import Company
+
+        allowed = get_allowed_company_ids(self.request.user)
+        return Company.objects.filter(id__in=allowed).order_by("id").first()
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        branch = resolve_active_branch(self.request)
+        context["company"] = branch.company if branch is not None else None
+        return context
+
+    def _audit_snapshot(self, promotion):
+        return {
+            "name": promotion.name,
+            "code": promotion.code,
+            "kind": promotion.kind,
+            "value": str(promotion.value),
+            "scope": promotion.scope,
+            "category": promotion.category_id,
+            "product": promotion.product_id,
+            "variant": promotion.variant_id,
+            "min_purchase": str(promotion.min_purchase),
+            "starts_at": promotion.starts_at,
+            "ends_at": promotion.ends_at,
+            "is_active": promotion.is_active,
+        }
+
+    def perform_create(self, serializer):
+        requested = self.request.data.get("company") if self.request.user.is_super_admin else None
+        company = self._resolve_company(requested)
+        if company is None:
+            raise BusinessRuleViolation(
+                "Sélectionnez une branche active ou précisez l'entreprise de la promotion."
+            )
+        with transaction.atomic():
+            promotion = serializer.save(company=company)
+            record_audit(
+                action=AuditAction.CREATE,
+                request=self.request,
+                user=self.request.user,
+                company=company,
+                branch=resolve_active_branch(self.request),
+                model_name="Promotion",
+                object_id=promotion.pk,
+                reason=f"Promotion « {promotion.name} » créée",
+                changes=self._audit_snapshot(promotion),
+            )
+
+    def perform_update(self, serializer):
+        before = self._audit_snapshot(serializer.instance)
+        with transaction.atomic():
+            instance = serializer.save()
+            after = self._audit_snapshot(instance)
+            diff = {
+                key: {"before": before.get(key), "after": after.get(key)}
+                for key in after
+                if before.get(key) != after.get(key)
+            }
+            if diff:
+                record_audit(
+                    action=AuditAction.UPDATE,
+                    request=self.request,
+                    user=self.request.user,
+                    company=instance.company,
+                    branch=resolve_active_branch(self.request),
+                    model_name="Promotion",
+                    object_id=instance.pk,
+                    reason=f"Promotion « {instance.name} » modifiée",
+                    changes=diff,
+                )
+
+    def perform_destroy(self, instance):
+        snapshot = self._audit_snapshot(instance)
+        company = instance.company
+        name = instance.name
+        pk = instance.pk
+        instance.delete()
+        record_audit(
+            action=AuditAction.DELETE,
+            request=self.request,
+            user=self.request.user,
+            company=company,
+            branch=resolve_active_branch(self.request),
+            model_name="Promotion",
+            object_id=pk,
+            reason=f"Promotion « {name} » supprimée",
+            changes=snapshot,
+        )
+
+    @action(detail=False, methods=["get"], url_path="active")
+    def active(self, request):
+        """Promotions en cours dans la fenêtre courante, pour l'affichage caisse."""
+        branch = resolve_active_branch(request)
+        if branch is not None:
+            company = branch.company
+        elif request.user.is_super_admin:
+            company_id = request.query_params.get("company")
+            from companies.models import Company
+
+            company = Company.objects.filter(pk=company_id).first() if company_id else None
+        else:
+            from companies.models import Company
+
+            company = Company.objects.filter(id__in=get_allowed_company_ids(request.user)).order_by("id").first()
+        if company is None:
+            return Response({"count": 0, "results": []})
+        promotions = services.active_promotions(company)
+        data = self.get_serializer(promotions, many=True).data
+        return Response({"count": len(data), "results": data})
 
 
 class PaymentViewSet(ScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):

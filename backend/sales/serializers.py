@@ -13,6 +13,7 @@ from sales.models import (
     PaymentMethod,
     PendingBasket,
     Proforma,
+    Promotion,
     Return,
     ReturnLine,
     Sale,
@@ -22,13 +23,15 @@ from sales.models import (
 
 class SaleLineSerializer(serializers.ModelSerializer):
     unit_cost = serializers.SerializerMethodField()
+    promotion_name = serializers.CharField(source="promotion.name", read_only=True, default="")
 
     class Meta:
         model = SaleLine
         fields = [
             "id", "variant", "product_name", "variant_name", "sku", "barcode", "quantity",
-            "unit_price", "unit_cost", "discount_total", "tax_rate", "tax_amount", "net_amount",
-            "line_total", "returned_quantity", "position",
+            "unit_price", "unit_cost", "discount_total", "promotion", "promotion_name",
+            "promotion_discount", "tax_rate", "tax_amount", "net_amount", "line_total",
+            "returned_quantity", "position",
         ]
         read_only_fields = fields
 
@@ -75,7 +78,7 @@ class SaleSerializer(serializers.ModelSerializer):
             "id", "number", "status", "status_label", "source", "source_label", "company", "branch",
             "branch_name", "register",
             "session", "customer", "cashier", "cashier_name", "currency", "subtotal", "discount_total",
-            "loyalty_discount", "tax_total", "total_without_tax", "grand_total", "paid_total",
+            "promotion_discount", "loyalty_discount", "tax_total", "total_without_tax", "grand_total", "paid_total",
             "cash_total", "change_total", "credit_amount", "balance_due", "points_earned",
             "points_redeemed", "notes", "client_reference", "voided_at", "void_reason", "occurred_at",
             "created_at", "discount_approval",
@@ -98,6 +101,77 @@ class SaleSerializer(serializers.ModelSerializer):
             "approver": str(approval.approver),
             "approved_at": approval.used_at.isoformat() if approval.used_at else None,
         }
+
+
+class PromotionSerializer(serializers.ModelSerializer):
+    kind_label = serializers.CharField(source="get_kind_display", read_only=True)
+    scope_label = serializers.CharField(source="get_scope_display", read_only=True)
+    category_name = serializers.CharField(source="category.name", read_only=True, default="")
+    product_name = serializers.CharField(source="product.name", read_only=True, default="")
+    variant_sku = serializers.CharField(source="variant.sku", read_only=True, default="")
+
+    class Meta:
+        model = Promotion
+        fields = [
+            "id", "company", "name", "code", "kind", "kind_label", "value", "scope", "scope_label",
+            "category", "category_name", "product", "product_name", "variant", "variant_sku",
+            "min_purchase", "starts_at", "ends_at", "is_active", "created_at", "updated_at",
+        ]
+        read_only_fields = [
+            "id", "company", "kind_label", "scope_label", "category_name", "product_name",
+            "variant_sku", "created_at", "updated_at",
+        ]
+
+    def validate_name(self, value):
+        value = (value or "").strip()
+        if not value:
+            raise serializers.ValidationError("Le nom de la promotion est obligatoire.")
+        return value
+
+    def validate_code(self, value):
+        return (value or "").strip().upper()
+
+    def validate(self, attrs):
+        instance = self.instance
+        kind = attrs.get("kind", getattr(instance, "kind", Promotion.Kind.PERCENT))
+        value = attrs.get("value", getattr(instance, "value", None))
+        if value is not None and kind == Promotion.Kind.PERCENT and value > Decimal("100.00"):
+            raise serializers.ValidationError({"value": "Un pourcentage de promotion ne peut pas dépasser 100."})
+        scope = attrs.get("scope", getattr(instance, "scope", Promotion.Scope.ALL))
+        category = attrs.get("category", getattr(instance, "category", None))
+        product = attrs.get("product", getattr(instance, "product", None))
+        variant = attrs.get("variant", getattr(instance, "variant", None))
+        if scope == Promotion.Scope.CATEGORY and category is None:
+            raise serializers.ValidationError({"category": "Choisissez la catégorie concernée."})
+        if scope == Promotion.Scope.PRODUCT and product is None:
+            raise serializers.ValidationError({"product": "Choisissez le produit concerné."})
+        if scope == Promotion.Scope.VARIANT and variant is None:
+            raise serializers.ValidationError({"variant": "Choisissez la variante concernée."})
+        request = self.context.get("request")
+        branch = resolve_active_branch(request) if request is not None else None
+        company_id = (
+            branch.company_id
+            if branch is not None
+            else getattr(instance, "company_id", None) or getattr(self.context.get("company"), "id", None)
+        )
+        if company_id is not None:
+            if category is not None and category.company_id != company_id:
+                raise serializers.ValidationError({"category": "Cette catégorie appartient à une autre entreprise."})
+            if product is not None and product.company_id != company_id:
+                raise serializers.ValidationError({"product": "Ce produit appartient à une autre entreprise."})
+            if variant is not None and variant.company_id != company_id:
+                raise serializers.ValidationError({"variant": "Cette variante appartient à une autre entreprise."})
+        if product is not None and variant is not None and variant.product_id != product.id:
+            raise serializers.ValidationError({"variant": "Cette variante n'appartient pas au produit choisi."})
+        starts_at = attrs.get("starts_at", getattr(instance, "starts_at", None))
+        ends_at = attrs.get("ends_at", getattr(instance, "ends_at", None))
+        if starts_at and ends_at and ends_at <= starts_at:
+            raise serializers.ValidationError({"ends_at": "La fin de la promotion doit suivre son début."})
+        # Une promotion ciblée ne garde que la cible correspondant à sa portée.
+        attrs["category"] = category if scope == Promotion.Scope.CATEGORY else None
+        attrs["product"] = product if scope == Promotion.Scope.PRODUCT else None
+        attrs["variant"] = variant if scope == Promotion.Scope.VARIANT else None
+        return attrs
 
 
 class SaleLineInputSerializer(serializers.Serializer):
@@ -415,7 +489,7 @@ class ProformaSerializer(serializers.ModelSerializer):
         return attrs
 
     def get_document(self, obj):
-        from sales.receipts import shop_timezone
+        from sales.receipts import proforma_label, shop_timezone
 
         company = obj.company
         branch = obj.branch
@@ -439,7 +513,10 @@ class ProformaSerializer(serializers.ModelSerializer):
             "branch_phone": branch.phone,
             "prepared_by": obj.created_by.full_name if obj.created_by_id and obj.created_by else "",
             "customer": obj.customer.name if obj.customer_id and obj.customer else "",
-            "lines": obj.lines,
+            "lines": [
+                {**line, "name": proforma_label(line.get("name"))}
+                for line in (obj.lines or [])
+            ],
             "total": str(obj.total),
             "notes": obj.notes,
             "status": obj.status,

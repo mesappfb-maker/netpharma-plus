@@ -26,6 +26,8 @@ __pycache__/
 .venv/
 venv/
 *.egg-info/
+backend/build/
+backend/dist/
 
 # --- Node / frontend ---
 node_modules/

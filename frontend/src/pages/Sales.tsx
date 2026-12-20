@@ -24,22 +24,13 @@ import { useApp } from '../components/AppShell'
 import { InvoiceDocument, InvoicePrintOverlay } from '../components/Invoice'
 import { ApiError } from '../api/client'
 import { sales } from '../api/resources'
-import type { Payment, Sale, SaleLine, SaleStatus, SaleTicket } from '../api/types'
+import type { Payment, PrintableDocument, ReturnOrder, Sale, SaleLine, SaleStatus, SaleTicket } from '../api/types'
 import { useAsync, useMutation } from '../api/useAsync'
 import { dateTimeLabel, money, moneyOf, num, plural, qtyOf } from '../lib/format'
+import { escPosSupported, printEscPos } from '../lib/printer'
 
 type Tab = 'ventes' | 'retours'
 type StatusFilter = 'all' | SaleStatus
-/** Ligne renvoyée par /sales-returns/ telle que typée dans src/api/resources.ts (sales.returns). */
-type ReturnRow = {
-  id: number
-  number: string
-  sale: number
-  sale_number: string
-  reason: string
-  refund_amount: string
-  created_at: string
-}
 
 // « status » est bien un filtre serveur (SaleFilter.Meta.fields dans backend/sales/filters.py) :
 // les chips sont donc envoyées dans la query, jamais appliquées localement sur data.
@@ -97,8 +88,10 @@ export default function Sales() {
 
   const [detailId, setDetailId] = useState<number | null>(null)
   const [ticketSale, setTicketSale] = useState<Sale | null>(null)
+  const [deliverySale, setDeliverySale] = useState<Sale | null>(null)
   const [voidSale, setVoidSale] = useState<Sale | null>(null)
   const [returnSale, setReturnSale] = useState<Sale | null>(null)
+  const [returnReceipt, setReturnReceipt] = useState<ReturnOrder | null>(null)
 
   useEffect(() => {
     const timer = setTimeout(() => setSearch(query.trim()), 350)
@@ -218,7 +211,7 @@ export default function Sales() {
     },
   ]
 
-  const returnColumns: Column<ReturnRow>[] = [
+  const returnColumns: Column<ReturnOrder>[] = [
     {
       key: 'number',
       label: 'Avoir',
@@ -250,6 +243,16 @@ export default function Sales() {
         <span className={cx('font-semibold', num(row.refund_amount) > 0 ? 'text-rose-600' : 'text-slate-500')}>
           {moneyOf(row.refund_amount)}
         </span>
+      ),
+    },
+    {
+      key: 'actions',
+      label: 'Reçu',
+      align: 'right',
+      cell: (row) => (
+        <Button size="sm" variant="secondary" onClick={() => setReturnReceipt(row)}>
+          Avoir
+        </Button>
       ),
     },
   ]
@@ -475,12 +478,33 @@ export default function Sales() {
           activeBranchId={branch.id}
           activeBranchName={branch.name}
           onTicket={(sale) => setTicketSale(sale)}
+          onDeliveryNote={(sale) => setDeliverySale(sale)}
           onVoid={(sale) => setVoidSale(sale)}
           onReturn={(sale) => setReturnSale(sale)}
         />
       )}
 
       {ticketSale !== null && <TicketModal sale={ticketSale} onClose={() => setTicketSale(null)} />}
+
+      {deliverySale !== null && (
+        <DocumentModal
+          key={`bl-${deliverySale.id}`}
+          title={`Bon de livraison ${deliverySale.number}`}
+          filename={`BL-${deliverySale.number}.txt`}
+          load={() => sales.deliveryNote(deliverySale.id)}
+          onClose={() => setDeliverySale(null)}
+        />
+      )}
+
+      {returnReceipt !== null && (
+        <DocumentModal
+          key={`av-${returnReceipt.id}`}
+          title={`Reçu d’avoir ${returnReceipt.number}`}
+          filename={`${returnReceipt.number}.txt`}
+          load={() => sales.returnTicket(returnReceipt.id)}
+          onClose={() => setReturnReceipt(null)}
+        />
+      )}
 
       {voidSale !== null && (
         <VoidModal
@@ -522,6 +546,7 @@ function SaleDetailModal({
   activeBranchId,
   activeBranchName,
   onTicket,
+  onDeliveryNote,
   onVoid,
   onReturn,
 }: {
@@ -535,6 +560,7 @@ function SaleDetailModal({
   activeBranchId: number
   activeBranchName: string
   onTicket: (sale: Sale) => void
+  onDeliveryNote: (sale: Sale) => void
   onVoid: (sale: Sale) => void
   onReturn: (sale: Sale) => void
 }) {
@@ -647,6 +673,15 @@ function SaleDetailModal({
           </Button>
           <Button variant="secondary" disabled={sale === null} onClick={() => sale !== null && onTicket(sale)} icon={<Icon path={icons.print} className="h-4 w-4" />}>
             Ticket
+          </Button>
+          <Button
+            variant="secondary"
+            disabled={sale === null}
+            title="Quantités, SKU et lots à contrôler à la remise"
+            onClick={() => sale !== null && onDeliveryNote(sale)}
+            icon={<Icon path={icons.download} className="h-4 w-4" />}
+          >
+            Bon de livraison
           </Button>
           <Button variant="secondary" disabled={!canReturn} title={returnTitle} onClick={() => sale !== null && onReturn(sale)}>
             Retour
@@ -762,6 +797,19 @@ function TicketModal({ sale, onClose }: { sale: Sale; onClose: () => void }) {
   const view = useAsync(() => sales.ticket(sale.id), [sale.id])
   const ticket: SaleTicket | null = view.data
   const [printing, setPrinting] = useState(false)
+  const [thermalBusy, setThermalBusy] = useState(false)
+  const [thermalNotice, setThermalNotice] = useState('')
+
+  async function printThermal() {
+    if (!ticket) return
+    setThermalBusy(true)
+    setThermalNotice('')
+    const outcome = await printEscPos(ticket.escpos_base64, sale.number)
+    setThermalBusy(false)
+    if (outcome.kind === 'printed') setThermalNotice('Ticket envoyé à l’imprimante thermique.')
+    else if (outcome.kind === 'downloaded')
+      setThermalNotice(`Imprimante non accessible : fichier ESC/POS enregistré (${outcome.fileName}).`)
+  }
 
   return (
     <>
@@ -784,6 +832,11 @@ function TicketModal({ sale, onClose }: { sale: Sale; onClose: () => void }) {
             >
               Ticket .txt
             </Button>
+            {escPosSupported() && (
+              <Button variant="secondary" disabled={ticket === null || thermalBusy} onClick={() => void printThermal()}>
+                {thermalBusy ? 'Impression…' : 'Imprimante thermique'}
+              </Button>
+            )}
             <Button
               icon={<Icon path={icons.print} className="h-4 w-4" />}
               disabled={ticket === null}
@@ -800,6 +853,11 @@ function TicketModal({ sale, onClose }: { sale: Sale; onClose: () => void }) {
             <Badge tone="blue">{sale.branch_name}</Badge>
             <Badge tone="slate">{sale.cashier_name || 'caissier'}</Badge>
           </div>
+          {thermalNotice && (
+            <p className="rounded-xl bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-200">
+              {thermalNotice}
+            </p>
+          )}
 
           {view.loading && <Skeleton rows={9} />}
           {!view.loading && view.error && ticket === null && <ErrorState message={view.error} onRetry={view.refetch} />}
@@ -824,6 +882,78 @@ function TicketModal({ sale, onClose }: { sale: Sale; onClose: () => void }) {
         </InvoicePrintOverlay>
       )}
     </>
+  )
+}
+
+/** Aperçu texte d'un document client (bon de livraison, reçu d'avoir) avec téléchargement. */
+function DocumentModal({
+  title,
+  filename,
+  load,
+  onClose,
+}: {
+  title: string
+  filename: string
+  load: () => Promise<PrintableDocument>
+  onClose: () => void
+}) {
+  const view = useAsync(() => load(), [])
+  const document = view.data
+  const [thermalBusy, setThermalBusy] = useState(false)
+  const [thermalNotice, setThermalNotice] = useState('')
+
+  async function printThermal() {
+    if (document === null) return
+    setThermalBusy(true)
+    setThermalNotice('')
+    const outcome = await printEscPos(document.escpos_base64, filename.replace(/\.txt$/i, ''))
+    setThermalBusy(false)
+    if (outcome.kind === 'printed') setThermalNotice('Document envoyé à l’imprimante thermique.')
+    else if (outcome.kind === 'downloaded')
+      setThermalNotice(`Imprimante non accessible : fichier ESC/POS enregistré (${outcome.fileName}).`)
+  }
+
+  return (
+    <Modal
+      open
+      title={title}
+      width="max-w-xl"
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Fermer
+          </Button>
+          <Button
+            variant="secondary"
+            icon={<Icon path={icons.download} className="h-4 w-4" />}
+            disabled={document === null}
+            title={document === null ? 'Document non chargé' : `Télécharger ${filename}`}
+            onClick={() => document !== null && downloadText(filename, document.text)}
+          >
+            Télécharger .txt
+          </Button>
+          {escPosSupported() && (
+            <Button variant="secondary" disabled={document === null || thermalBusy} onClick={() => void printThermal()}>
+              {thermalBusy ? 'Impression…' : 'Imprimante thermique'}
+            </Button>
+          )}
+        </>
+      }
+    >
+      {thermalNotice && (
+        <p className="mb-3 rounded-xl bg-emerald-50 px-3.5 py-2 text-xs font-semibold text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-200">
+          {thermalNotice}
+        </p>
+      )}
+      {view.loading && <Skeleton rows={8} />}
+      {!view.loading && view.error && document === null && <ErrorState message={view.error} onRetry={view.refetch} />}
+      {document !== null && (
+        <pre className="max-h-[60vh] overflow-auto whitespace-pre-wrap rounded-xl border border-slate-200 bg-slate-50 p-3 font-mono text-[11px] leading-relaxed text-slate-800 dark:border-white/10 dark:bg-slate-950 dark:text-slate-100">
+          {document.text}
+        </pre>
+      )}
+    </Modal>
   )
 }
 

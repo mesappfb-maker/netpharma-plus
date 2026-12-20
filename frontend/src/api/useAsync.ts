@@ -55,7 +55,8 @@ export function useAsync<T>(loader: (signal: AbortSignal) => Promise<T>, deps: u
     })
   }, [enabled])
 
-  return { data, loading, error, refetch: () => setNonce((value) => value + 1) }
+  const refetch = useCallback(() => setNonce((value) => value + 1), [])
+  return { data, loading, error, refetch }
 }
 
 export type Mutation<State> = {

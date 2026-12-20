@@ -72,6 +72,18 @@ export function setApiBase(value: string | null): string {
 
 export const defaultApiBase = COMPILED_BASE
 
+/** Même clé que `licenseStore` : le jeton signé remis à l'activation du poste ou du navigateur. */
+const LICENSE_TOKEN_KEY = 'pos.license.token'
+
+function licenseHeaders(): Record<string, string> {
+  try {
+    const token = localStorage.getItem(LICENSE_TOKEN_KEY)
+    return token ? { 'X-License-Token': token } : {}
+  } catch {
+    return {}
+  }
+}
+
 /**
  * Le serveur local congèle son port à chaque démarrage : si le 8000 est déjà pris sur le poste,
  * il publie le 8001. Plutôt que d'exiger du client qu'il rouvre un fichier de configuration, la
@@ -270,6 +282,7 @@ export type ServerIdentity = {
   edition: string
   configured: boolean
   company: string | null
+  licenseGate: boolean
 }
 
 /**
@@ -295,6 +308,7 @@ export async function checkServerIdentity(
     edition: '',
     configured: false,
     company: null,
+    licenseGate: false,
   }
   const timeout = AbortSignal.timeout(timeoutMs)
   const anySignal = (AbortSignal as unknown as { any?: (signals: AbortSignal[]) => AbortSignal }).any
@@ -303,7 +317,9 @@ export async function checkServerIdentity(
       headers: { Accept: 'application/json' },
       signal: signal && anySignal ? anySignal([signal, timeout]) : timeout,
     })
-    const body = (await response.json().catch(() => null)) as Partial<Omit<ServerIdentity, 'ours' | 'reachable'>> | null
+    const body = (await response.json().catch(() => null)) as
+      | (Partial<Omit<ServerIdentity, 'ours' | 'reachable' | 'licenseGate'>> & { license_gate?: boolean })
+      | null
     if (!body) return unknown
     return {
       ours: body.product === 'netpharma',
@@ -314,6 +330,7 @@ export async function checkServerIdentity(
       edition: body.edition ?? '',
       configured: Boolean(body.configured),
       company: body.company ?? null,
+      licenseGate: Boolean(body.license_gate),
     }
   } catch {
     return unknown
@@ -449,6 +466,12 @@ function describeFailure(failure: ApiError): string {
   return fields ? `${base} — ${fields}` : base
 }
 
+/** Message lisible d'une erreur d'API, détails par champ compris, pour les formulaires de gestion. */
+export function apiFailure(error: unknown): string {
+  if (error instanceof ApiError) return describeFailure(error)
+  return error instanceof Error ? error.message : 'L’opération n’a pas abouti.'
+}
+
 let refreshFlight: Promise<RefreshOutcome> | null = null
 
 /**
@@ -465,7 +488,7 @@ async function refreshAccessToken(): Promise<RefreshOutcome> {
       try {
         const response = await fetch(`${apiBase()}/auth/refresh/`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', ...licenseHeaders() },
           body: JSON.stringify({ refresh: session.refresh }),
         })
         if (unreachable(response)) return 'unreachable'
@@ -521,7 +544,7 @@ function unreachable(response: Response): boolean {
 async function send<T>(method: string, path: string, body: unknown, options: SendOptions, retry = true): Promise<T> {
   // FormData (import de fichiers) : ne pas forcer Content-Type, le navigateur pose la boundary multipart.
   const isForm = body instanceof FormData
-  const headers: Record<string, string> = { Accept: 'application/json' }
+  const headers: Record<string, string> = { Accept: 'application/json', ...licenseHeaders() }
   if (body !== undefined && !isForm) headers['Content-Type'] = 'application/json'
   if (options.auth !== false && session.access) headers.Authorization = `Bearer ${session.access}`
   const branchId = options.branchId === undefined ? session.branchId : options.branchId
@@ -918,7 +941,10 @@ export async function downloadFile(
   const attendu = options.accept ?? 'application/zip'
   // DRF négocie l'Accept avant d'entrer dans la vue binaire : le JSON en repli garantit que la
   // requête passe même face à un ancien serveur qui ne connaît pas application/pdf.
-  const headers: Record<string, string> = { Accept: `${attendu}, application/json;q=0.9, */*;q=0.1` }
+  const headers: Record<string, string> = {
+    Accept: `${attendu}, application/json;q=0.9, */*;q=0.1`,
+    ...licenseHeaders(),
+  }
   if (session.access) headers.Authorization = `Bearer ${session.access}`
   if (session.branchId) headers['X-Branch-Id'] = String(session.branchId)
   const response = await fetch(`${apiBase()}${path}${qs(options.query ?? {})}`, { headers })

@@ -319,25 +319,25 @@ class Command(BaseCommand):
 
     def _seed_users(self, company, branches, roles, people, branch_by_code, **_):
         koffi = self._make_user(
-            roles, "koffi.n@soleil.ci", "Koffi N’Guessan", "Caissier", branches[0], [branch_by_code["BLV01"]], "cashier", "1357"
+            roles, "koffi.n@soleil.ci", "Koffi N’Guessan", "Caissier", branches[0], [branch_by_code["BLV01"]], "cashier", "135724"
         )
         admin = self._make_user(
-            roles, "admin@soleil.ci", "Awa Traoré", "Directrice", branches[0], branches, "super_admin", "2468", super_admin=True
+            roles, "admin@soleil.ci", "Awa Traoré", "Directrice", branches[0], branches, "super_admin", "246824", super_admin=True
         )
         manager = self._make_user(
-            roles, "marc.manager@soleil.ci", "Marc Kouassi", "Responsable régional", branches[0], branches, "manager", "9090"
+            roles, "marc.manager@soleil.ci", "Marc Kouassi", "Responsable régional", branches[0], branches, "manager", "909090"
         )
         aicha = self._make_user(
-            roles, "aicha.cocody@soleil.ci", "Aïcha Coulibaly", "Caissière", branch_by_code["COC02"], [branch_by_code["COC02"]], "cashier", "1122"
+            roles, "aicha.cocody@soleil.ci", "Aïcha Coulibaly", "Caissière", branch_by_code["COC02"], [branch_by_code["COC02"]], "cashier", "112233"
         )
         fatou = self._make_user(
-            roles, "fatou.pharma@soleil.ci", "Fatou Camara", "Caissière", branch_by_code["PHA03"], [branch_by_code["PHA03"]], "cashier", "3344"
+            roles, "fatou.pharma@soleil.ci", "Fatou Camara", "Caissière", branch_by_code["PHA03"], [branch_by_code["PHA03"]], "cashier", "334455"
         )
         people.update(admin=admin, manager=manager, koffi=koffi, aicha=aicha, fatou=fatou)
         self.users = people
         self.credentials = [
-            (admin.email, "2468"), (manager.email, "9090"), (koffi.email, "1357"),
-            (aicha.email, "1122"), (fatou.email, "3344"),
+            (admin.email, "246824"), (manager.email, "909090"), (koffi.email, "135724"),
+            (aicha.email, "112233"), (fatou.email, "334455"),
         ]
 
     def _seed_catalogue(self, company, currency, vat, branches, people, **_):

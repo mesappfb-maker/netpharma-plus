@@ -3,8 +3,8 @@
 Mode opératoire complet pour mettre NetPharma+ en service. Trois chantiers,
 dans cet ordre : **le serveur**, **l'installateur `.exe`**, **les licences client**.
 
-> **Deux livraisons, pas une.** Ce qui est livré aujourd'hui (1.0.7) est le **paquet local** :
-> `NetPharmaPlus-Setup-1.0.7.exe` contient la caisse **et** le serveur congelé, la base SQLite
+> **Deux livraisons, pas une.** Ce qui est livré aujourd'hui (1.1.0) est le **paquet local** :
+> `NetPharmaPlus-Setup-1.1.0.exe` contient la caisse **et** le serveur congelé, la base SQLite
 > reste dans `C:\ProgramData\NetPharmaPlus` sur le poste qui la porte. Rien, dans ce mode, ne
 > dépend d'un hébergement Internet — c'est délibéré : une caisse ne doit pas s'arrêter parce qu'un
 > louage tombe. Le §1 à §3 (VPS, Docker, PostgreSQL) décrivent l'étape **d'après**, quand les
@@ -181,8 +181,8 @@ documentation, puis le moteur d'affichage `packaging\webview2\MicrosoftEdgeWebVi
 si présent — sinon l'installeur **prévient** au lieu de télécharger. Sortie :
 
 ```
-livraison\NetPharmaPlus-1.0.7\NetPharmaPlus-Setup-1.0.7.exe
-livraison\NetPharmaPlus-1.0.7\INSTALLEUR-SHA256.txt
+livraison\NetPharmaPlus-1.1.0\NetPharmaPlus-Setup-1.1.0.exe
+livraison\NetPharmaPlus-1.1.0\INSTALLEUR-SHA256.txt
 ```
 
 Aucune URL d'API n'est compilée dans ce paquet : la caisse découvre son serveur local, son port et
@@ -310,14 +310,16 @@ ventes en file doit les voir partir avant qu'on le redémarre.
 ## 9. Ce qui reste manuel (assumé)
 
 - **Signature du `.exe`** : certificat à acheter avant diffusion large (SmartScreen). Le livrable
-  1.0.7 est volontairement distribué non signé, avec l'empreinte SHA-256 jointe
+  1.1.0 est volontairement distribué non signé, avec l'empreinte SHA-256 jointe
   (`INSTALLEUR-SHA256.txt`) pour que le client puisse contrôler le fichier reçu.
 - **Sauvegarde sur serveur loué** : cron (§3) ; la tâche Celery `beat` est prévue mais pas écrite.
   Le mode local, lui, sauvegarde seul au démarrage.
 - **Supervision** : pas encore de monitoring (Uptime Kuma, Sentry…) — le healthcheck
   `/api/v1/health/` est le point d'appui pour en brancher un.
 - **Impression thermique native** : le backend fournit les octets ESC/POS
-  (`GET /api/v1/sales/{id}/ticket/` → `escpos_base64`), l'UI les télécharge encore en fichier ;
-  le branchement WebUSB ou sériel reste à faire.
-- **Tests frontend** (Vitest/RTL, Playwright) : backlog, voir `ARCHITECTURE.md` §11. Le backend
-  et le typage sont couverts (`pytest`, `tsc -b`).
+  (`escpos_base64`) et l'UI les envoie au port série (Web Serial, 9600 bauds) depuis la caisse,
+  les ventes, le bon de livraison et le reçu d'avoir ; sans port sélectionné ou accessible, le
+  fichier `.bin` ESC/POS est téléchargé. Reste à valider sur une imprimante thermique physique.
+- **Tests frontend** : `npm test` (Vitest + Testing Library) couvre le formatage monétaire, les
+  promotions, la session, le client d'API, l'impression ESC/POS et deux composants ; les
+  parcours navigateur Playwright restent au backlog, voir `ARCHITECTURE.md` §11.

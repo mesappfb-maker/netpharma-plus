@@ -15,7 +15,7 @@ class UserAdmin(BaseUserAdmin):
         (None, {"fields": ("email", "password")}),
         ("Identité", {"fields": ("username", "full_name", "phone", "job_title", "avatar_url")}),
         ("Rattachement", {"fields": ("branches", "default_branch")}),
-        ("Caisse", {"fields": ("pin_hash", "pin_updated_at", "failed_pin_attempts", "pin_locked_until")}),
+        ("Caisse", {"fields": ("pin_hash", "pin_updated_at", "failed_pin_attempts", "pin_locked_until", "pin_lockouts")}),
         ("Préférences", {"fields": ("language", "theme", "must_change_password", "password_changed_at")}),
         ("Statut", {"fields": ("is_active", "is_staff", "is_superuser", "is_super_admin", "deleted_at")}),
         ("Permissions Django", {"fields": ("groups", "user_permissions")}),

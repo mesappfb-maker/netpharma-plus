@@ -39,6 +39,7 @@ CREDIT_MANAGE = "credit.manage"
 LOYALTY_MANAGE = "loyalty.manage"
 RETURN_MANAGE = "return.manage"
 PROMOTION_MANAGE = "promotion.manage"
+NOTIFICATION_MANAGE = "notification.manage"
 REPORT_VIEW = "report.view"
 REPORT_FINANCIAL = "report.financial"
 AUDIT_VIEW = "audit.view"
@@ -87,6 +88,7 @@ ALL_PERMISSIONS = {
     LOYALTY_MANAGE: "Gérer la fidélité",
     RETURN_MANAGE: "Gérer les retours et avoirs",
     PROMOTION_MANAGE: "Gérer les promotions",
+    NOTIFICATION_MANAGE: "Publier et gérer les notifications",
     REPORT_VIEW: "Consulter les rapports",
     REPORT_FINANCIAL: "Voir le chiffre d'affaires global, les marges et les rapports financiers",
     AUDIT_VIEW: "Consulter le journal d'audit",

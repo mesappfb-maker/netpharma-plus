@@ -97,6 +97,28 @@ def test_les_sieges_sont_limites_par_la_licence(api, license_obj):
     assert Activation.objects.count() == 1
 
 
+def test_les_navigateurs_ont_un_plafond_par_licence(api, license_obj):
+    license_obj.max_devices = 1
+    license_obj.save(update_fields=["max_devices", "updated_at"])
+    for index in range(3):
+        response = activate(api, license_obj.key, fingerprint=f"web:navigateur-{index}", device_name=f"Navigateur {index}")
+        assert response.status_code == 200, response.data
+    refused = activate(api, license_obj.key, fingerprint="web:navigateur-3", device_name="Navigateur 3")
+    assert refused.status_code == 403
+    assert "navigateurs" in refused.data["error"]["message"].lower()
+    assert Activation.objects.filter(fingerprint__startswith="web:").count() == 3
+
+
+def test_desactiver_un_navigateur_libere_un_siege(api, license_obj):
+    license_obj.max_devices = 1
+    license_obj.save(update_fields=["max_devices", "updated_at"])
+    for index in range(3):
+        assert activate(api, license_obj.key, fingerprint=f"web:navigateur-{index}").status_code == 200
+    Activation.objects.filter(fingerprint="web:navigateur-0").update(deactivated_at=timezone.now())
+    again = activate(api, license_obj.key, fingerprint="web:navigateur-3", device_name="Navigateur 3")
+    assert again.status_code == 200, again.data
+
+
 def test_le_heartbeat_renouvelle_le_jeton(api, license_obj):
     token = activate(api, license_obj.key).data["token"]
     activation = Activation.objects.get()
@@ -207,6 +229,20 @@ def test_la_reprise_refuse_un_poste_desactive(api, license_obj):
     response = resume(api)
     assert response.status_code == 403
     assert "Aucune activation" in response.data["error"]["message"]
+
+
+def test_la_reprise_est_refusee_depuis_un_autre_appareil_du_reseau(api, license_obj, django_capture_on_commit_callbacks):
+    activate(api, license_obj.key)
+    with django_capture_on_commit_callbacks(execute=True):
+        response = api.post(
+            "/api/v1/licensing/resume/",
+            {"fingerprint": "POSTE-CAISSE-0001"},
+            format="json",
+            REMOTE_ADDR="192.168.42.50",
+        )
+    assert response.status_code == 403
+    assert "poste lui-même" in response.data["error"]["message"]
+    assert AuditLog.objects.filter(action="license_refused", reason__contains="hors poste local").exists()
 
 
 # --- Console super-admin / générateur de clés -----------------------------------------------

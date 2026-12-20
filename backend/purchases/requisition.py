@@ -143,7 +143,7 @@ def build_requisition(branch, params, *, can_quantity: bool = True, can_cost: bo
     )
     sold_map = {row["variant_id"]: row for row in sold_rows if (row["units"] or 0) > 0}
 
-    # Demandes « en rupture » saisies au comptoir (Ctrl+R) : elles remontent même si le produit n'a pas été vendu.
+    # Demandes « en rupture » saisies au comptoir (Alt+R) : elles remontent même si le produit n'a pas été vendu.
     request_map = {}
     for request in StockRequest.objects.filter(
         branch=branch, status=StockRequest.Status.OPEN

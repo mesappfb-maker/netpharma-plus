@@ -70,7 +70,7 @@ CAISSIERS = {
     "PHA03": "fatou.pharma@soleil.ci",
 }
 GERANT = "marc.manager@soleil.ci"
-PIN_GERANT = "9090"
+PIN_GERANT = "909090"
 
 NOUVEAUX_RAIONS = [
     ("bouche", "Boucherie & poissonnerie", "#DC2626"),

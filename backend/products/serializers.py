@@ -78,12 +78,11 @@ class CategorySerializer(serializers.ModelSerializer):
         Le gérant doit voir « Alimentation : Kilogramme, Lot / pack » ici : c'est ce qui lui dit si
         ses produits se pèsent ou se comptent en caisse.
         """
-        products = getattr(category, "units_products", None)
-        if products is None:
-            products = category.products.only("base_unit", "status")
+        units = getattr(category, "base_units_codes", None)
+        if units is None:
+            units = set(category.products.filter(status="active").values_list("base_unit", flat=True))
         order = {code: index for index, (code, _) in enumerate(UNIT_CHOICES)}
-        used = {item.base_unit for item in products if item.status == "active"}
-        return sorted(used, key=lambda code: order.get(code, len(order)))
+        return sorted(units, key=lambda code: order.get(code, len(order)))
 
     def validate_parent(self, value):
         if value and self.instance and value.pk == self.instance.pk:
@@ -123,6 +122,10 @@ class ProductAttributeLinkSerializer(serializers.ModelSerializer):
 class ProductVariantSerializer(serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
     category = serializers.IntegerField(source="product.category_id", read_only=True)
+    product_type = serializers.CharField(source="product.type", read_only=True)
+    is_weighted = serializers.BooleanField(source="product.is_weighted", read_only=True)
+    track_stock = serializers.BooleanField(source="product.track_stock", read_only=True)
+    unit = serializers.CharField(source="product.base_unit", read_only=True)
     stock = serializers.SerializerMethodField()
     total_stock = serializers.SerializerMethodField()
     stock_state = serializers.SerializerMethodField()
@@ -134,6 +137,10 @@ class ProductVariantSerializer(serializers.ModelSerializer):
             "product",
             "product_name",
             "category",
+            "product_type",
+            "is_weighted",
+            "track_stock",
+            "unit",
             "company",
             "name",
             "sku",
@@ -185,6 +192,9 @@ class ProductVariantSerializer(serializers.ModelSerializer):
 
         if not has_permission_code(_actor(self), pc.STOCK_QUANTITY):
             return None
+        annotated = getattr(obj, "total_stock_value", None)
+        if annotated is not None:
+            return str(annotated)
         total = obj.stocks.aggregate(total=Sum("quantity"))["total"]
         return str(total or Decimal("0"))
 

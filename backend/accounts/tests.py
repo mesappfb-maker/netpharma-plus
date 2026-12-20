@@ -1,6 +1,9 @@
 """Connexion, verrouillage PIN et journal de connexions."""
 
+from datetime import timedelta
+
 import pytest
+from django.utils import timezone
 from rest_framework import status
 
 from accounts.models import LoginLog, PasswordResetRequest, Role, User, UserRole
@@ -87,12 +90,12 @@ def test_cinq_tentatives_de_pin_verrouillent_le_compte(cashier):
         assert cashier.check_pin("0000") is False
     cashier.refresh_from_db()
     assert cashier.pin_locked_until is not None
-    assert cashier.check_pin("1357") is False, "le verrou doit bloquer meme le bon PIN"
+    assert cashier.check_pin("135724") is False, "le verrou doit bloquer meme le bon PIN"
 
 
 def test_reussite_du_pin_reinitialise_le_compteur(cashier):
     cashier.check_pin("0000")
-    assert cashier.check_pin("1357") is True
+    assert cashier.check_pin("135724") is True
     cashier.refresh_from_db()
     assert cashier.failed_pin_attempts == 0
 
@@ -100,6 +103,38 @@ def test_reussite_du_pin_reinitialise_le_compteur(cashier):
 def test_set_pin_refuse_un_code_non_numerique(cashier):
     with pytest.raises(ValueError):
         cashier.set_pin("12ab")
+
+
+def test_set_pin_exige_au_moins_six_chiffres(cashier):
+    with pytest.raises(ValueError):
+        cashier.set_pin("12345")
+    cashier.set_pin("123456")
+    assert cashier.check_pin("123456") is True
+
+
+def test_le_verrouillage_pin_s_allonge_a_chaque_reprise(cashier):
+    for _ in range(5):
+        assert cashier.check_pin("000000") is False
+    cashier.refresh_from_db()
+    assert cashier.pin_lockouts == 1
+    assert 4 <= cashier.pin_lock_minutes() <= 5
+
+    # Le verrou expire : cinq nouveaux échecs doublent la durée (10 minutes).
+    cashier.pin_locked_until = timezone.now() - timedelta(seconds=1)
+    cashier.save(update_fields=["pin_locked_until"])
+    for _ in range(5):
+        assert cashier.check_pin("000000") is False
+    cashier.refresh_from_db()
+    assert cashier.pin_lockouts == 2
+    assert 9 <= cashier.pin_lock_minutes() <= 10
+
+    # Un PIN correct remet le compteur de blocages à zéro.
+    cashier.pin_locked_until = timezone.now() - timedelta(seconds=1)
+    cashier.save(update_fields=["pin_locked_until"])
+    assert cashier.check_pin("135724") is True
+    cashier.refresh_from_db()
+    assert cashier.pin_lockouts == 0
+    assert cashier.pin_locked_until is None
 
 
 def test_le_refresh_donne_un_nouveau_token(login, manager):
@@ -122,11 +157,11 @@ def test_utilisateur_inexistant_ne_peut_pas_se_connecter(api):
 
 def test_l_admin_definit_le_pin_d_un_caissier(login, super_admin, cashier, branch):
     client = login(super_admin, branch)
-    response = client.post(f"/api/v1/users/{cashier.id}/set-pin/", {"pin": "5678"}, format="json")
+    response = client.post(f"/api/v1/users/{cashier.id}/set-pin/", {"pin": "567890"}, format="json")
     assert response.status_code == 200, response.content
     assert response.data["status"] == "pin_set"
     cashier.refresh_from_db()
-    assert cashier.check_pin("5678") is True
+    assert cashier.check_pin("567890") is True
 
 
 def test_le_pin_refuse_un_code_trop_court(login, super_admin, cashier, branch):
@@ -140,7 +175,7 @@ def test_un_caissier_ne_peut_pas_changer_le_pin_d_autrui(login, cashier, branch,
     other = User.objects.create_user(email="autre@soleil.ci", password="Pass#2026-test", full_name="Autre")
     other.branches.add(branch2)
     client = login(cashier, branch)
-    response = client.post(f"/api/v1/users/{other.id}/set-pin/", {"pin": "9999"}, format="json")
+    response = client.post(f"/api/v1/users/{other.id}/set-pin/", {"pin": "999999"}, format="json")
     assert response.status_code == 403
 
 
@@ -168,14 +203,14 @@ def test_un_caissier_se_cree_sans_adresse_email(login, super_admin, branch, cash
     client = login(super_admin, branch)
     role = cashier.role_assignments.get().role
     with django_capture_on_commit_callbacks(execute=True):
-        response = _member(client, branch, role, pin="2580")
+        response = _member(client, branch, role, pin="258025")
     assert response.status_code == status.HTTP_201_CREATED, response.content
     assert "password" not in response.data
 
     created = User.objects.get(phone="+243812345678")
     assert created.email is None
     assert created.login_identifier == "+243812345678"
-    assert created.check_pin("2580") is True
+    assert created.check_pin("258025") is True
     assert response.data["temporary_password"], "la personne qui ouvre le compte doit pouvoir donner le mot de passe"
     assert AuditLog.objects.filter(action="role_changed", object_id=str(created.id)).exists()
 
@@ -332,7 +367,7 @@ def test_un_compte_desactive_disparait_du_bouton_pin(api, cashier):
 def test_la_liste_du_pin_ne_melange_pas_les_entreprises(api, cashier, outsider):
     """Sans magasin précisé, l'écran du premier ticket ne liste que l'entreprise principale :
     sinon un poste de caisse afficherait le personnel de toutes les entreprises hébergées."""
-    outsider.set_pin("2468")
+    outsider.set_pin("246824")
     outsider.save(update_fields=["pin_hash"])
     ids = [row["id"] for row in api.get("/api/v1/auth/pin-operators/").data["results"]]
     assert cashier.id in ids
@@ -351,7 +386,7 @@ def test_ecran_du_pin_dit_quand_le_compte_est_verrouille(api, cashier):
     pin = cashier.pin_hash
     for _ in range(5):
         api.post("/api/v1/auth/login-pin/", {"user": cashier.id, "pin": "0000"}, format="json")
-    response = api.post("/api/v1/auth/login-pin/", {"user": cashier.id, "pin": "1357"}, format="json")
+    response = api.post("/api/v1/auth/login-pin/", {"user": cashier.id, "pin": "135724"}, format="json")
     assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY
     assert "verrouill" in _error_on(response, "non_field_errors").lower()
     assert cashier.pin_hash == pin, "le verrou ne doit jamais ecrire un nouveau PIN"
@@ -663,18 +698,18 @@ def test_le_nom_d_utilisateur_est_unique_et_valide(login, super_admin, branch, c
 
 
 def test_le_proprietaire_reinitialise_son_mot_de_passe_avec_son_code_pin(api, login, super_admin, cashier):
-    super_admin.set_pin("2468")
+    super_admin.set_pin("246824")
     super_admin.save(update_fields=["pin_hash", "pin_updated_at"])
     client = login(super_admin)
     too_short = api.post(
         "/api/v1/auth/password/reset-pin/",
-        {"identifier": super_admin.email, "pin": "2468", "new_password": "court"},
+        {"identifier": super_admin.email, "pin": "246824", "new_password": "court"},
         format="json",
     )
     assert too_short.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY, too_short.content
     assert "new_password" in str(too_short.data)
 
-    for identifier, pin in [(super_admin.email, "0000"), (cashier.email, "1357")]:
+    for identifier, pin in [(super_admin.email, "0000"), (cashier.email, "135724")]:
         refused = api.post(
             "/api/v1/auth/password/reset-pin/",
             {"identifier": identifier, "pin": pin, "new_password": "Nouveau#2026-test"},
@@ -685,7 +720,7 @@ def test_le_proprietaire_reinitialise_son_mot_de_passe_avec_son_code_pin(api, lo
 
     done = api.post(
         "/api/v1/auth/password/reset-pin/",
-        {"identifier": super_admin.email, "pin": "2468", "new_password": "Nouveau#2026-test"},
+        {"identifier": super_admin.email, "pin": "246824", "new_password": "Nouveau#2026-test"},
         format="json",
     )
     assert done.status_code == status.HTTP_200_OK, done.content

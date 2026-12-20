@@ -24,15 +24,15 @@ import { useApp } from '../components/AppShell'
 import { ApiError, apiBase, checkServerIdentity, defaultApiBase, setApiBase, sidecarMessage, sync, MAX_ATTEMPTS } from '../api/client'
 import { isDesktop, readAutostart, writeAutostart } from '../desktop/bridge'
 import { outbox } from '../api/offline'
-import { auth, audit, branches, companies, maintenance, platform } from '../api/resources'
+import { auth, audit, branches, companies, maintenance, platform, taxTemplates } from '../api/resources'
 import type { NewMemberBody, PosRules, RemoteAccessState, RevokedPasswords, UpdateState } from '../api/resources'
 import { useAsync, useMutation, type AsyncState } from '../api/useAsync'
 import { session } from '../api/session'
 import { mediaUrl } from '../lib/media'
 import { dateTimeLabel, num, plural, roleHint, roleLabel } from '../lib/format'
-import type { AuditEntry, Branch, Company, EcommerceState, PermissionOption, Role } from '../api/types'
+import type { AuditEntry, Branch, Company, EcommerceState, PermissionOption, Role, TaxTemplate, TaxTemplateInput, TaxTemplateKind } from '../api/types'
 
-type Tab = 'general' | 'modules' | 'users' | 'currencies' | 'sync' | 'system' | 'audit' | 'security'
+type Tab = 'general' | 'modules' | 'users' | 'currencies' | 'taxes' | 'sync' | 'system' | 'audit' | 'security'
 type View<T> = AsyncState<T>
 type PlatformUser = Awaited<ReturnType<typeof platform.users>>[number]
 
@@ -41,6 +41,7 @@ const TABS: { key: Tab; label: string; icon: string }[] = [
   { key: 'modules', label: 'Modules', icon: icons.settings },
   { key: 'users', label: 'Utilisateurs & rôles', icon: icons.users },
   { key: 'currencies', label: 'Devises', icon: icons.cash },
+  { key: 'taxes', label: 'TVA', icon: icons.receipt },
   { key: 'sync', label: 'Réseau & sauvegardes', icon: icons.wifi },
   { key: 'system', label: 'Système', icon: icons.box },
   { key: 'audit', label: 'Journal d’audit', icon: icons.clock },
@@ -68,12 +69,16 @@ export default function Settings() {
   const memberBranchesView = useAsync(() => branches.list(), [tab], tab === 'users')
   const currenciesView = useAsync(() => platform.currencies(), [tab], tab === 'currencies')
   const ratesView = useAsync(() => platform.exchangeRates(), [tab], tab === 'currencies')
+  const taxesView = useAsync(() => taxTemplates.list(), [tab], tab === 'taxes')
   const settingsView = useAsync(() => platform.settings(), [tab], tab === 'system')
   const rulesView = useAsync(() => platform.posRules(), [tab, branch?.id], tab === 'system' && Boolean(branch))
   const healthView = useAsync(() => platform.health(), [tab], tab === 'security')
   const actionsView = useAsync(() => audit.actions(), [tab], tab === 'audit' && canAudit)
   // Journal d'audit : visible uniquement pour l'admin et le gérant (permission audit.view).
-  const tabs = TABS.filter((t) => t.key !== 'audit' || canAudit)
+  // TVA : les modèles se consultent et se modifient avec settings.manage.
+  const tabs = TABS.filter(
+    (t) => (t.key !== 'audit' || canAudit) && (t.key !== 'taxes' || canManage),
+  )
 
   return (
     <div className="space-y-4">
@@ -134,6 +139,10 @@ export default function Settings() {
           currenciesView={currenciesView}
           ratesView={ratesView}
         />
+      )}
+
+      {tab === 'taxes' && (
+        <TaxesTab canManage={canManage} companyId={branch?.company ?? null} view={taxesView} />
       )}
 
       {tab === 'sync' && <SyncTab />}
@@ -1743,7 +1752,7 @@ function MemberDialog({
     const username = form.username.trim()
     if (username && !/^[A-Za-z0-9._-]{3,48}$/.test(username))
       next.username = '3 à 48 caractères : lettres, chiffres, point, tiret ou souligné, sans espace.'
-    if (form.pin && !/^\d{4,8}$/.test(form.pin)) next.pin = '4 à 8 chiffres.'
+    if (form.pin && !/^\d{6,8}$/.test(form.pin)) next.pin = '6 à 8 chiffres.'
     if (!form.role) next.role = 'Choisissez un rôle.'
     if (!form.branch) next.branch = 'Choisissez la branche.'
     setErrors(next)
@@ -1854,7 +1863,7 @@ function MemberDialog({
         <Field
           label="Code PIN de caisse"
           error={errors.pin}
-          hint="4 à 8 chiffres, pour ouvrir la caisse sans mot de passe. Laissez vide pour ne pas en créer."
+          hint="6 à 8 chiffres, pour ouvrir la caisse sans mot de passe. Laissez vide pour ne pas en créer."
         >
           <Input
             value={form.pin}
@@ -1888,7 +1897,7 @@ function PinDialog({ target, onClose, onDone }: { target: { id: number; name: st
   const [ask, setAsk] = useState(false)
   const m = useMutation<{ id: number; pin: string }>((v) => platform.setPin(v.id, v.pin))
 
-  const validPin = /^\d{4}$/.test(pin)
+  const validPin = /^\d{6,8}$/.test(pin)
   const validConfirm = pin === confirm
   function reset() {
     setPin('')
@@ -1912,12 +1921,12 @@ function PinDialog({ target, onClose, onDone }: { target: { id: number; name: st
     <>
       <Modal open={target !== null} title={`PIN caisse — ${target?.name ?? ''}`} onClose={() => { reset(); onClose() }}>
         <div className="space-y-3">
-          <p className="text-xs text-slate-500">Le PIN doit contenir exactement 4 chiffres. Il sera journalisé dans l’audit.</p>
-          <Field label="Nouveau PIN" required error={!validPin && pin ? '4 chiffres requis.' : undefined}>
-            <Input inputMode="numeric" maxLength={4} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, ''))} className="text-center font-mono tracking-[0.5em]" />
+          <p className="text-xs text-slate-500">Le PIN doit contenir entre 6 et 8 chiffres. Il sera journalisé dans l’audit.</p>
+          <Field label="Nouveau PIN" required error={!validPin && pin ? '6 à 8 chiffres requis.' : undefined}>
+            <Input inputMode="numeric" maxLength={8} value={pin} onChange={(e) => setPin(e.target.value.replace(/\D/g, '').slice(0, 8))} className="text-center font-mono tracking-[0.5em]" />
           </Field>
           <Field label="Confirmer le PIN" required error={pin && !validConfirm ? 'Les PIN ne correspondent pas.' : undefined}>
-            <Input inputMode="numeric" maxLength={4} value={confirm} onChange={(e) => setConfirm(e.target.value.replace(/\D/g, ''))} className="text-center font-mono tracking-[0.5em]" />
+            <Input inputMode="numeric" maxLength={8} value={confirm} onChange={(e) => setConfirm(e.target.value.replace(/\D/g, '').slice(0, 8))} className="text-center font-mono tracking-[0.5em]" />
           </Field>
           {m.error && <p className="text-xs font-medium text-rose-600">{m.error}</p>}
           <div className="flex justify-end gap-2">
@@ -2706,6 +2715,12 @@ function RemoteAccessCard() {
             onTest={() => void test(state.lan_url as string)}
           />
         )}
+        {state.lan && (
+          <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-[11px] leading-relaxed text-amber-800 dark:bg-amber-500/10 dark:text-amber-200">
+            Le partage Wi-Fi circule en clair sur le réseau de la boutique : réservez-le à un réseau de confiance que
+            vous maîtrisez. Pour un accès à distance chiffré, utilisez l’option Tailscale ci-dessous (HTTPS).
+          </p>
+        )}
         {state.lan && !state.lan_url && (
           <p className="mt-2 text-xs text-slate-500">
             Ce poste n’a pas d’adresse réseau détectée : branchez-le à la box, puis redémarrez la caisse.
@@ -3350,5 +3365,279 @@ function InfoRow({ label, value }: { label: string; value: string }) {
       <span className="text-xs text-slate-500">{label}</span>
       <span className="text-right font-semibold text-slate-800 dark:text-slate-100">{value}</span>
     </div>
+  )
+}
+
+const TAX_KINDS: { value: TaxTemplateKind; label: string }[] = [
+  { value: 'standard', label: 'Taux standard' },
+  { value: 'reduced', label: 'Taux réduit' },
+  { value: 'zero', label: 'Taux nul' },
+  { value: 'exempt', label: 'Exonéré' },
+]
+
+function TaxesTab({
+  canManage,
+  companyId,
+  view,
+}: {
+  canManage: boolean
+  companyId: number | null
+  view: View<TaxTemplate[]>
+}) {
+  const [formOpen, setFormOpen] = useState(false)
+  const [editing, setEditing] = useState<TaxTemplate | null>(null)
+  const [deleting, setDeleting] = useState<TaxTemplate | null>(null)
+  const [notice, setNotice] = useState('')
+
+  const deleteM = useMutation(async (row: TaxTemplate) => {
+    await taxTemplates.remove(row.id)
+  })
+
+  const rows = view.data ?? []
+
+  function openCreate() {
+    setEditing(null)
+    setNotice('')
+    setFormOpen(true)
+  }
+
+  function openEdit(row: TaxTemplate) {
+    setEditing(row)
+    setNotice('')
+    setFormOpen(true)
+  }
+
+  async function confirmDelete() {
+    if (!deleting) return
+    setNotice('')
+    const ok = await deleteM.run(deleting)
+    if (!ok) return
+    setNotice(`Taux « ${deleting.name} » supprimé.`)
+    setDeleting(null)
+    view.refetch()
+  }
+
+  const columns: Column<TaxTemplate>[] = [
+    {
+      key: 'name',
+      label: 'Taux de TVA',
+      cell: (t) => (
+        <div>
+          <p className="font-semibold text-slate-800 dark:text-slate-100">{t.name}</p>
+          <p className="font-mono text-[11px] text-slate-500">{t.code}</p>
+        </div>
+      ),
+    },
+    {
+      key: 'kind',
+      label: 'Type',
+      cell: (t) => <span className="text-xs">{TAX_KINDS.find((k) => k.value === t.kind)?.label ?? t.kind}</span>,
+    },
+    {
+      key: 'rate',
+      label: 'Taux',
+      align: 'right',
+      cell: (t) => <span className="font-mono font-semibold">{num(Number(t.rate))} %</span>,
+    },
+    {
+      key: 'status',
+      label: 'Statut',
+      cell: (t) => (
+        <div className="flex flex-wrap gap-1.5">
+          {t.is_default && <Badge tone="blue">Par défaut</Badge>}
+          <Badge tone={t.is_active ? 'green' : 'slate'}>{t.is_active ? 'Actif' : 'Inactif'}</Badge>
+        </div>
+      ),
+    },
+  ]
+
+  if (canManage) {
+    columns.push({
+      key: 'actions',
+      label: '',
+      align: 'right',
+      cell: (t) => (
+        <div className="flex items-center justify-end gap-1.5">
+          <Button size="sm" variant="outline" onClick={() => openEdit(t)}>
+            Modifier
+          </Button>
+          <Button size="sm" variant="ghost" onClick={() => setDeleting(t)}>
+            <span className="text-rose-600 dark:text-rose-300">Supprimer</span>
+          </Button>
+        </div>
+      ),
+    })
+  }
+
+  return (
+    <div className="space-y-4">
+      {notice && (
+        <p className="rounded-xl bg-emerald-50 px-4 py-2.5 text-xs font-semibold text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-200">
+          {notice}
+        </p>
+      )}
+      {deleteM.error && (
+        <p className="rounded-xl bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-800 dark:bg-rose-500/15 dark:text-rose-200">
+          {deleteM.error}
+        </p>
+      )}
+      <Card
+        title="Taux de TVA"
+        subtitle="Les taux proposés au catalogue produits et appliqués sur les tickets et rapports"
+        action={
+          canManage ? (
+            <Button size="sm" onClick={openCreate}>
+              Nouveau taux
+            </Button>
+          ) : null
+        }
+      >
+        {view.loading && !view.data ? (
+          <Skeleton rows={4} />
+        ) : view.error && !view.data ? (
+          <ErrorState message={view.error} onRetry={view.refetch} />
+        ) : rows.length ? (
+          <Table columns={columns} rows={rows} rowKey={(t) => t.id} />
+        ) : (
+          <Empty title="Aucun taux de TVA" hint="Créez par exemple « TVA 16 % » ou « Exonéré »." />
+        )}
+      </Card>
+
+      {formOpen && (
+        <TaxFormModal
+          key={editing?.id ?? 'new'}
+          template={editing}
+          companyId={companyId}
+          onClose={() => setFormOpen(false)}
+          onSaved={(message) => {
+            setFormOpen(false)
+            setNotice(message)
+            view.refetch()
+          }}
+        />
+      )}
+
+      <ConfirmDialog
+        open={deleting !== null}
+        title="Supprimer le taux de TVA"
+        message={`Supprimer « ${deleting?.name ?? ''} » ? Les produits qui l’utilisent devront recevoir un autre taux.`}
+        confirmLabel="Supprimer"
+        danger
+        onConfirm={() => void confirmDelete()}
+        onCancel={() => setDeleting(null)}
+      />
+    </div>
+  )
+}
+
+function TaxFormModal({
+  template,
+  companyId,
+  onClose,
+  onSaved,
+}: {
+  template: TaxTemplate | null
+  companyId: number | null
+  onClose: () => void
+  onSaved: (message: string) => void
+}) {
+  const editing = template !== null
+  const [name, setName] = useState(template?.name ?? '')
+  const [code, setCode] = useState(template?.code ?? '')
+  const [kind, setKind] = useState<TaxTemplateKind>(template?.kind ?? 'standard')
+  const [rate, setRate] = useState(template?.rate ?? '16')
+  const [isDefault, setIsDefault] = useState(template?.is_default ?? false)
+  const [isActive, setIsActive] = useState(template?.is_active ?? true)
+
+  const rateValue = Number(rate.replace(',', '.'))
+  const rateOk = rate.trim() !== '' && Number.isFinite(rateValue) && rateValue >= 0 && rateValue <= 100
+  const canSubmit = name.trim().length > 0 && code.trim().length > 0 && rateOk
+
+  const saveM = useMutation<void>(async () => {
+    const payload: TaxTemplateInput = {
+      company: template?.company ?? companyId,
+      name: name.trim(),
+      code: code.trim().toUpperCase(),
+      kind,
+      rate: String(rateValue),
+      is_default: isDefault,
+      is_active: isActive,
+    }
+    if (template) await taxTemplates.update(template.id, payload)
+    else await taxTemplates.create(payload)
+    if (isDefault && isActive) {
+      const siblings = (await taxTemplates.list()).filter(
+        (t) => t.id !== template?.id && t.is_default && (t.company ?? null) === (payload.company ?? null),
+      )
+      await Promise.all(siblings.map((t) => taxTemplates.update(t.id, { is_default: false })))
+    }
+  })
+
+  async function submit() {
+    if (!canSubmit) return
+    const ok = await saveM.run()
+    if (ok) onSaved(editing ? `Taux « ${name.trim()} » modifié.` : `Taux « ${name.trim()} » créé.`)
+  }
+
+  return (
+    <Modal
+      open
+      title={editing ? 'Modifier le taux de TVA' : 'Nouveau taux de TVA'}
+      subtitle="Le taux s’applique aux produits qui le choisissent dans leur fiche."
+      width="max-w-xl"
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Annuler
+          </Button>
+          <Button disabled={!canSubmit || saveM.pending} onClick={() => void submit()}>
+            {saveM.pending ? 'Enregistrement…' : editing ? 'Enregistrer' : 'Créer'}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        {saveM.error && (
+          <p className="rounded-xl bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800 dark:bg-rose-500/15 dark:text-rose-200">
+            {saveM.error}
+          </p>
+        )}
+        <Field label="Libellé" required>
+          <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={64} placeholder="Ex. TVA 16 %" />
+        </Field>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Code" required hint="Sigle court affiché sur les documents.">
+            <Input value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} maxLength={16} placeholder="TVA16" />
+          </Field>
+          <Field label="Taux (%)" required error={rate.trim() !== '' && !rateOk ? 'Entre 0 et 100.' : undefined}>
+            <Input inputMode="decimal" value={rate} onChange={(e) => setRate(e.target.value)} placeholder="16" />
+          </Field>
+        </div>
+        <Field label="Type">
+          <Select value={kind} onChange={(e) => setKind(e.target.value as TaxTemplateKind)}>
+            {TAX_KINDS.map((option) => (
+              <option key={option.value} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </Select>
+        </Field>
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">Taux par défaut</p>
+            <p className="text-[11px] text-slate-500">Proposé d’abord lors de la création d’un produit.</p>
+          </div>
+          <Toggle checked={isDefault} onChange={setIsDefault} />
+        </div>
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">Actif</p>
+            <p className="text-[11px] text-slate-500">Désactivez pour retirer ce taux des choix sans le supprimer.</p>
+          </div>
+          <Toggle checked={isActive} onChange={setIsActive} />
+        </div>
+      </div>
+    </Modal>
   )
 }

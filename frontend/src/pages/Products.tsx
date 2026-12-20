@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent } from 'react'
 import {
   Badge,
@@ -27,7 +27,7 @@ import { BarcodeLabelsModal } from '../components/BarcodeLabels'
 import { products } from '../api/resources'
 import { ApiError } from '../api/client'
 import { useAsync, useMutation } from '../api/useAsync'
-import type { Category, Product, ProductVariant } from '../api/types'
+import type { Category, EquivalentItem, Product, ProductVariant } from '../api/types'
 import { moneyOf, num, plural, qtyOf } from '../lib/format'
 import { mediaUrl } from '../lib/media'
 import { PRODUCT_TYPES, UNITS, typeLabel, unitLabel } from '../lib/units'
@@ -96,7 +96,7 @@ export default function Products() {
   const categories = useAsync(() => products.categories({ ordering: 'name' }), [], active)
   const view = useAsync(
     () =>
-      products.list({
+      products.page({
         search: search || undefined,
         category: cat === 'all' ? undefined : Number(cat),
         base_unit: unit === 'all' ? undefined : unit,
@@ -104,8 +104,10 @@ export default function Products() {
         ordering: `${asc ? '' : '-'}${sort}`,
         low_stock_branch: level === 'low' ? branch?.id : undefined,
         out_of_stock_branch: level === 'out' ? branch?.id : undefined,
+        page,
+        page_size: PER_PAGE,
       }),
-    [search, cat, unit, status, sort, asc, level, branch?.id],
+    [search, cat, unit, status, sort, asc, level, branch?.id, page],
     active,
   )
 
@@ -122,10 +124,10 @@ export default function Products() {
     void unitSave.run({ id: product.id, base_unit: next })
   }
 
-  const rows = view.data ?? []
-  const pages = Math.max(1, Math.ceil(rows.length / PER_PAGE))
+  const rows = view.data?.results ?? []
+  const total = view.data?.count ?? 0
+  const pages = Math.max(1, Math.ceil(total / PER_PAGE))
   const current = Math.min(page, pages)
-  const slice = rows.slice((current - 1) * PER_PAGE, current * PER_PAGE)
   const detailRow = detail ? (rows.find((p) => p.id === detail.id) ?? detail) : null
 
   async function runScan() {
@@ -157,7 +159,9 @@ export default function Products() {
     if (await archive.run(archiveTarget.id)) {
       setArchiveTarget(null)
       setDetail(null)
-      view.refetch()
+      // Dernière fiche de la page : on recule d'une page plutôt que de demander une page inexistante.
+      if (rows.length <= 1 && page > 1) setPage(page - 1)
+      else view.refetch()
     }
   }
 
@@ -314,7 +318,7 @@ export default function Products() {
       )}
 
       <Card
-        title={plural(rows.length, 'référence')}
+        title={view.data ? plural(total, 'référence') : 'Catalogue produits'}
         subtitle="Un produit porte au moins une variante ; chaque variante a un SKU et un code-barres uniques par entreprise."
         action={<Badge tone="slate">{branch.name} · {branch.code}</Badge>}
       >
@@ -360,7 +364,7 @@ export default function Products() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                  {slice.map((p) => (
+                  {rows.map((p) => (
                     <tr key={p.id} className="transition hover:bg-slate-50/80 dark:hover:bg-white/5">
                       <td className="px-4 py-3">
                         <div className="flex items-center gap-3">
@@ -425,26 +429,17 @@ export default function Products() {
 
             <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 px-4 py-3 text-xs dark:border-white/5">
               <span className="text-slate-500">
-                Page {current} sur {pages} · {plural(rows.length, 'référence')}
+                Page {current} sur {pages} · {plural(total, 'référence')}
                 {view.error && ` · ${view.error}`}
                 {unitSave.error && ` · Unité non enregistrée : ${unitSave.error}`}
               </span>
-              <div className="flex gap-1">
+              <div className="flex items-center gap-1">
                 <Button size="sm" variant="secondary" disabled={current <= 1} onClick={() => setPage(current - 1)}>
                   ← Précédent
                 </Button>
-                {Array.from({ length: pages }).map((_, i) => (
-                  <button
-                    key={i}
-                    onClick={() => setPage(i + 1)}
-                    className={cx(
-                      'h-9 w-9 rounded-xl text-xs font-bold',
-                      i + 1 === current ? 'bg-brand-700 text-white' : 'bg-slate-100 text-slate-600 dark:bg-white/10 dark:text-slate-300',
-                    )}
-                  >
-                    {i + 1}
-                  </button>
-                ))}
+                <span className="px-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                  {current} / {pages}
+                </span>
                 <Button size="sm" variant="secondary" disabled={current >= pages} onClick={() => setPage(current + 1)}>
                   Suivant →
                 </Button>
@@ -650,6 +645,7 @@ export default function Products() {
             {detailRow.variants.length === 0 && (
               <Empty title="Aucune variante active" hint="Un produit sans variante ne peut pas être vendu en caisse." />
             )}
+            <ProductRelations key={detailRow.id} productId={detailRow.id} canManage={canManage} />
             </>
             )}
           </div>
@@ -1040,6 +1036,8 @@ function ProductForm({
           </div>
         </div>
 
+        {product && <ProductRelations productId={product.id} />}
+
         <Field
           label="Vignette du produit"
           hint="Photo choisie sur ce poste, enregistrée avec la fiche. PNG ou JPEG, 2 Mo maximum."
@@ -1140,6 +1138,211 @@ function ProductForm({
         )}
       </div>
     </Modal>
+  )
+}
+
+/** Panneau de la fiche produit : les produits à proposer au comptoir quand celui-ci manque. */
+function ProductRelations({ productId, canManage = true }: { productId: number; canManage?: boolean }) {
+  const [rows, setRows] = useState<EquivalentItem[] | null>(null)
+  const [loadError, setLoadError] = useState('')
+  const [error, setError] = useState('')
+  const [busyId, setBusyId] = useState<number | null>(null)
+  const [pickerOpen, setPickerOpen] = useState(false)
+  const [filter, setFilter] = useState('')
+  // Le catalogue n'est chargé qu'à l'ouverture de la liste déroulante : la fiche s'ouvre vite.
+  const catalog = useAsync(() => products.posSelect(), [pickerOpen], pickerOpen)
+
+  useEffect(() => {
+    let cancelled = false
+    products
+      .equivalents(productId)
+      .then((payload) => {
+        if (!cancelled) setRows(payload.results.filter((row) => row.match === 'manual'))
+      })
+      .catch((cause) => {
+        if (!cancelled) {
+          setLoadError(
+            cause instanceof ApiError
+              ? cause.details?.[0]?.message || cause.message
+              : 'Chargement des produits en relation impossible.',
+          )
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [productId])
+
+  const allOptions = useMemo(() => {
+    const seen = new Map<number, { id: number; name: string; sku: string; barcode: string }>()
+    for (const row of catalog.data?.results ?? []) {
+      if (row.product === productId || seen.has(row.product)) continue
+      seen.set(row.product, { id: row.product, name: row.product_name, sku: row.sku, barcode: row.barcode })
+    }
+    return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name, 'fr'))
+  }, [catalog.data, productId])
+
+  const options = useMemo(() => {
+    const q = filter.trim().toLowerCase()
+    const matched = q
+      ? allOptions.filter(
+          (option) =>
+            option.name.toLowerCase().includes(q) || option.sku.toLowerCase().includes(q) || option.barcode.includes(q),
+        )
+      : allOptions
+    return matched.slice(0, 30)
+  }, [allOptions, filter])
+
+  function apply(payload: { results: EquivalentItem[] }) {
+    setRows(payload.results.filter((row) => row.match === 'manual'))
+  }
+
+  async function link(candidateId: number) {
+    if (busyId !== null) return
+    setBusyId(candidateId)
+    setError('')
+    try {
+      apply(await products.linkEquivalent(productId, candidateId))
+    } catch (cause) {
+      setError(
+        cause instanceof ApiError ? cause.details?.[0]?.message || cause.message : 'Association impossible.',
+      )
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  async function unlink(relatedId: number) {
+    if (busyId !== null) return
+    setBusyId(relatedId)
+    setError('')
+    try {
+      apply(await products.unlinkEquivalent(productId, relatedId))
+    } catch (cause) {
+      setError(
+        cause instanceof ApiError ? cause.details?.[0]?.message || cause.message : 'Retrait impossible.',
+      )
+    } finally {
+      setBusyId(null)
+    }
+  }
+
+  return (
+    <div className="space-y-3 rounded-2xl border border-slate-200 p-4 dark:border-white/10">
+      <div>
+        <p className="text-xs font-bold uppercase tracking-wide text-slate-500">Produits en relation</p>
+        <p className="mt-0.5 text-[11px] text-slate-500">
+          En caisse, quand ce produit est en rupture, la fenêtre contextuelle propose ces produits — et l’inverse
+          est vrai aussi. Les fiches partageant la même DCI sont rapprochées automatiquement.
+        </p>
+      </div>
+
+      {loadError ? (
+        <p className="text-xs font-semibold text-rose-600 dark:text-rose-400">{loadError}</p>
+      ) : rows === null ? (
+        <p className="text-xs text-slate-400">Chargement…</p>
+      ) : rows.length === 0 ? (
+        <p className="text-xs text-slate-500">Aucun produit associé pour l’instant.</p>
+      ) : (
+        <ul className="space-y-1.5">
+          {rows.map((row) => (
+            <li
+              key={row.id}
+              className="flex items-center justify-between gap-3 rounded-xl bg-slate-50 px-3 py-2 dark:bg-white/5"
+            >
+              <div className="min-w-0">
+                <p className="truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
+                  {row.product_name}
+                </p>
+                <p className="truncate text-[11px] text-slate-500">
+                  {[row.form, row.dosage, row.dci].filter(Boolean).join(' · ') || row.sku}
+                </p>
+              </div>
+              {canManage && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={busyId !== null}
+                  onClick={() => void unlink(row.product)}
+                >
+                  {busyId === row.product ? 'Retrait…' : 'Retirer'}
+                </Button>
+              )}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {canManage && (
+      <div>
+        <Button
+          size="sm"
+          variant="outline"
+          icon={<Icon path={pickerOpen ? icons.minus : icons.plus} className="h-4 w-4" />}
+          onClick={() => setPickerOpen((open) => !open)}
+        >
+          {pickerOpen ? 'Masquer la liste des produits' : 'Associer un produit…'}
+        </Button>
+        {pickerOpen && (
+          <div className="mt-2 space-y-2 rounded-xl border border-slate-200 bg-white p-3 dark:border-white/10 dark:bg-slate-900">
+            <Input
+              autoFocus
+              value={filter}
+              onChange={(e) => setFilter(e.target.value)}
+              placeholder="Rechercher un produit, un SKU ou un code-barres…"
+              aria-label="Rechercher un produit à associer"
+              data-enter-ignore
+            />
+            {catalog.loading && !catalog.data ? (
+              <p className="text-xs text-slate-400">Chargement du catalogue…</p>
+            ) : catalog.error ? (
+              <p className="text-xs font-semibold text-rose-600 dark:text-rose-400">{catalog.error}</p>
+            ) : options.length === 0 ? (
+              <p className="text-xs text-slate-500">Aucun autre produit ne correspond.</p>
+            ) : (
+              <ul className="max-h-52 divide-y divide-slate-100 overflow-y-auto border border-slate-100 dark:divide-white/5 dark:border-white/10">
+                {options.map((option) => {
+                  const linked = rows?.some((row) => row.product === option.id) ?? false
+                  return (
+                    <li key={option.id}>
+                      <button
+                        type="button"
+                        disabled={busyId !== null || linked}
+                        onClick={() => void link(option.id)}
+                        className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left transition hover:bg-teal-50 disabled:cursor-default disabled:opacity-50 dark:hover:bg-teal-500/10"
+                      >
+                        <span className="min-w-0">
+                          <span className="block truncate text-xs font-semibold text-slate-800 dark:text-slate-100">
+                            {option.name}
+                          </span>
+                          <span className="block truncate font-mono text-[10px] text-slate-400">
+                            {option.sku}
+                            {option.barcode ? ` · ${option.barcode}` : ''}
+                          </span>
+                        </span>
+                        <span className="shrink-0 text-[11px] font-semibold text-teal-800 dark:text-teal-300">
+                          {busyId === option.id ? 'Association…' : linked ? 'Déjà associé' : 'Associer'}
+                        </span>
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+            <p className="text-[10px] text-slate-400">
+              La relation vaut dans les deux sens : chaque produit associé proposera l’autre en cas de rupture.
+              {options.length === 30 ? ' Affinez la recherche pour voir les autres produits.' : ''}
+            </p>
+          </div>
+        )}
+      </div>
+      )}
+      {error && (
+        <p role="alert" className="text-xs font-semibold text-rose-600 dark:text-rose-400">
+          {error}
+        </p>
+      )}
+    </div>
   )
 }
 

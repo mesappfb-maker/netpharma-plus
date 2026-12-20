@@ -118,6 +118,15 @@ class CSVExportMixin:
     export_fields = ()
     export_filename = "export"
 
+    def perform_content_negotiation(self, request, force=False):
+        """Le CSV est écrit à la main : ne pas laisser DRF négocier ``Accept: text/csv``.
+
+        Sans renderer CSV enregistré, la négociation échoue en 406 avant même d'entrer dans
+        l'action. Comme pour les pièces binaires, on traverse la négociation avec JSON et la
+        réponse garde son propre ``Content-Type: text/csv``.
+        """
+        return JSONRenderer(), "application/json"
+
     @action(detail=False, methods=["get"], url_path="export")
     def export(self, request, *args, **kwargs):
         queryset = self.filter_queryset(self.get_queryset())

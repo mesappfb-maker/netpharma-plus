@@ -152,3 +152,94 @@ def test_la_valeur_estimee_est_calculee_cote_serveur(branch, branch2, variant, s
     )
     StockTransferLine.objects.create(transfer=transfer, variant=variant, quantity=Decimal(2))
     assert transfer.estimated_value == (variant.cost * Decimal(2)).quantize(Decimal("0.01"))
+
+
+def _prepared_transfer(branch, branch2, variant, manager, reference="TR-PART"):
+    transfer = StockTransfer.objects.create(
+        company=branch.company, source_branch=branch, target_branch=branch2, reference=reference
+    )
+    line = StockTransferLine.objects.create(transfer=transfer, variant=variant, quantity=Decimal(30))
+    services.dispatch_transfer(transfer, manager)
+    return transfer, line
+
+
+def _post_action(action_name, user, data, pk):
+    request = factory.post(BASE, data, format="json")
+    force_authenticate(request, user=user)
+    view = StockTransferViewSet.as_view({"post": action_name})
+    response = view(request, pk=pk)
+    response.render()
+    return response
+
+
+def test_reception_partielle_sans_motif_est_refusee(branch, branch2, variant, stocked, manager):
+    transfer, line = _prepared_transfer(branch, branch2, variant, manager)
+    response = _post_action("receive", manager, {"lines": [{"line": line.id, "quantity": "20"}]}, transfer.id)
+    assert response.status_code == 400, response.data
+    transfer.refresh_from_db()
+    line.refresh_from_db()
+    assert transfer.status == StockTransfer.Status.PREPARED
+    assert line.received_quantity == Decimal("0")
+    assert available_quantity(branch2, variant) == Decimal("0.000")
+
+
+def test_reception_partielle_motivee_enregistre_le_motif_et_l_audit(
+    branch, branch2, variant, stocked, manager, django_capture_on_commit_callbacks
+):
+    from audit.models import AuditLog
+
+    transfer, line = _prepared_transfer(branch, branch2, variant, manager)
+    with django_capture_on_commit_callbacks(execute=True):
+        response = _post_action(
+            "receive",
+            manager,
+            {"lines": [{"line": line.id, "quantity": "20", "variance_reason": " 3 flacons cassés "}]},
+            transfer.id,
+        )
+    assert response.status_code == 200, response.data
+    transfer.refresh_from_db()
+    line.refresh_from_db()
+    assert transfer.status == StockTransfer.Status.RECEIVED
+    assert line.received_quantity == Decimal("20.000")
+    assert line.variance_reason == "3 flacons cassés"
+    assert response.data["lines"][0]["variance_reason"] == "3 flacons cassés"
+    assert available_quantity(branch2, variant) == Decimal("20.000")
+    assert available_quantity(branch, variant) == Decimal("70.000")
+    audit = AuditLog.objects.filter(action="transfer_receive", object_id=str(transfer.pk)).latest("created_at")
+    assert "1 écart" in audit.reason
+    assert audit.changes["lines"][0]["gap"] == "10.000"
+    assert audit.changes["lines"][0]["reason"] == "3 flacons cassés"
+
+
+def test_reception_partielle_avec_ligne_complete_et_ligne_manquante(branch, branch2, variant, product, manager, stocked):
+    from inventory.services import initial_stock
+    from products.models import ProductVariant
+
+    other = ProductVariant.objects.create(product=product, name="Lot", sku="SKU-PART-2", price=Decimal(600), cost=Decimal(420))
+    initial_stock(branch, other, Decimal("10"), created_by=manager)
+    transfer = StockTransfer.objects.create(
+        company=branch.company, source_branch=branch, target_branch=branch2, reference="TR-PART2"
+    )
+    first = StockTransferLine.objects.create(transfer=transfer, variant=variant, quantity=Decimal(10))
+    second = StockTransferLine.objects.create(transfer=transfer, variant=other, quantity=Decimal(4))
+    services.dispatch_transfer(transfer, manager)
+    # Seule la premi?re ligne est renseign?e : la seconde est r?put?e re?ue int?gralement.
+    response = _post_action("receive", manager, {"lines": [{"line": first.id, "quantity": "7", "reason": "Casse"}]}, transfer.id)
+    assert response.status_code == 200, response.data
+    first.refresh_from_db()
+    second.refresh_from_db()
+    assert first.received_quantity == Decimal("7.000") and first.variance_reason == "Casse"
+    assert second.received_quantity == Decimal("4.000") and second.variance_reason == ""
+    assert available_quantity(branch2, other) == Decimal("4.000")
+
+
+def test_reception_superieure_a_l_expedition_est_refusee(branch, branch2, variant, stocked, manager):
+    transfer, line = _prepared_transfer(branch, branch2, variant, manager, reference="TR-OVER")
+    response = _post_action(
+        "receive",
+        manager,
+        {"lines": [{"line": line.id, "quantity": "40", "variance_reason": "Erreur"}]},
+        transfer.id,
+    )
+    assert response.status_code == 400
+    assert available_quantity(branch2, variant) == Decimal("0.000")

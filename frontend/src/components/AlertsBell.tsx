@@ -24,12 +24,14 @@ export type AlertsBellProps = {
   blocking: number
   /** Demander l'état frais au serveur : on le fait à l'ouverture du volet. */
   onOpen?: () => void
+  /** Acquitter une notification interne avant d'ouvrir l'écran qui la détaille. */
+  onRead?: (notificationId: number) => Promise<void> | void
   restarting: boolean
   restartMessage: string
   restart: () => void
 }
 
-export function AlertsBell({ alerts, blocking, onOpen, restarting, restartMessage, restart }: AlertsBellProps) {
+export function AlertsBell({ alerts, blocking, onOpen, onRead, restarting, restartMessage, restart }: AlertsBellProps) {
   const [open, setOpen] = useState(false)
   const anchor = useRef<HTMLDivElement>(null)
   const navigate = useNavigate()
@@ -60,7 +62,19 @@ export function AlertsBell({ alerts, blocking, onOpen, restarting, restartMessag
       return
     }
     setOpen(false)
-    if (row.to) navigate(row.to)
+    const go = () => {
+      if (row.to) navigate(row.to)
+    }
+    if (row.notificationId !== undefined && onRead) {
+      // La notification est acquittée avant la navigation : si le serveur ne répond pas, on ouvre
+      // quand même l'écran, qui retentera la lecture.
+      void Promise.resolve()
+        .then(() => onRead(row.notificationId as number))
+        .catch(() => undefined)
+        .finally(go)
+      return
+    }
+    go()
   }
 
   const count = alerts.length

@@ -43,7 +43,7 @@ PROFILE_MODULES = {
     ],
     "pharmacy": [
         "catalog", "stock", "transfers", "purchases", "pos", "customers", "cash", "expenses", "returns",
-        "reports", "audit", "notifications", "backups", "printing", "offline", "multi_currency", "tax", "lots",
+        "promotions", "reports", "audit", "notifications", "backups", "printing", "offline", "multi_currency", "tax", "lots",
     ],
     "hardware": [
         "catalog", "stock", "transfers", "purchases", "pos", "customers", "credit", "cash", "expenses",

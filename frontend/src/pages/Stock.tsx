@@ -22,14 +22,20 @@ import type { Column, PeriodValue } from '../components/ui'
 import { useApp } from '../components/AppShell'
 import { branches, products, stock, transfers } from '../api/resources'
 import { useAsync, useMutation } from '../api/useAsync'
-import type { BranchBrief, Stock as StockRow, StockMovement, StockSnapshot, StockTransfer } from '../api/types'
-import { dateTimeLabel, moneyOf, monthYearLabel, num, plural, qtyOf } from '../lib/format'
+import type { BranchBrief, Lot, Stock as StockRow, StockMovement, StockSnapshot, StockTransfer, TransferLine } from '../api/types'
+import { dateLabel, dateTimeLabel, moneyOf, monthYearLabel, num, plural, qtyOf } from '../lib/format'
 
-type Tab = 'etats' | 'ajustements' | 'inventaire' | 'archives' | 'mouvements' | 'transferts'
+type Tab = 'etats' | 'ajustements' | 'inventaire' | 'archives' | 'mouvements' | 'lots' | 'transferts'
 type Level = 'all' | 'low' | 'out'
+type LotStatus = 'all' | 'expired' | 'expiring' | 'ok' | 'no_expiry'
 type AdjustInput = { variant: number; mode: 'delta' | 'set'; quantity: string; reason: string; stocked: boolean }
 
-type AlertsPayload = { low_stock: StockRow[]; out_of_stock: StockRow[] }
+type AlertsPayload = {
+  low_stock: StockRow[]
+  out_of_stock: StockRow[]
+  expired_lots?: Lot[]
+  expiring_lots?: Lot[]
+}
 type AdjustPayload = {
   applied?: { variant: string; movement_id: number | null; quantity: string; balance_after: string }[]
   errors?: { variant: string; message: string }[]
@@ -71,6 +77,13 @@ const STOCK_ORDERING: { value: string; label: string }[] = [
 
 const gapsOf = (transfer: StockTransfer) => transfer.lines.filter((l) => num(l.received_quantity) < num(l.quantity))
 
+const LOT_STATUS: Record<Lot['status'], { label: string; tone: 'red' | 'amber' | 'green' | 'slate' }> = {
+  expired: { label: 'Périmé', tone: 'red' },
+  expiring: { label: 'Sous 30 jours', tone: 'amber' },
+  ok: { label: 'OK', tone: 'green' },
+  no_expiry: { label: 'Sans péremption', tone: 'slate' },
+}
+
 export default function Stock() {
   const { user, branch, can } = useApp()
   const canView = can('stock.view')
@@ -91,6 +104,10 @@ export default function Stock() {
   const [movementType, setMovementType] = useState('')
   const [movePeriod, setMovePeriod] = useState<PeriodValue>({ from: '', to: '' })
 
+  const [lotQuery, setLotQuery] = useState('')
+  const [lotSearch, setLotSearch] = useState('')
+  const [lotStatus, setLotStatus] = useState<LotStatus>('all')
+
   const [transferOpen, setTransferOpen] = useState(false)
   const [dispatchTarget, setDispatchTarget] = useState<StockTransfer | null>(null)
   const [receiveTarget, setReceiveTarget] = useState<StockTransfer | null>(null)
@@ -105,6 +122,11 @@ export default function Stock() {
     const timer = setTimeout(() => setMoveSearch(moveQuery.trim()), 350)
     return () => clearTimeout(timer)
   }, [moveQuery])
+
+  useEffect(() => {
+    const timer = setTimeout(() => setLotSearch(lotQuery.trim()), 350)
+    return () => clearTimeout(timer)
+  }, [lotQuery])
 
   const branchId = branch?.id
   const scoped = Boolean(branch) && canView
@@ -141,7 +163,21 @@ export default function Stock() {
 
   const transferView = useAsync(() => transfers.list({ branch: branchId }), [branchId], Boolean(branch) && canSeeTransfers)
 
+  const lotsView = useAsync(
+    () =>
+      stock.lots({
+        branch: branchId,
+        status: lotStatus === 'all' ? undefined : lotStatus,
+        search: lotSearch || undefined,
+        positive: true,
+        ordering: 'expiry_date',
+      }),
+    [branchId, lotStatus, lotSearch],
+    scoped && tab === 'lots',
+  )
+
   const rows = stockView.data ?? []
+  const lotRows = lotsView.data ?? []
   const movementRows = movements.data ?? []
   const adjustmentRows = movementRows.filter((m) => ADJUSTMENT_TYPES.includes(m.movement_type))
   const transferRows = transferView.data ?? []
@@ -167,7 +203,10 @@ export default function Stock() {
   })
 
   const doDispatch = useMutation((id: number) => transfers.dispatch(id))
-  const doReceive = useMutation((id: number) => transfers.receive(id, {}))
+  const doReceive = useMutation(
+    (input: { id: number; lines: { line: number; quantity: string; variance_reason?: string }[] }) =>
+      transfers.receive(input.id, { lines: input.lines }),
+  )
   const doCancel = useMutation((input: { id: number; reason: string }) => transfers.cancel(input.id, input.reason))
 
   async function confirmDispatch() {
@@ -179,12 +218,14 @@ export default function Stock() {
     }
   }
 
-  async function confirmReceive() {
+  async function confirmReceive(lines: { line: number; quantity: string; variance_reason?: string }[]) {
     if (!receiveTarget) return
-    if (await doReceive.run(receiveTarget.id)) {
+    if (await doReceive.run({ id: receiveTarget.id, lines })) {
       setReceiveTarget(null)
       transferView.refetch()
       stockView.refetch()
+      alerts.refetch()
+      movements.refetch()
     }
   }
 
@@ -243,6 +284,14 @@ export default function Stock() {
               <span className="flex flex-wrap gap-1.5">
                 <Badge tone="amber">{plural(alerts.data.low_stock.length, 'stock faible', 'stocks faibles')}</Badge>
                 <Badge tone="red">{plural(alerts.data.out_of_stock.length, 'rupture')}</Badge>
+                {(alerts.data.expired_lots?.length ?? 0) > 0 && (
+                  <Badge tone="red">{plural(alerts.data.expired_lots?.length ?? 0, 'lot périmé', 'lots périmés')}</Badge>
+                )}
+                {(alerts.data.expiring_lots?.length ?? 0) > 0 && (
+                  <Badge tone="amber">
+                    {plural(alerts.data.expiring_lots?.length ?? 0, 'lot à surveiller', 'lots à surveiller')}
+                  </Badge>
+                )}
               </span>
             ) : (
               '…'
@@ -274,6 +323,7 @@ export default function Stock() {
             ['inventaire', 'Inventaire physique'],
             ['archives', 'Archives mensuelles'],
             ['mouvements', 'Mouvements'],
+            ['lots', 'Lots & péremption'],
             ['transferts', 'Transferts entre branches'],
           ] as const
         ).map(([key, label]) => (
@@ -486,6 +536,71 @@ export default function Stock() {
         </Card>
       )}
 
+      {tab === 'lots' && (
+        <Card
+          title={`Lots & péremption — ${branch.name}`}
+          subtitle="Suivi FEFO des lots : date de péremption, quantité restante et alerte à 30 jours avant expiration."
+        >
+          <div className="flex flex-wrap items-center gap-2 px-5 pt-4">
+            <div className="relative min-w-[240px] flex-1">
+              <Icon path={icons.search} className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <Input
+                value={lotQuery}
+                onChange={(e) => setLotQuery(e.target.value)}
+                placeholder="Code de lot, SKU ou désignation…"
+                className="pl-10"
+              />
+            </div>
+            <div className="w-56">
+              <Select value={lotStatus} onChange={(e) => setLotStatus(e.target.value as LotStatus)}>
+                <option value="all">Tous les lots</option>
+                <option value="expired">Périmés</option>
+                <option value="expiring">Péremption sous 30 jours</option>
+                <option value="ok">Péremption lointaine</option>
+                <option value="no_expiry">Sans date de péremption</option>
+              </Select>
+            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => lotsView.refetch()}
+              icon={<Icon path={icons.clock} className="h-4 w-4" />}
+            >
+              Recharger
+            </Button>
+          </div>
+          {lotsView.loading ? (
+            <Skeleton rows={6} />
+          ) : lotsView.error && lotRows.length === 0 ? (
+            <ErrorState message={lotsView.error} onRetry={lotsView.refetch} />
+          ) : lotRows.length === 0 ? (
+            <Empty
+              title="Aucun lot"
+              hint={
+                lotsView.error ??
+                'Les lots sont créés à la réception des achats (date de péremption et numéro de lot).'
+              }
+            />
+          ) : (
+            <>
+              <Table columns={lotColumns} rows={lotRows} rowKey={(l) => l.id} />
+              <p className="border-t border-slate-100 px-4 py-3 text-xs text-slate-500 dark:border-white/5">
+                {plural(lotRows.length, 'lot')} · {lotsView.error ?? 'à jour'}
+              </p>
+            </>
+          )}
+          {((alerts.data?.expired_lots?.length ?? 0) > 0 || (alerts.data?.expiring_lots?.length ?? 0) > 0) && (
+            <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 px-5 py-3 text-xs dark:border-white/5">
+              <span className="font-semibold text-slate-600 dark:text-slate-300">Alertes de péremption :</span>
+              <Badge tone="red">{plural(alerts.data?.expired_lots?.length ?? 0, 'lot périmé', 'lots périmés')}</Badge>
+              <Badge tone="amber">
+                {plural(alerts.data?.expiring_lots?.length ?? 0, 'lot sous 30 jours', 'lots sous 30 jours')}
+              </Badge>
+            </div>
+          )}
+        </Card>
+      )}
+
       {tab === 'transferts' && !canSeeTransfers && (
         <Card title="Transferts entre branches">
           <Empty title="Accès aux transferts refusé" hint="La consultation des transferts est réservée aux gérants et à l’administrateur." />
@@ -536,9 +651,14 @@ export default function Stock() {
                     <div key={t.id} className="rounded-xl border border-slate-200 px-3 py-2 dark:border-white/10">
                       <p className="font-mono text-xs font-bold text-slate-800 dark:text-slate-100">{t.reference}</p>
                       {gapsOf(t).map((l) => (
-                        <p key={l.id} className="text-[11px] text-slate-500">
-                          {l.variant_sku} · reçu {qtyOf(l.received_quantity)} sur {qtyOf(l.quantity)}
-                        </p>
+                        <div key={l.id} className="mt-1 text-[11px] text-slate-500">
+                          <p>
+                            {l.variant_sku} · reçu {qtyOf(l.received_quantity)} sur {qtyOf(l.quantity)}
+                          </p>
+                          <p className="text-slate-600 dark:text-slate-300">
+                            Motif : <span className="font-semibold">{l.variance_reason || 'non renseigné'}</span>
+                          </p>
+                        </div>
                       ))}
                     </div>
                   ))
@@ -576,6 +696,38 @@ export default function Stock() {
                       ))}
                       {alerts.data.out_of_stock.length === 0 && <li className="text-xs text-slate-500">Aucune rupture.</li>}
                     </ul>
+                    <p className="pt-2 text-xs font-bold uppercase tracking-wide text-slate-400">Lots périmés</p>
+                    <ul className="space-y-2">
+                      {(alerts.data.expired_lots ?? []).slice(0, 5).map((l) => (
+                        <li key={l.id} className="flex items-center justify-between gap-2 text-xs">
+                          <span className="min-w-0 truncate text-slate-700 dark:text-slate-200">
+                            {l.product_name} · {l.code} · {l.branch_name}
+                          </span>
+                          <Badge tone="red">
+                            {l.expiry_date ? dateLabel(l.expiry_date) : '—'}
+                          </Badge>
+                        </li>
+                      ))}
+                      {(alerts.data.expired_lots ?? []).length === 0 && (
+                        <li className="text-xs text-slate-500">Aucun lot périmé.</li>
+                      )}
+                    </ul>
+                    <p className="pt-2 text-xs font-bold uppercase tracking-wide text-slate-400">Péremption sous 30 jours</p>
+                    <ul className="space-y-2">
+                      {(alerts.data.expiring_lots ?? []).slice(0, 5).map((l) => (
+                        <li key={l.id} className="flex items-center justify-between gap-2 text-xs">
+                          <span className="min-w-0 truncate text-slate-700 dark:text-slate-200">
+                            {l.product_name} · {l.code} · {l.branch_name}
+                          </span>
+                          <Badge tone="amber">
+                            {l.expiry_date ? dateLabel(l.expiry_date) : '—'}
+                          </Badge>
+                        </li>
+                      ))}
+                      {(alerts.data.expiring_lots ?? []).length === 0 && (
+                        <li className="text-xs text-slate-500">Aucun lot proche de la péremption.</li>
+                      )}
+                    </ul>
                   </>
                 )}
               </div>
@@ -606,14 +758,16 @@ export default function Stock() {
         onConfirm={() => void confirmDispatch()}
       />
 
-      <ConfirmDialog
-        open={receiveTarget !== null}
-        title="Réceptionner ce transfert ?"
-        message={`« ${receiveTarget?.reference ?? ''} » : réception complète des ${plural(receiveTarget?.lines.length ?? 0, 'ligne expédiée', 'lignes expédiées')} dans ${receiveTarget?.target_branch_name ?? ''}. Un écart se corrige ensuite par un ajustement motivé.${doReceive.error ? ` — ${doReceive.error}` : ''}`}
-        confirmLabel="Valider la réception"
-        onCancel={() => setReceiveTarget(null)}
-        onConfirm={() => void confirmReceive()}
-      />
+      {receiveTarget && (
+        <ReceiveTransferModal
+          key={receiveTarget.id}
+          transfer={receiveTarget}
+          busy={doReceive.pending}
+          error={doReceive.error}
+          onClose={() => setReceiveTarget(null)}
+          onConfirm={(lines) => void confirmReceive(lines)}
+        />
+      )}
 
       {cancelTarget && (
         <CancelTransferModal
@@ -729,6 +883,65 @@ const movementColumns: Column<StockMovement>[] = [
   { key: 'branch', label: 'Branche', cell: (m) => <span className="text-xs text-slate-500">{m.branch_name}</span> },
   { key: 'author', label: 'Auteur', cell: (m) => <span className="text-xs text-slate-500">{m.created_by_name || '—'}</span> },
   { key: 'reason', label: 'Motif', cell: (m) => <span className="text-xs text-slate-500">{m.reason || '—'}</span> },
+]
+
+const lotColumns: Column<Lot>[] = [
+  {
+    key: 'code',
+    label: 'Lot',
+    cell: (l) => (
+      <div>
+        <p className="font-mono text-xs font-bold text-slate-800 dark:text-slate-100">{l.code}</p>
+        {l.supplier_reference && <p className="text-[11px] text-slate-500">Réf. {l.supplier_reference}</p>}
+      </div>
+    ),
+  },
+  {
+    key: 'product',
+    label: 'Article',
+    cell: (l) => (
+      <div>
+        <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">{l.product_name}</p>
+        <p className="font-mono text-[11px] text-slate-500">
+          {l.variant_sku}
+          {l.variant_name ? ` · ${l.variant_name}` : ''}
+        </p>
+      </div>
+    ),
+  },
+  { key: 'branch', label: 'Branche', cell: (l) => <span className="text-xs">{l.branch_name}</span> },
+  {
+    key: 'expiry',
+    label: 'Péremption',
+    cell: (l) => (
+      <div>
+        <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+          {l.expiry_date ? dateLabel(l.expiry_date) : '—'}
+        </p>
+        {l.days_to_expiry !== null && (
+          <p className="text-[11px] text-slate-500">
+            {l.days_to_expiry < 0
+              ? `expiré depuis ${Math.abs(l.days_to_expiry)} j`
+              : l.days_to_expiry === 0
+                ? "expire aujourd'hui"
+                : `dans ${l.days_to_expiry} j`}
+          </p>
+        )}
+      </div>
+    ),
+  },
+  {
+    key: 'status',
+    label: 'Statut',
+    cell: (l) => <Badge tone={LOT_STATUS[l.status]?.tone ?? 'slate'}>{LOT_STATUS[l.status]?.label ?? l.status}</Badge>,
+  },
+  {
+    key: 'quantity',
+    label: 'Quantité',
+    align: 'right',
+    cell: (l) => <span className="font-semibold tabular-nums">{l.quantity === null ? '—' : qtyOf(l.quantity)}</span>,
+  },
+  { key: 'cost', label: 'Coût unitaire', align: 'right', cell: (l) => moneyOf(l.unit_cost) },
 ]
 
 function transferColumns({
@@ -980,6 +1193,153 @@ function AdjustForm({
         }}
       />
     </div>
+  )
+}
+
+/** Réception ligne par ligne d'un transfert : une quantité inférieure à l'expédition exige un motif. */
+function ReceiveTransferModal({
+  transfer,
+  busy,
+  error,
+  onClose,
+  onConfirm,
+}: {
+  transfer: StockTransfer
+  busy: boolean
+  error: string | null
+  onClose: () => void
+  onConfirm: (lines: { line: number; quantity: string; variance_reason?: string }[]) => void
+}) {
+  const [quantities, setQuantities] = useState<Record<number, string>>(() =>
+    Object.fromEntries(transfer.lines.map((line) => [line.id, line.quantity])),
+  )
+  const [reasons, setReasons] = useState<Record<number, string>>({})
+  const [localError, setLocalError] = useState('')
+
+  const parseQty = (raw: string | undefined) => Number(String(raw ?? '').trim().replace(',', '.'))
+
+  function lineError(line: TransferLine): string | undefined {
+    const raw = (quantities[line.id] ?? '').trim()
+    if (raw === '') return 'Quantité requise.'
+    const value = parseQty(raw)
+    if (!Number.isFinite(value) || value < 0) return 'Quantité positive ou nulle attendue.'
+    if (value > num(line.quantity) + 1e-9) return `Au maximum ${qtyOf(line.quantity)} (quantité expédiée).`
+    return undefined
+  }
+
+  function lineGap(line: TransferLine): number {
+    const value = parseQty(quantities[line.id])
+    if (!Number.isFinite(value)) return 0
+    return Math.max(0, num(line.quantity) - value)
+  }
+
+  function submit() {
+    const rows: { line: number; quantity: string; variance_reason?: string }[] = []
+    for (const line of transfer.lines) {
+      const failure = lineError(line)
+      if (failure) {
+        setLocalError(`${line.variant_sku} : ${failure}`)
+        return
+      }
+      const raw = (quantities[line.id] ?? '').trim().replace(',', '.')
+      const gap = lineGap(line)
+      const reason = (reasons[line.id] ?? '').trim()
+      if (gap > 0 && !reason) {
+        setLocalError(`Motif obligatoire pour l'écart de ${qtyOf(gap)} sur ${line.variant_sku}.`)
+        return
+      }
+      rows.push({ line: line.id, quantity: raw, ...(gap > 0 ? { variance_reason: reason } : {}) })
+    }
+    setLocalError('')
+    onConfirm(rows)
+  }
+
+  const gaps = transfer.lines.filter((line) => lineGap(line) > 0).length
+
+  return (
+    <Modal
+      open
+      title={`Réceptionner ${transfer.reference}`}
+      subtitle={`${transfer.source_branch_name} → ${transfer.target_branch_name} · saisissez la quantité réellement entrée au magasin.`}
+      width="max-w-2xl"
+      onClose={onClose}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose} disabled={busy}>
+            Annuler
+          </Button>
+          <Button
+            variant="success"
+            disabled={busy}
+            onClick={submit}
+            icon={<Icon path={icons.check} className="h-4 w-4" />}
+          >
+            {busy ? 'Réception…' : gaps > 0 ? `Valider la réception (${gaps} écart${gaps > 1 ? 's' : ''})` : 'Valider la réception'}
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <div className="max-h-[55vh] space-y-3 overflow-y-auto pr-1">
+          {transfer.lines.map((line) => {
+            const gap = lineGap(line)
+            const failure = lineError(line)
+            return (
+              <div key={line.id} className="rounded-xl border border-slate-200 p-3 dark:border-white/10">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <p className="text-sm font-bold text-slate-800 dark:text-slate-100">{line.product_name}</p>
+                    <p className="font-mono text-[11px] text-slate-500">
+                      {line.variant_sku}
+                      {line.variant_name ? ` · ${line.variant_name}` : ''}
+                    </p>
+                  </div>
+                  <Badge tone="slate">Expédié : {qtyOf(line.quantity)}</Badge>
+                </div>
+                <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                  <Field label="Quantité reçue" required error={failure}>
+                    <Input
+                      value={quantities[line.id] ?? ''}
+                      onChange={(e) => {
+                        setQuantities((prev) => ({ ...prev, [line.id]: e.target.value }))
+                        setLocalError('')
+                      }}
+                      inputMode="decimal"
+                    />
+                  </Field>
+                  {gap > 0 && (
+                    <Field label="Motif de l'écart" required hint="Conservé sur la ligne et dans le journal d'audit.">
+                      <Input
+                        value={reasons[line.id] ?? ''}
+                        onChange={(e) => {
+                          setReasons((prev) => ({ ...prev, [line.id]: e.target.value }))
+                          setLocalError('')
+                        }}
+                        placeholder="Ex. 2 flacons cassés pendant le transport"
+                      />
+                    </Field>
+                  )}
+                </div>
+                {gap > 0 && (
+                  <p className="mt-2 rounded-lg bg-amber-500/10 px-3 py-1.5 text-[11px] font-semibold text-amber-800 dark:text-amber-200">
+                    Écart de {qtyOf(gap)} : un motif écrit est obligatoire pour valider cette ligne.
+                  </p>
+                )}
+              </div>
+            )
+          })}
+        </div>
+        <p className="text-[11px] leading-relaxed text-slate-500">
+          Les lignes laissées à leur quantité expédiée sont réputées reçues intégralement. La réception crédite le stock de{' '}
+          {transfer.target_branch_name} et ne modifie jamais celui de {transfer.source_branch_name}.
+        </p>
+        {(localError || error) && (
+          <p className="shake rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+            {localError || error}
+          </p>
+        )}
+      </div>
+    </Modal>
   )
 }
 

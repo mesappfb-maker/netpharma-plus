@@ -18,10 +18,11 @@ from functools import lru_cache
 from pathlib import Path
 
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Count, Max, Q
 
 from audit.services import record_audit
 from products.models import Category, Product, ProductVariant
+from products.presentations import abbreviate_form
 from products.services import ensure_default_variant
 
 DATA_FILE = "catalogue_reference.json.gz"
@@ -88,7 +89,7 @@ def display_upper_name(value) -> str:
 def candidate_keys(name, dosage="", form="", packaging="") -> set[str]:
     base = str(name or "").strip()
     dosage = str(dosage or "").strip()
-    form = str(form or "").strip()
+    form = abbreviate_form(str(form or "").strip())
     packaging = str(packaging or "").strip()
     names = [base]
     values = [base]
@@ -108,7 +109,7 @@ def _compatible(existing: Product, item: dict) -> bool:
     """Compare les champs pharmaceutiques quand le produit existant les porte déjà."""
     pairs = (
         (existing.dosage, item.get("dosage")),
-        (existing.form, item.get("form")),
+        (abbreviate_form(existing.form), abbreviate_form(item.get("form"))),
         (existing.packaging, item.get("packaging")),
     )
     for left, right in pairs:
@@ -199,6 +200,40 @@ class ExistingIndex:
         return (variant.barcode or "").strip() if variant else ""
 
 
+_INDEX_CACHE: dict[int, tuple[tuple, "ExistingIndex"]] = {}
+
+
+def _index_fingerprint(company) -> tuple:
+    products = Product.objects.filter(company=company).aggregate(
+        count=Count("id"), last_id=Max("id"), updated=Max("updated_at")
+    )
+    variants = ProductVariant.objects.filter(product__company=company).aggregate(
+        count=Count("id"), last_id=Max("id"), updated=Max("updated_at")
+    )
+    return (
+        products["count"],
+        products["last_id"],
+        products["updated"],
+        variants["count"],
+        variants["last_id"],
+        variants["updated"],
+    )
+
+
+def cached_existing_index(company) -> "ExistingIndex":
+    """Index en lecture seule, réutilisé tant que produits et variantes n'ont pas bougé.
+
+    Sa construction parcourt tout le catalogue (plusieurs secondes sur des milliers de
+    références) : sans cache, chaque changement de filtre du référentiel la refaisait.
+    """
+    cached = _INDEX_CACHE.get(company.pk)
+    if cached is not None and cached[0] == _index_fingerprint(company):
+        return cached[1]
+    index = ExistingIndex(company)
+    _INDEX_CACHE[company.pk] = (_index_fingerprint(company), index)
+    return index
+
+
 def serialize_item(item: dict, index: ExistingIndex) -> dict:
     product = index.match(item)
     source = item.get("source") or {}
@@ -214,7 +249,7 @@ def serialize_item(item: dict, index: ExistingIndex) -> dict:
         "package_size": item.get("package_size"),
         "dci": item.get("dci") or "",
         "dosage": item.get("dosage") or "",
-        "form": item.get("form") or "",
+        "form": abbreviate_form(item.get("form") or ""),
         "brand": item.get("brand") or "",
         "packaging": item.get("packaging") or "",
         "verification": item.get("verification") or "a-confirmer",
@@ -235,9 +270,9 @@ def _search_blob(item: dict) -> str:
     source = item.get("source") or {}
     parts = [
         item.get("id"), item.get("name"), item.get("dci"), item.get("dosage"), item.get("form"),
-        item.get("brand"), item.get("packaging"), item.get("category"), item.get("barcode"),
-        " ".join(item.get("alternate_barcodes") or []), source.get("doc"), source.get("item"),
-        source.get("amm"), source.get("note"),
+        item.get("form_full"), item.get("brand"), item.get("packaging"), item.get("category"),
+        item.get("barcode"), " ".join(item.get("alternate_barcodes") or []), source.get("doc"),
+        source.get("item"), source.get("amm"), source.get("note"),
     ]
     return normalize_text(" ".join(str(part or "") for part in parts))
 
@@ -459,7 +494,7 @@ def import_reference_catalog(
                     name=display_upper_name(item["name"])[:160],
                     reference_id=ref_id,
                     dosage=(item.get("dosage") or "")[:80],
-                    form=(item.get("form") or "")[:80],
+                    form=abbreviate_form(item.get("form") or "")[:80],
                     packaging=(item.get("packaging") or "")[:120],
                 )
                 index.add_simulated(dummy)
@@ -495,7 +530,7 @@ def import_reference_catalog(
                 currency=company.base_currency,
                 dci=(item.get("dci") or "")[:160],
                 dosage=(item.get("dosage") or "")[:80],
-                form=(item.get("form") or "")[:80],
+                form=abbreviate_form(item.get("form") or "")[:80],
                 packaging=(item.get("packaging") or "")[:120],
                 amm_number=((item.get("source") or {}).get("amm") or "")[:80],
                 amm_document=((item.get("source") or {}).get("amm_doc") or "")[:120],
@@ -608,7 +643,7 @@ def _planned_changes(product: Product, item: dict) -> dict:
     values = {
         "dci": (item.get("dci") or "")[:160],
         "dosage": (item.get("dosage") or "")[:80],
-        "form": (item.get("form") or "")[:80],
+        "form": abbreviate_form(item.get("form") or "")[:80],
         "packaging": (item.get("packaging") or "")[:120],
         "amm_number": (source.get("amm") or "")[:80],
         "amm_document": (source.get("amm_doc") or "")[:120],

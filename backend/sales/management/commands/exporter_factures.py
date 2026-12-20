@@ -92,12 +92,6 @@ class Command(BaseCommand):
         resumes = []
         for vente in requete:
             payload = ticket_payload(vente)
-            for ligne, origine in zip(payload["lines"], vente.lines.all()):
-                # « Standard » seul ne désigne rien sur une facture : la fiche complète s'écrit
-                # « désignation du produit · variante », comme le tableau des ventes.
-                ligne["designation"] = " · ".join(
-                    x for x in (origine.product_name, origine.variant_name) if x
-                )
             moment = timezone.localtime(vente.occurred_at, shop_tz(vente))
             nom = CARACTERES_INTERDITS.sub("-", payload["number"]).strip("-") + ".pdf"
             chemin = destination / payload["branch_code"] / moment.strftime("%Y-%m") / nom

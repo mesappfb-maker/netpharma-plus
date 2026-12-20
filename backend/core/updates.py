@@ -19,11 +19,14 @@ Le manifeste attendu est un JSON ::
       "installer_url": "https://exemple.tld/NetPharmaPlus-Setup-1.1.0.exe",
       "sha256": "…64 caractères hexadécimaux…",
       "size": 261332512,
-      "notes": "Ce qui change dans cette version."
+      "notes": "Ce qui change dans cette version.",
+      "signature": "…signature RSA PKCS#1 v1.5 / SHA-256 en base64…"
     }
 
-``installer_url`` peut être relatif au manifeste. Aucun port n'est ouvert sur le poste : tout
-passe par des requêtes sortantes HTTPS.
+La signature est vérifiée avec la clé publique embarquée (``core.update_signing``) sur la
+version, l'empreinte SHA-256 et la taille. Un manifeste non signé ou altéré est refusé avant
+tout téléchargement. ``installer_url`` peut être relatif au manifeste. Aucun port n'est ouvert
+sur le poste : tout passe par des requêtes sortantes HTTPS.
 """
 
 from __future__ import annotations
@@ -41,7 +44,7 @@ import urllib.request
 from datetime import datetime, timezone as dt_timezone
 from pathlib import Path
 
-from core import local_paths, product
+from core import local_paths, product, update_signing
 from core.net_guard import UnsafeUrl, open_outbound, validate_outbound_url
 
 UPDATE_DIR_NAME = "updates"
@@ -247,14 +250,21 @@ def _fetch_manifest(url: str) -> dict:
     sha256 = str(payload.get("sha256") or "").strip().lower()
     if not _SHA_RE.match(sha256):
         raise UpdateError("Le manifeste de mise à jour ne donne pas d'empreinte SHA-256 valide.")
-    size = payload.get("size")
-    if size is not None:
-        try:
-            size = int(size)
-        except (TypeError, ValueError):
-            raise UpdateError("La taille de l'installeur dans le manifeste est invalide.")
-        if size <= 0 or size > MAX_INSTALLER_BYTES:
-            raise UpdateError("La taille de l'installeur dans le manifeste est invalide.")
+    raw_size = payload.get("size")
+    if raw_size is None:
+        raise UpdateError("Le manifeste de mise à jour ne précise pas la taille de l'installeur.")
+    try:
+        size = int(raw_size)
+    except (TypeError, ValueError):
+        raise UpdateError("La taille de l'installeur dans le manifeste est invalide.")
+    if size <= 0 or size > MAX_INSTALLER_BYTES:
+        raise UpdateError("La taille de l'installeur dans le manifeste est invalide.")
+    signature = payload.get("signature")
+    if not isinstance(signature, str) or not signature.strip():
+        raise UpdateError("Le manifeste de mise à jour n'est pas signé par l'éditeur : mise à jour refusée.")
+    signature = signature.strip()
+    if not update_signing.verify_signature(version, sha256, size, signature):
+        raise UpdateError("La signature du manifeste de mise à jour est invalide : mise à jour refusée.")
     notes = payload.get("notes") or ""
     if not isinstance(notes, str):
         notes = ""
@@ -263,6 +273,7 @@ def _fetch_manifest(url: str) -> dict:
         "installer_url": installer_url,
         "sha256": sha256,
         "size": size,
+        "signature": signature,
         "notes": notes.strip()[:4000],
     }
 
@@ -383,6 +394,14 @@ def _download_worker(available: dict) -> None:
     hasher = hashlib.sha256()
     last_report = 0.0
     try:
+        # L'état disque peut avoir été modifié depuis la vérification : on revalide la signature.
+        if not update_signing.verify_signature(
+            str(available.get("version") or ""),
+            str(available.get("sha256") or ""),
+            expected_size,
+            str(available.get("signature") or ""),
+        ):
+            raise UpdateError("La signature du manifeste de mise à jour est invalide : mise à jour refusée.")
         request = urllib.request.Request(
             available["installer_url"],
             headers={"User-Agent": USER_AGENT, "Accept": "application/octet-stream"},
@@ -561,6 +580,13 @@ def prepare_restart() -> dict:
             raise UpdateError("Aucune mise à jour prête à installer. Téléchargez-la d'abord.")
         installer = Path(str(state["installer"]))
         available = state.get("available") or {}
+    if not update_signing.verify_signature(
+        str(available.get("version") or ""),
+        str(available.get("sha256") or ""),
+        int(available.get("size") or 0),
+        str(available.get("signature") or ""),
+    ):
+        raise UpdateError("La signature de la mise à jour est invalide. Relancez la mise à jour.")
     if not installer.is_file():
         raise UpdateError("Le fichier d'installation a disparu. Relancez la mise à jour.")
     downloads = (updates_dir() / "telechargements").resolve()

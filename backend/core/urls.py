@@ -7,6 +7,7 @@ router = SimpleRouter()
 router.register("currencies", views.CurrencyViewSet, basename="currency")
 router.register("exchange-rates", views.ExchangeRateViewSet, basename="exchange-rate")
 router.register("system-settings", views.SystemSettingViewSet, basename="system-setting")
+router.register("notifications", views.NotificationViewSet, basename="notification")
 
 urlpatterns = [
     path("", include(router.urls)),

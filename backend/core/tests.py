@@ -544,7 +544,7 @@ def test_l_assistant_cree_une_pharmacie_avec_son_profil_de_modules(client):
             "business_type": "pharmacy",
             "email": "gerant@pharmacie.test",
             "password": "Pass#2026-test",
-            "pin": "4321",
+            "pin": "432198",
             "devices": 1,
             "months": 12,
         },
@@ -747,6 +747,10 @@ def test_l_interface_web_est_servie_seulement_si_activee(client, tmp_path, setti
     page = client.get("/")
     assert page.status_code == 200
     assert "NetPharma+" in b"".join(page.streaming_content).decode()
+    # La page de l'application interdit tout script en ligne (seuls les fichiers du site s'exécutent).
+    csp = page["Content-Security-Policy"]
+    assert "script-src 'self';" in csp
+    assert "script-src 'self' 'unsafe-inline'" not in csp
     assert client.get("/caisse/ventes").status_code == 200
     assert client.get("/assets/app.js").status_code == 200
     # Une route inconnue de l'API reste un 404 JSON, jamais la page de l'application.

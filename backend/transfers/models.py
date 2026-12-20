@@ -73,6 +73,11 @@ class StockTransferLine(models.Model):
         max_digits=14, decimal_places=3, validators=[MinValueValidator(Decimal("0.001"))]
     )
     received_quantity = models.DecimalField(max_digits=14, decimal_places=3, default=Decimal("0"))
+    variance_reason = models.CharField(
+        max_length=255,
+        blank=True,
+        help_text="Motif obligatoire lorsqu'une quantité reçue diffère de la quantité expédiée.",
+    )
     lot = models.ForeignKey(
         "inventory.Lot", null=True, blank=True, on_delete=models.SET_NULL, related_name="transfer_lines"
     )

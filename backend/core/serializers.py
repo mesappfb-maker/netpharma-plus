@@ -1,7 +1,8 @@
+from django.utils import timezone
 from rest_framework import serializers
 
 from companies.models import BUSINESS_TYPE_CHOICES
-from core.models import Currency, ExchangeRate, FiscalProfile, SystemSetting
+from core.models import Currency, ExchangeRate, FiscalProfile, Notification, SystemSetting
 
 
 class CurrencySerializer(serializers.ModelSerializer):
@@ -83,7 +84,10 @@ class SetupSerializer(serializers.Serializer):
     email = serializers.EmailField()
     owner_name = serializers.CharField(max_length=150, required=False, allow_blank=True, default="")
     password = serializers.CharField(max_length=128, required=False, allow_blank=True, write_only=True)
-    pin = serializers.RegexField(r"^\d{4,8}$")
+    pin = serializers.RegexField(
+        r"^\d{6,8}$",
+        error_messages={"invalid": "Le code PIN de caisse doit contenir entre 6 et 8 chiffres."},
+    )
     city = serializers.CharField(max_length=120, required=False, allow_blank=True, default="")
     country = serializers.CharField(max_length=120, required=False, allow_blank=True, default="")
     currency_code = serializers.CharField(max_length=3, required=False, default="CDF")
@@ -108,6 +112,66 @@ class JournalEntrySerializer(serializers.Serializer):
     branch_id = serializers.IntegerField(required=False, allow_null=True)
     queued_at = serializers.CharField(required=False, allow_blank=True, default="")
     body = serializers.JSONField()
+
+
+class NotificationSerializer(serializers.ModelSerializer):
+    branch_name = serializers.CharField(source="branch.name", read_only=True, default="")
+    author_name = serializers.CharField(source="author.full_name", read_only=True, default="")
+    level_label = serializers.CharField(source="get_level_display", read_only=True)
+    is_read = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Notification
+        fields = [
+            "id",
+            "company",
+            "branch",
+            "branch_name",
+            "author",
+            "author_name",
+            "title",
+            "message",
+            "level",
+            "level_label",
+            "expires_at",
+            "is_active",
+            "is_read",
+            "created_at",
+            "updated_at",
+        ]
+        read_only_fields = [
+            "id",
+            "company",
+            "branch_name",
+            "author",
+            "author_name",
+            "level_label",
+            "is_read",
+            "created_at",
+            "updated_at",
+        ]
+
+    def validate_title(self, value):
+        value = (value or "").strip()
+        if not value:
+            raise serializers.ValidationError("Le titre est obligatoire.")
+        return value
+
+    def validate_message(self, value):
+        return (value or "").strip()
+
+    def validate_expires_at(self, value):
+        if value is not None and value <= timezone.now():
+            raise serializers.ValidationError("La date d'expiration doit être dans le futur.")
+        return value
+
+    def get_is_read(self, obj):
+        if hasattr(obj, "_is_read"):
+            return bool(obj._is_read)
+        request = self.context.get("request")
+        if request is None or not request.user.is_authenticated:
+            return False
+        return obj.reads.filter(user=request.user).exists()
 
 
 class FiscalProfileSerializer(serializers.ModelSerializer):

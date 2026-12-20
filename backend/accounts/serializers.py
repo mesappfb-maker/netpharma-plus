@@ -12,6 +12,8 @@ from rest_framework_simplejwt.tokens import RefreshToken
 
 from accounts.models import (
     DEFAULT_ROLE_PERMISSIONS,
+    PIN_MAX_LENGTH,
+    PIN_MIN_LENGTH,
     LoginLog,
     PasswordResetRequest,
     Role,
@@ -422,8 +424,10 @@ class UserCreateSerializer(UserSerializer):
         return value
 
     def validate_pin(self, value):
-        if value and not (value.isdigit() and 4 <= len(value) <= 8):
-            raise serializers.ValidationError("Le code PIN doit contenir entre 4 et 8 chiffres.")
+        if value and not (value.isdigit() and PIN_MIN_LENGTH <= len(value) <= PIN_MAX_LENGTH):
+            raise serializers.ValidationError(
+                f"Le code PIN de caisse doit contenir entre {PIN_MIN_LENGTH} et {PIN_MAX_LENGTH} chiffres."
+            )
         return value
 
     def validate_roles(self, value):
@@ -445,8 +449,10 @@ class UserUpdateSerializer(UserSerializer):
         return list(dict.fromkeys(value))
 
     def validate_pin(self, value):
-        if value and not (value.isdigit() and 4 <= len(value) <= 8):
-            raise serializers.ValidationError("Le code PIN doit contenir entre 4 et 8 chiffres.")
+        if value and not (value.isdigit() and PIN_MIN_LENGTH <= len(value) <= PIN_MAX_LENGTH):
+            raise serializers.ValidationError(
+                f"Le code PIN de caisse doit contenir entre {PIN_MIN_LENGTH} et {PIN_MAX_LENGTH} chiffres."
+            )
         return value
 
 
@@ -583,16 +589,17 @@ class PinPasswordResetSerializer(serializers.Serializer):
             self._log(user if user is not None and user.is_active else None, identifier, False, "Réinitialisation refusée")
             raise serializers.ValidationError(self.REFUS)
         if user.pin_locked_until and user.pin_locked_until > timezone.now():
-            minutes = int((user.pin_locked_until - timezone.now()).total_seconds() // 60) + 1
+            minutes = user.pin_lock_minutes()
             self._log(user, identifier, False, "Compte verrouillé après cinq codes erronés")
             raise serializers.ValidationError(
                 f"Compte verrouillé par sécurité après cinq codes erronés. Réessayez dans {minutes} minute(s)."
             )
         if not user.check_pin(attrs["pin"]):
             if user.pin_locked_until and user.pin_locked_until > timezone.now():
+                minutes = user.pin_lock_minutes()
                 self._log(user, identifier, False, "Compte verrouillé après cinq codes erronés")
                 raise serializers.ValidationError(
-                    "Cinq codes erronés d’affilée : ce compte est verrouillé 5 minutes pour éviter les essais au hasard."
+                    f"Cinq codes erronés d’affilée : ce compte est verrouillé {minutes} minute(s) pour éviter les essais au hasard."
                 )
             self._log(user, identifier, False, "Code PIN de réinitialisation incorrect")
             raise serializers.ValidationError(self.REFUS)
@@ -720,7 +727,7 @@ class PinLoginSerializer(serializers.Serializer):
         locked_until = user.pin_locked_until
         reason = "PIN incorrect ou verrouillé"
         if locked_until and locked_until > timezone.now():
-            minutes = int((locked_until - timezone.now()).total_seconds() // 60) + 1
+            minutes = user.pin_lock_minutes()
             reason = "Compte verrouillé après cinq codes erronés"
             self._log_pin_failure(request, user, reason)
             raise serializers.ValidationError(
@@ -729,10 +736,11 @@ class PinLoginSerializer(serializers.Serializer):
             )
         if not user.check_pin(attrs["pin"]):
             if user.pin_locked_until and user.pin_locked_until > timezone.now():
+                minutes = user.pin_lock_minutes()
                 reason = "Compte verrouillé après cinq codes erronés"
                 self._log_pin_failure(request, user, reason)
                 raise serializers.ValidationError(
-                    "Cinq codes erronés d’affilée : ce compte est verrouillé 5 minutes pour éviter les essais "
+                    f"Cinq codes erronés d’affilée : ce compte est verrouillé {minutes} minute(s) pour éviter les essais "
                     "au hasard. Prévenez le gérant."
                 )
             self._log_pin_failure(request, user, reason)

@@ -1,10 +1,12 @@
-"""Génère le catalogue de référence NetPharma+ 1.0.7 depuis le dictionnaire enrichi.
+"""Génère le catalogue de référence NetPharma+ 1.1.0 depuis le dictionnaire enrichi.
 
 Le catalogue livré est dédoublonné : deux lignes dont le nom normalisé est identique et dont
 dosage / forme / conditionnement sont compatibles (égaux ou l'un des deux vide) sont fusionnées.
 Les codes-barres distincts sont conservés dans ``alternate_barcodes`` ; le premier reste le code
-principal importé sur la variante. Aucun prix, aucune posologie et aucune indication ne sont
-inventés : les champs absents restent vides et la fiche est marquée « à compléter » dans l'app.
+principal importé sur la variante. Les formes galéniques sont abrégées (« Poudre pour solution
+injectable » → « PDR INJ ») pour garder des libellés courts sur les factures et les tickets.
+Aucun prix, aucune posologie et aucune indication ne sont inventés : les champs absents restent
+vides et la fiche est marquée « à compléter » dans l'app.
 """
 
 from __future__ import annotations
@@ -18,13 +20,17 @@ from collections import Counter, defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "backend"))
+
+from products.presentations import abbreviate_form  # noqa: E402
+
 DEFAULT_SOURCE = Path(
     r"C:\Users\Administrateur\Documents\Qoder\2026-12-19\c9ef67ea\outputs\Pharmacaisse_dictionnaire_produits.json"
 )
 BUNDLE_PATH = ROOT / "backend" / "products" / "data" / "catalogue_reference.json.gz"
 DELIVERY_XLSX = (
-    ROOT / "livraison" / "NetPharmaPlus-1.0.7" / "catalogue-reference"
-    / "Catalogue-reference-NetPharmaPlus-1.0.7.xlsx"
+    ROOT / "livraison" / "NetPharmaPlus-1.1.0" / "catalogue-reference"
+    / "Catalogue-reference-NetPharmaPlus-1.1.0.xlsx"
 )
 
 NON_ALNUM = re.compile(r"[^A-Z0-9]+")
@@ -152,7 +158,8 @@ def build_catalog(source: dict) -> dict:
                 "package_size": int(row.get("packageSize") or 0) or None,
                 "dci": clean(row.get("dci")),
                 "dosage": clean(row.get("dosage")),
-                "form": clean(row.get("forme")),
+                "form": abbreviate_form(clean(row.get("forme"))),
+                "form_full": clean(row.get("forme")),
                 "brand": clean(row.get("marque")),
                 "packaging": clean(row.get("conditionnement")),
                 "verification": "verifie" if row.get("verification") == "verifie" else "a-confirmer",
@@ -171,7 +178,7 @@ def build_catalog(source: dict) -> dict:
     category_counts = Counter(item["category"] for item in products)
     meta = {
         "title": "Catalogue de référence NetPharma+",
-        "version": "1.0.7",
+        "version": "1.1.0",
         "source_application": source.get("application") or "PharmaCaisse POS",
         "source_package": source.get("package") or "",
         "source_rows": len(raw_rows),
@@ -209,6 +216,8 @@ def write_bundle(catalog: dict, path: Path) -> None:
 
 
 def write_xlsx(catalog: dict, path: Path) -> None:
+    import os
+
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font, PatternFill
     from openpyxl.utils import get_column_letter
@@ -279,7 +288,7 @@ def write_xlsx(catalog: dict, path: Path) -> None:
     notes = workbook.create_sheet("Lisez-moi")
     meta = catalog["meta"]
     lines = [
-        ["Catalogue de référence NetPharma+ — version 1.0.7"],
+        ["Catalogue de référence NetPharma+ — version 1.1.0"],
         ["Source", meta["source_application"]],
         ["Lignes source", meta["source_rows"]],
         ["Références livrées (doublons fusionnés)", meta["total"]],
@@ -302,7 +311,17 @@ def write_xlsx(catalog: dict, path: Path) -> None:
     notes["A1"].font = Font(bold=True, size=13)
 
     path.parent.mkdir(parents=True, exist_ok=True)
-    workbook.save(path)
+    temporary = path.with_name(path.name + ".tmp")
+    workbook.save(temporary)
+    try:
+        os.replace(temporary, path)
+    except PermissionError:
+        print(
+            f"Classeur ouvert dans Excel : le nouveau fichier est écrit dans {temporary}. "
+            "Fermez Excel puis remplacez le classeur livré par ce fichier.",
+            file=sys.stderr,
+        )
+        return
     print(f"Classeur : {path} ({path.stat().st_size:,} octets)")
 
 

@@ -3,7 +3,6 @@ import { Button, Empty, ErrorState, Icon, Input, Modal, Skeleton, icons, cx } fr
 import { InvoicePrintOverlay } from './Invoice'
 import { BarcodeSvg } from './Barcode'
 import { products } from '../api/resources'
-import type { ProductVariant } from '../api/types'
 import { useAsync } from '../api/useAsync'
 import { moneyOf } from '../lib/format'
 import { isEncodableCode128 } from '../lib/code128'
@@ -14,15 +13,12 @@ const isGenericVariant = (name: string) => {
   return !clean || clean === 'standard' || clean === 'par défaut' || clean === 'defaut'
 }
 
-type LabelVariant = ProductVariant & { label: string; code: string }
-
-function variantLabel(variant: ProductVariant) {
-  return isGenericVariant(variant.name) ? variant.product_name : `${variant.product_name} · ${variant.name}`
-}
+type LabelVariant = { id: number; label: string; code: string; sku: string; barcode: string; price: string }
 
 /** Étiquettes code-barres Code 128 : sélection des variantes, nombre de copies et aperçu A4 imprimable. */
 export function BarcodeLabelsModal({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const view = useAsync(() => products.list({ status: 'active', ordering: 'name' }), [open], open)
+  // Catalogue caisse allégé (une requête plate) : charger les fiches complètes bloquait sur un gros catalogue.
+  const view = useAsync(() => products.posSelect(), [open], open)
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [copies, setCopies] = useState<Record<number, string>>({})
   const [query, setQuery] = useState('')
@@ -31,11 +27,16 @@ export function BarcodeLabelsModal({ open, onClose }: { open: boolean; onClose: 
 
   const variants = useMemo<LabelVariant[]>(() => {
     const list: LabelVariant[] = []
-    for (const product of view.data ?? []) {
-      for (const variant of product.variants) {
-        if (variant.status === 'archived') continue
-        list.push({ ...variant, label: variantLabel(variant), code: (variant.barcode || variant.sku || '').trim() })
-      }
+    for (const row of view.data?.results ?? []) {
+      const generic = isGenericVariant(row.variant_name)
+      list.push({
+        id: row.id,
+        label: generic ? row.product_name : `${row.product_name} · ${row.variant_name}`,
+        code: (row.barcode || row.sku || '').trim(),
+        sku: row.sku,
+        barcode: row.barcode,
+        price: row.price,
+      })
     }
     return list.sort((a, b) => a.label.localeCompare(b.label, 'fr'))
   }, [view.data])

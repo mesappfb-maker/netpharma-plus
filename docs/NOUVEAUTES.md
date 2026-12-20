@@ -1,8 +1,116 @@
-# Nouveautés de la caisse — version 1.0.7
+# Nouveautés de la caisse — version 1.1.0
 
 Ce guide se lit en cinq minutes et répond à une seule question : **qu'est-ce qui change pour vous
 depuis la version 1.0.3 ?** Rien dans vos ventes, vos produits ou vos réglages n'a été déplacé : les
 écrans que vous connaissez gardent la même place.
+
+## Ce qui change en 1.1.0
+
+### Une caisse plus rapide à l'ouverture
+
+Le catalogue de la caisse arrive désormais en **une seule requête allégée** (références, prix,
+stock de la branche et drapeau de lots, sans les fiches imbriquées), et les réponses du serveur
+sont **compressées** quand le navigateur le permet. L'ouverture de la caisse et la recherche de
+produits au comptoir sont nettement plus rapides, surtout avec un catalogue de plusieurs milliers
+de références. Rien ne change à l'écran : mêmes produits, mêmes prix, mêmes codes-barres.
+
+### La recherche et les filtres répondent immédiatement
+
+La liste de produits de la caisse ne bloque plus la saisie : taper un nom, un SKU ou un
+code-barres — comme effacer sa recherche — réagit **tout de suite**, même avec plusieurs milliers
+de références. Les filtres de colonnes (code, produit, catégorie, stock, prix) et le choix du rayon
+suivent de la même façon. Seules les lignes visibles sont redessinées, les autres sont préparées
+en arrière-plan puis affichées par paliers au défilement. Le panier, les totaux et les fenêtres
+d'encaissement ne sont plus recalculés à chaque frappe.
+
+### Des libellés courts sur les factures
+
+Les formes galéniques sont **abrégées** dans le catalogue de référence et à l'import
+(**Poudre pour solution injectable → PDR INJ**, **Comprimé pelliculé → CPR PELL**, **Sirop**,
+**Gélule → GELU**, etc.). Les désignations imprimées sur les tickets, factures, bons de livraison
+et reçus d'avoir restent ainsi lisibles sur une seule ligne, y compris pour les produits déjà
+importés avec une forme longue : l'impression abrège automatiquement les formes connues.
+
+Les **numéros de facture proforma et d'avoir** suivent le même format court que la facture de
+vente : initiales de la pharmacie + lettre du document + jour/mois + séquence du jour
+(**FAP1912001** pour un proforma, **FAA1912001** pour un avoir). Les documents déjà enregistrés
+au format long sont renumérotés automatiquement au premier démarrage.
+
+### Des promotions automatiques appliquées par la caisse
+
+Un nouvel écran **Promotions** (menu Catalogue) permet au gérant de créer des règles sans calcul
+au comptoir :
+
+- **Pourcentage** ou **montant fixe** ;
+- sur **tout le panier**, **une catégorie**, **un produit** ou **une seule variante** (SKU) ;
+- avec un **minimum d'achat** facultatif et une **période** de début et de fin facultative ;
+- activation et désactivation immédiates.
+
+Une vente ne reçoit qu'**une seule promotion à la fois** : c'est la plus avantageuse pour le
+panier qui s'applique. La promotion ne rend jamais une ligne négative et ne dépasse pas ce qui
+reste après la remise manuelle du caissier. Le **serveur reste seul juge** du montant : la caisse
+affiche l'estimation en direct (« Promotion · nom ») et le total, mais n'envoie jamais de montant
+de promotion. La part de promotion est enregistrée **séparément** de la remise manuelle sur la
+vente et sur chaque ligne, pour des rapports justes.
+
+### Des messages internes pour toute l'équipe
+
+Un nouvel écran **Notifications** permet au gérant (permission `notification.manage`) de publier
+un message court — **Information**, **Bonne nouvelle** ou **Avertissement** — à l'attention de
+**toute l'entreprise** ou d'**une seule branche**, avec une date d'expiration facultative.
+Chaque utilisateur a sa propre lecture : la cloche d'alertes signale les messages non lus, la
+page Notifications permet de marquer un message ou tout marquer comme lu. Les notifications lues
+disparaissent de la cloche ; les publications et retraits sont inscrits au journal d'audit.
+
+### La TVA se règle dans la caisse
+
+Dans **Paramètres → TVA**, le gérant crée, modifie ou supprime les taux de TVA : libellé, code,
+taux (%), type (**standard**, **réduit**, **zéro**, **exonéré**), taux par défaut et actif. Un
+seul taux par défaut peut être actif à la fois par société ; l'écran est réservé à la permission
+`settings.manage`.
+
+### Les lots et la péremption sous contrôle
+
+L'onglet **Stock → Lots & péremption** liste les lots par branche avec recherche par code de lot,
+SKU ou désignation et filtre **périmé**, **péremption sous 30 jours**, **péremption lointaine**
+ou **sans date**. Chaque lot affiche sa quantité restante, sa date et son statut ; la quantité et
+la valeur du stock sont rappelées en tête. Les lots périmés et proches de la péremption remontent
+aussi dans les **alertes**.
+
+### Transferts : réception partielle motivée
+
+Lorsqu'un transfert entre branches arrive incomplet, la réception peut saisir la **quantité
+réellement reçue** ligne par ligne. Un **motif est obligatoire** dès que la quantité reçue
+diffère de la quantité expédiée ; il est conservé sur la ligne et repris dans le journal d'audit
+avec le détail des écarts (expédié, reçu, manquant, motif). Les lignes laissées à leur quantité
+expédiée sont réputées reçues intégralement, comme avant.
+
+### Bon de livraison, reçu d'avoir et export CSV
+
+- Depuis **Ventes**, chaque vente ouvre un **Bon de livraison** imprimable (texte, impression ou
+  fichier ESC/POS), et chaque retour un **Reçu d'avoir** dans les mêmes formats.
+- L'**export CSV** des ventes est produit par le serveur avec **exactement les mêmes filtres**
+  que l'écran, dans le périmètre de l'utilisateur, et neutralise les formules Excel : le fichier
+  s'ouvre proprement dans Excel français (séparateur `;`, accents compris).
+- Les **totaux clients** (total dépensé et date du dernier achat) sont recalculés à partir des
+  ventes réelles à chaque vente, annulation ou retour.
+
+### L'imprimante thermique branchée en direct
+
+Le bouton **Imprimante thermique** apparaît dans la fenêtre du ticket (caisse et ventes), du bon
+de livraison et du reçu d'avoir lorsque le poste expose un port série (Chrome, Edge ou la caisse
+desktop). Le premier envoi demande de choisir l'imprimante USB ; les suivants la retrouvent.
+Le ticket part directement en **ESC/POS** (9600 bauds), sans boîte de dialogue Windows. Si aucun
+port n'est accessible, la caisse enregistre le fichier **ESC/POS (`.bin`)** à imprimer par un
+autre moyen ; l'impression classique Windows reste disponible.
+
+### Des tests frontend automatisés
+
+Le frontend dispose désormais de **41 tests Vitest + Testing Library** (`npm test`, 8 fichiers)
+couvrant le formatage monétaire, le calcul des promotions, la session et les permissions, le
+client d'API, l'impression ESC/POS, les composants de confirmation, l'écran de démarrage et le
+catalogue de caisse (paliers, recherche, filtres de colonnes, sélection, rayons et actions). La
+validation manuelle sur poste réel reste la référence pour l'affichage.
 
 ## Ce qui change en 1.0.7
 
@@ -391,7 +499,5 @@ serveur local sont dans **`HORS_LIGNE_ET_DESKTOP.md`**.
 
 ## Ce qui est prévu ensuite
 
-La vente par lots et dates de péremption (avec contrôle FEFO au comptoir), la vente au poids et les
-services sans stock, les documents commerciaux (proforma, bon de livraison, reçu de remboursement),
-les frais annexes (transport, douane) intégrés au prix de revient, les catégories de dépenses
-prédéfinies, et un catalogue de rapports complet.
+La vente au poids et les services sans stock, les frais annexes (transport, douane) intégrés au prix
+de revient, les catégories de dépenses prédéfinies, et un catalogue de rapports complet.

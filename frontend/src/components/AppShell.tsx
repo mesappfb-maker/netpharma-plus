@@ -60,6 +60,7 @@ type NavItem = { to: string; label: string; icon: string; codes: string[] }
 const DIRECT: NavItem[] = [
   { to: '/app/pilotage', label: 'Pilotage', icon: icons.phone, codes: [] },
   { to: '/app/dashboard', label: 'Tableau de bord', icon: icons.dashboard, codes: [] },
+  { to: '/app/notifications', label: 'Notifications', icon: icons.bell, codes: [] },
   { to: '/app/pos', label: 'Caisse (POS)', icon: icons.pos, codes: ['sale.create'] },
 ]
 
@@ -69,6 +70,7 @@ const GROUPS: { label: string; icon: string; items: NavItem[] }[] = [
     icon: icons.receipt,
     items: [
       { to: '/app/ventes', label: 'Ventes & retours', icon: icons.receipt, codes: ['sale.view'] },
+      { to: '/app/promotions', label: 'Promotions', icon: icons.promo, codes: ['promotion.manage'] },
       { to: '/app/clients', label: 'Clients & crédit', icon: icons.users, codes: ['customer.view'] },
     ],
   },
@@ -456,6 +458,7 @@ function Topbar({
         alerts={alerts.alerts}
         blocking={alerts.blocking}
         onOpen={alerts.refresh}
+        onRead={alerts.markNotificationRead}
         restarting={alerts.restarting}
         restartMessage={alerts.restartMessage}
         restart={() => void alerts.restart()}
@@ -728,7 +731,7 @@ const SHORTCUTS: { keys: string; label: string }[] = [
   { keys: 'Alt+S', label: 'Stocks & transferts' },
   { keys: 'Alt+R', label: 'Rapports' },
   { keys: 'Alt+G', label: 'Paramètres' },
-  { keys: 'Ctrl+R (caisse)', label: 'Signaler le produit sélectionné en rupture' },
+  { keys: 'Alt+R (caisse)', label: 'Signaler le produit sélectionné en rupture' },
   { keys: 'F8 (caisse)', label: 'Ouvrir l’encaissement' },
 ]
 
@@ -796,7 +799,10 @@ export function AppShell() {
         return
       }
       if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !inField) {
-        const route = ALT_ROUTES[event.key.toLowerCase()]
+        const key = event.key.toLowerCase()
+        // En caisse, Alt+R signale une rupture : l'écran de caisse s'en charge.
+        if (key === 'r' && window.location.hash.startsWith('#/app/pos')) return
+        const route = ALT_ROUTES[key]
         if (!route) return
         const item = NAV.find((entry) => entry.to === route)
         if (!item) return

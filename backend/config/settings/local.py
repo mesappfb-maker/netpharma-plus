@@ -14,6 +14,8 @@ from .base import BASE_DIR, MIDDLEWARE, env
 
 DATA_DIR = local_paths.ensure_dirs()["root"]
 EDITION = "local"
+# Le poste du client n'ouvre son API qu'à un client portant un jeton de licence valide.
+LICENSE_GATE_ENABLED = env.bool("LICENSE_GATE_ENABLED", default=True)
 
 DEBUG = False
 # Le poste écoute sur le réseau local : les caisses l'adressent en IP, pas en nom. On énumère

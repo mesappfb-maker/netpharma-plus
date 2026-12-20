@@ -24,6 +24,8 @@ import Reports from './pages/Reports'
 import MonthlyReport from './pages/MonthlyReport'
 import Settings from './pages/Settings'
 import Setup from './pages/Setup'
+import Promotions from './pages/Promotions'
+import Notifications from './pages/Notifications'
 import VerifyTicket from './pages/VerifyTicket'
 
 function RequireBranch({ children }: { children: ReactNode }) {
@@ -71,8 +73,10 @@ export default function App() {
             <Route index element={<StartScreen />} />
             <Route path="pilotage" element={<Pilotage />} />
             <Route path="dashboard" element={<Dashboard />} />
+            <Route path="notifications" element={<Notifications />} />
             <Route path="pos" element={<Pos />} />
             <Route path="ventes" element={<Sales />} />
+            <Route path="promotions" element={<Promotions />} />
             <Route path="produits" element={<Products />} />
             <Route path="catalogue-reference" element={<ReferenceCatalog />} />
             <Route path="categories" element={<Categories />} />

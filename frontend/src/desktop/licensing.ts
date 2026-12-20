@@ -1,6 +1,7 @@
 /** Licence desktop : le poste s'active auprès du serveur, puis vit sur ses jetons signés (grâce hors-ligne 30 j). */
 
 import { apiBase } from '../api/client'
+import { isDesktop } from './bridge'
 
 export type LicenseInfo = {
   key: string
@@ -43,9 +44,30 @@ const META_KEY = 'pos.license.meta'
 /** Miroir serveur : django ``signing.loads(max_age=…)`` refuse au-delà. */
 export const OFFLINE_GRACE_DAYS = 30
 
-export { isDesktop } from './bridge'
+export { isDesktop }
+
+const BROWSER_KEY = 'pos.license.browser'
+
+/**
+ * Empreinte d'un navigateur (téléphone du réseau, poste sans caisse) : identifiant aléatoire
+ * propre à ce navigateur, préfixé `web:` pour que le serveur ne le compte pas comme un siège
+ * de caisse. Il s'active une fois avec la clé, puis vit sur son jeton.
+ */
+export function browserFingerprint(): string {
+  let id = localStorage.getItem(BROWSER_KEY)
+  if (!id) {
+    const alea =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
+    id = `web:${alea}`
+    localStorage.setItem(BROWSER_KEY, id)
+  }
+  return id
+}
 
 export async function machineFingerprint(): Promise<string> {
+  if (!isDesktop()) return browserFingerprint()
   const { invoke } = await import('@tauri-apps/api/core')
   return invoke<string>('machine_id')
 }

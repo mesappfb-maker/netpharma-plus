@@ -12,6 +12,7 @@ from django.db import transaction
 
 from core.csv_io import EXTRA_KEY, ROW_KEY, check_required_columns, table_reader
 from products.models import UNIT_CHOICES, Category, Product, ProductVariant
+from products.presentations import abbreviate_form
 from products.services import ensure_default_variant, unique_sku
 
 REQUIRED_COLUMNS = {"name"}
@@ -233,14 +234,21 @@ def import_products(*, file_stream, company, user=None, dry_run=False):
 
         base_name = (row.get("name") or "").strip()
         dosage = (row.get("dosage") or "").strip()
-        forme = (row.get("form") or row.get("forme") or "").strip()
+        raw_form = (row.get("form") or row.get("forme") or "").strip()
+        forme = abbreviate_form(raw_form)
         if base_name and (dosage or forme):
             # P-Connect sépare le libellé, le dosage et la forme. La caisse affiche
             # « ACLAV 1G/125MG SACH » : le comptoir retrouve le bon conditionnement.
+            # Les formes sont abrégées (CPR, PDR INJ…) pour ne pas allonger la facture ;
+            # une forme déjà écrite en toutes lettres dans le libellé n'est pas répétée.
             base_key = _dedupe_key(base_name)
-            suffixes = [
-                value for value in (dosage, forme) if value and _dedupe_key(value) not in base_key
-            ]
+            suffixes = []
+            for raw, short in ((dosage, dosage), (raw_form, forme)):
+                if not short or _dedupe_key(short) in base_key:
+                    continue
+                if raw and raw != short and _dedupe_key(raw) in base_key:
+                    continue
+                suffixes.append(short)
             name = " ".join([base_name, *suffixes])[:160].strip()
         else:
             name = base_name[:160].strip()

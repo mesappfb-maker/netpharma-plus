@@ -1,5 +1,6 @@
 """Mise à jour silencieuse depuis le Pilotage : manifeste, téléchargement vérifié, redémarrage."""
 
+import base64
 import hashlib
 import json
 import threading
@@ -9,9 +10,84 @@ from pathlib import Path
 import pytest
 
 from audit.models import AuditLog
-from core import updates
+from core import update_signing, updates
 
 pytestmark = pytest.mark.django_db
+
+# Paire de clés de TEST uniquement (jamais la clé de production de l'éditeur).
+_TEST_PRIVATE_KEY_PEM = """-----BEGIN RSA PRIVATE KEY-----
+MIIEowIBAAKCAQEAtvF7Ts3w6+77EE7UgjF0xWOq/OYOzLSQ5c6dVOmTBloO8J9+
+dnh8ooCL/2tpTglcvfnNIaMwzupbrerSx6u7Mz8R32RCovXCpi3PyJBMBWWx7wP8
+J1i6hv3hC4ZV1tQsiPgzxWyBNP5pH0mpPMkDsBdmVszqSt+AJ+yUXO74uef5P69x
+4vA/LMUBKO5zaN8rLVhfG1SbY+ECMbqCZaYyFdotGb2Z83UjVAY3pgymhYlRWDZf
+pKwFcrxuIzLaILNJuF0xDdd/hCDG+FzMx1HXGy0RvRYR8TnBlgCAkJl3tpreCWfo
+SLkCs2yS1CW/Zx34EUgLemIp+FpTAyEClIYRyQIDAQABAoIBABYyO1tG2l3N25FR
+dzAqrvfKDXNsuEv29oOja2xjgI6rO5fPSik2miyfOx0s25R3x1RXbB+SLLhWL/Rs
+gtFuESL5GoKHqBwchFbkRQsZEtguzAVrbtsZRVxejkD3NhAAIz0lHCbucMjMu1Vr
++wggfX2OgUCz0RNvhZ2SczfJWM05Vvx2S143IXOQqFUrVQFSGFfB8miXivUsqMQ+
+jP3Wg/E2IWYd18FflRMdRNsoiSxjU2jtw11FwriewcabJD5yLqLfM/Mw8yYWL34J
+/2tKvSFj3jvNuiuLeapwA2uByF4NiGR7MWc75VKcZzlZc4ldD88OzAzPjbgDQfbL
+Go0X2P8CgYEA2tquQs7qk6N6zlLjHWT2Dk1/+nRn0i4uMk5TPz11tpT++JAJ1UCQ
+M5HB05Qrh627UcTjtSTeYaSoeRGK+ZPySCJiEbzsSQAyQ8bOtEv7fGUqtM8SOdUv
+xzXTttXJgYNatcAz/rhGAUpZfou6tfvwJIc7b3E6pu1ianKq7qH0x8MCgYEA1f50
+NOe82vQYBpLEY2dPXAOOd7n4T2yrAbKFV1Sy8cPaI6TBJkqiqhkmoJ1/TQNpv8Gl
+bi4vOUJFZXd95kL7JeZ5XYlkcvXsj+dH9bOgIdFkKwFuErItMVoNVoClLalk4LMS
+6oARgCWFkhPSVrWL9aFOjtDwLvqlbNYpYL4oM4MCgYEAw1uzdFWKFdI3fFeG/qUx
+82CA3gvs5TRt7l/2dZwiKKJl23GQJXklf7Mbpwc7uDh/3qT3cqp/i//Ul4XuXY0Q
+GA4BJr5S2XNAaznbKBwvWEJiVdYF+fPwW04UN8AsyNx9K4Jvp2/Mpbg9nPWT7IEB
+Q0on5vnXFk0OreC/7pZJj8sCgYA/R8OtcWnThaMlLnmMu5woJZUXqpLXSdc35Uax
+EIbqH3R+XdYQMLnxewaFMI3YhE3dOrJk5ptoX0SOQMumL+B80K7LDjn6FOcjls0c
+x0VvOrBYV0/pj271zR9smRY/bnw6Rjotxjlmn7HkBKCKq5z7wfutF/QusEgC60HJ
+LfJNaQKBgEp2HjMbcS+JGH1GmlRq+JvYf49zRrksZ7VTHPjBUrHOfTTypyNIbITq
+mfvwe/zXJb8GtJen4zzRBLcx7ZN30KI23CaumSDrO/T/ObeYfllwGMqAGVEE38fd
+d6PMpptFGT3WESpky2v8t5Fd4Th+VT9VT3rNRPyunM+yFO1W9WVg
+-----END RSA PRIVATE KEY-----"""
+_TEST_PUBLIC_KEY_PEM = """-----BEGIN PUBLIC KEY-----
+MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtvF7Ts3w6+77EE7UgjF0
+xWOq/OYOzLSQ5c6dVOmTBloO8J9+dnh8ooCL/2tpTglcvfnNIaMwzupbrerSx6u7
+Mz8R32RCovXCpi3PyJBMBWWx7wP8J1i6hv3hC4ZV1tQsiPgzxWyBNP5pH0mpPMkD
+sBdmVszqSt+AJ+yUXO74uef5P69x4vA/LMUBKO5zaN8rLVhfG1SbY+ECMbqCZaYy
+FdotGb2Z83UjVAY3pgymhYlRWDZfpKwFcrxuIzLaILNJuF0xDdd/hCDG+FzMx1HX
+Gy0RvRYR8TnBlgCAkJl3tpreCWfoSLkCs2yS1CW/Zx34EUgLemIp+FpTAyEClIYR
+yQIDAQAB
+-----END PUBLIC KEY-----"""
+
+
+def _test_rsa():
+    body = _TEST_PRIVATE_KEY_PEM.split("-----BEGIN RSA PRIVATE KEY-----", 1)[1].split("-----END RSA PRIVATE KEY-----", 1)[0]
+    der = base64.b64decode("".join(line.strip() for line in body.splitlines() if line.strip()))
+    tag, rsa, _ = update_signing._read_tlv(der, 0)
+    assert tag == 0x30
+    _tag, _version, offset = update_signing._read_tlv(rsa, 0)
+    _tag, raw_n, offset = update_signing._read_tlv(rsa, offset)
+    _tag, raw_e, offset = update_signing._read_tlv(rsa, offset)
+    _tag, raw_d, _ = update_signing._read_tlv(rsa, offset)
+    return int.from_bytes(raw_n, "big"), int.from_bytes(raw_e, "big"), int.from_bytes(raw_d, "big")
+
+
+def _sign(version: str, sha256: str, size: int) -> str:
+    n, _e, d = _test_rsa()
+    key_length = (n.bit_length() + 7) // 8
+    payload = update_signing._encoded_digest(
+        hashlib.sha256(update_signing.canonical_payload(version, sha256, size)).digest(), key_length
+    )
+    signature = pow(int.from_bytes(payload, "big"), d, n).to_bytes(key_length, "big")
+    return base64.b64encode(signature).decode("ascii")
+
+
+def _signed_manifest(version: str, payload: bytes, **overrides) -> dict:
+    sha256 = overrides.pop("sha256", hashlib.sha256(payload).hexdigest())
+    size = overrides.pop("size", len(payload))
+    manifest = {
+        "version": version,
+        "installer_url": "/installer.exe",
+        "sha256": sha256,
+        "size": size,
+        "notes": "Nouvelle version de démonstration.",
+        "signature": _sign(version, sha256, size),
+    }
+    manifest.update(overrides)
+    return manifest
 
 
 def _serve(manifest: dict, installer: bytes):
@@ -47,20 +123,22 @@ def update_env(monkeypatch, tmp_path):
     monkeypatch.setenv("NETPHARMA_DATA_DIR", str(tmp_path / "data"))
     monkeypatch.delenv("NETPHARMA_UPDATE_MANIFEST_URL", raising=False)
     monkeypatch.setattr(updates, "_download_thread", None)
+    monkeypatch.setattr(update_signing, "UPDATE_PUBLIC_KEY_PEM", _TEST_PUBLIC_KEY_PEM)
     yield tmp_path
+
+
+def test_la_cle_publique_de_production_est_une_cle_rsa_valide():
+    n, e = update_signing.parse_public_key(update_signing.UPDATE_PUBLIC_KEY_PEM)
+    assert n.bit_length() >= 2048
+    assert e == 65537
+    assert update_signing.verify_signature("1.2.0", "a" * 64, 10, "pas-une-signature") is False
 
 
 def test_maj_verifie_telecharge_en_silence_puis_propose_le_redemarrage(
     update_env, django_capture_on_commit_callbacks, login, super_admin, branch, monkeypatch
 ):
     payload = b"MZ" + b"installeur factice NetPharma+" * 400
-    manifest = {
-        "version": "1.1.0",
-        "installer_url": "/installer.exe",
-        "sha256": hashlib.sha256(payload).hexdigest(),
-        "size": len(payload),
-        "notes": "Nouvelle version de démonstration.",
-    }
+    manifest = _signed_manifest("1.2.0", payload)
     server, base = _serve(manifest, payload)
     launched: list[Path] = []
     monkeypatch.setattr(updates, "_launch_helper", lambda script: launched.append(script))
@@ -72,13 +150,13 @@ def test_maj_verifie_telecharge_en_silence_puis_propose_le_redemarrage(
             )
         assert configured.status_code == 200, configured.data
         assert configured.data["source"] == f"{base}/manifest.json"
-        assert configured.data["current_version"] == "1.0.7"
+        assert configured.data["current_version"] == "1.1.0"
 
         with django_capture_on_commit_callbacks(execute=True):
             checked = client.post("/api/v1/updates/", {"action": "check"}, format="json")
         assert checked.status_code == 200, checked.data
         assert checked.data["status"] == "available"
-        assert checked.data["available"]["version"] == "1.1.0"
+        assert checked.data["available"]["version"] == "1.2.0"
         assert checked.data["ready_to_restart"] is False
 
         with django_capture_on_commit_callbacks(execute=True):
@@ -98,7 +176,7 @@ def test_maj_verifie_telecharge_en_silence_puis_propose_le_redemarrage(
             restarted = client.post("/api/v1/updates/", {"action": "restart"}, format="json")
         assert restarted.status_code == 200, restarted.data
         assert restarted.data["restarting"] is True
-        assert restarted.data["version"] == "1.1.0"
+        assert restarted.data["version"] == "1.2.0"
         assert launched and launched[0].name == "appliquer-mise-a-jour.cmd"
         script = launched[0].read_text(encoding="utf-8")
         assert "/S" in script
@@ -109,7 +187,7 @@ def test_maj_verifie_telecharge_en_silence_puis_propose_le_redemarrage(
         actions = set(AuditLog.objects.filter(action="app_update").values_list("object_id", flat=True))
         assert {"source", "check", "download", "restart"} <= actions
         restart_log = AuditLog.objects.filter(action="app_update", object_id="restart").get()
-        assert restart_log.changes == {"version": "1.1.0"}
+        assert restart_log.changes == {"version": "1.2.0"}
     finally:
         server.shutdown()
         server.server_close()
@@ -119,12 +197,7 @@ def test_un_installeur_avec_mauvaise_empreinte_est_refuse(
     update_env, django_capture_on_commit_callbacks, login, super_admin, branch
 ):
     payload = b"MZ installeur"
-    manifest = {
-        "version": "1.1.0",
-        "installer_url": "/installer.exe",
-        "sha256": "0" * 64,
-        "size": len(payload),
-    }
+    manifest = _signed_manifest("1.2.0", payload, sha256="0" * 64)
     server, base = _serve(manifest, payload)
     try:
         client = login(super_admin, branch)
@@ -139,6 +212,73 @@ def test_un_installeur_avec_mauvaise_empreinte_est_refuse(
         assert result["status"] == "error"
         assert "SHA-256" in result["error"]
         assert result["ready_to_restart"] is False
+        downloads = updates.updates_dir() / "telechargements"
+        assert not list(downloads.glob("*.exe"))
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_un_manifeste_non_signe_est_refuse(
+    update_env, django_capture_on_commit_callbacks, login, super_admin, branch
+):
+    payload = b"MZ installeur"
+    manifest = _signed_manifest("1.2.0", payload)
+    manifest.pop("signature")
+    server, base = _serve(manifest, payload)
+    try:
+        client = login(super_admin, branch)
+        with django_capture_on_commit_callbacks(execute=True):
+            client.post("/api/v1/updates/", {"action": "source", "source": f"{base}/manifest.json"}, format="json")
+        with django_capture_on_commit_callbacks(execute=True):
+            checked = client.post("/api/v1/updates/", {"action": "check"}, format="json")
+        assert checked.status_code == 400
+        assert "signé" in checked.data["detail"]
+        assert updates.status()["available"] is None
+        assert updates.status()["status"] != "available"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_un_manifeste_avec_une_signature_invalide_est_refuse(
+    update_env, django_capture_on_commit_callbacks, login, super_admin, branch
+):
+    payload = b"MZ installeur"
+    manifest = _signed_manifest("1.2.0", payload)
+    manifest["signature"] = _sign("1.2.0", "f" * 64, len(payload))
+    server, base = _serve(manifest, payload)
+    try:
+        client = login(super_admin, branch)
+        with django_capture_on_commit_callbacks(execute=True):
+            client.post("/api/v1/updates/", {"action": "source", "source": f"{base}/manifest.json"}, format="json")
+        with django_capture_on_commit_callbacks(execute=True):
+            checked = client.post("/api/v1/updates/", {"action": "check"}, format="json")
+        assert checked.status_code == 400
+        assert "signature" in checked.data["detail"].lower()
+        assert updates.status()["available"] is None
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_un_manifeste_modifie_apres_verification_est_refuse(update_env):
+    payload = b"MZ installeur"
+    manifest = _signed_manifest("1.2.0", payload)
+    server, base = _serve(manifest, payload)
+    try:
+        updates.configure_source(f"{base}/manifest.json")
+        state = updates.check_for_update()
+        assert state["status"] == "available"
+        # L'état disque est altéré après la vérification : la signature ne couvre plus le manifeste.
+        state_file = updates.updates_dir() / "state.json"
+        raw = json.loads(state_file.read_text(encoding="utf-8"))
+        raw["available"]["sha256"] = "f" * 64
+        state_file.write_text(json.dumps(raw), encoding="utf-8")
+        updates.download_update()
+        done = updates.wait_for_download(15)
+        assert done["status"] == "error"
+        assert "signature" in done["error"].lower()
         downloads = updates.updates_dir() / "telechargements"
         assert not list(downloads.glob("*.exe"))
     finally:

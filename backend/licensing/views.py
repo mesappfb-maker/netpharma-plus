@@ -16,6 +16,7 @@ from rest_framework.views import APIView
 from audit.models import AuditAction
 from audit.services import client_ip, record_audit
 from companies.models import Company
+from core.net_guard import is_loopback_host
 from core.permissions import IsActiveUser, IsSuperAdmin
 from licensing import services
 from licensing.models import License
@@ -72,6 +73,9 @@ class ResumeView(APIView):
 
     Cas visés : mise à jour depuis l'ancienne marque (le dossier WebView2 change et le jeton
     local disparaît), cache du poste effacé, réinstallation sur la même machine.
+
+    Réservé aux appels provenant du poste lui-même (boucle locale) : un autre appareil du
+    réseau ne peut pas récupérer un jeton avec la seule empreinte.
     """
 
     permission_classes = [AllowAny]
@@ -81,6 +85,18 @@ class ResumeView(APIView):
         serializer = ResumeSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         fingerprint = serializer.validated_data["fingerprint"]
+        if not is_loopback_host(request.META.get("REMOTE_ADDR", "")):
+            refusal = services.LicenseRefused(
+                "La reprise d'un poste se fait uniquement depuis le poste lui-même. Saisissez la clé de licence."
+            )
+            record_audit(
+                action=AuditAction.LICENSE_REFUSED,
+                request=request,
+                model_name="Activation",
+                reason=f"Reprise refusée (hors poste local) : {refusal.detail}",
+                changes={"fingerprint": fingerprint},
+            )
+            raise refusal
         try:
             activation = services.resume(fingerprint=fingerprint, ip=client_ip(request))
         except services.LicenseRefused as refusal:

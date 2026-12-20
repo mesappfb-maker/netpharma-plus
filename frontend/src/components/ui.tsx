@@ -611,6 +611,8 @@ export const icons = {
   list: 'M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01',
   /** Sortie d'argent : la flèche qui descend vers le sol du tiroir, pour le menu « Dépenses ». */
   expense: 'M12 3v11m0 0-4-4m4 4 4-4M4 19h16',
+  /** Étiquette de prix : promotions automatiques. */
+  promo: 'M20.6 13.4 11 3.8H4v7l9.6 9.6a2 2 0 0 0 2.8 0l4.2-4.2a2 2 0 0 0 0-2.8ZM7.5 7.5h.01',
   /** Pointe vers la droite, pivotée d'un quart de tour quand la section du menu est ouverte. */
   chevron: 'M9 6l6 6-6 6',
   /** Téléphone : l'écran Pilotage et l'accès mobile. */

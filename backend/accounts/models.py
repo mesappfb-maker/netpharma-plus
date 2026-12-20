@@ -20,6 +20,17 @@ from core.base_models import TimeStampedModel
 PHONE_RE = re.compile(r"^\+?[0-9 ().\-]{6,20}$")
 phone_validator = RegexValidator(PHONE_RE.pattern, "Numéro de téléphone invalide.")
 
+PIN_MIN_LENGTH = 6
+PIN_MAX_LENGTH = 8
+PIN_MAX_ATTEMPTS = 5
+PIN_LOCK_BASE_MINUTES = 5
+PIN_LOCK_MAX_MINUTES = 240
+
+
+def pin_lock_duration(lockouts: int) -> int:
+    """Durée du verrouillage PIN après le ``lockouts``-ième blocage : 5, 10, 20… 240 minutes."""
+    return min(PIN_LOCK_MAX_MINUTES, PIN_LOCK_BASE_MINUTES * 2 ** max(0, lockouts - 1))
+
 # Un compte peut être ouvert sans e-mail (caissier avec un simple numéro) : l'e-mail
 # stocké est NULL quand il est vide, pour que la contrainte d'unicité reste valide.
 RDC_DIGITS = "243"
@@ -105,6 +116,7 @@ DEFAULT_ROLE_PERMISSIONS = {
         pc.LOYALTY_MANAGE,
         pc.RETURN_MANAGE,
         pc.PROMOTION_MANAGE,
+        pc.NOTIFICATION_MANAGE,
         pc.REPORT_VIEW,
         pc.REPORT_FINANCIAL,
         pc.AUDIT_VIEW,
@@ -301,6 +313,9 @@ class User(AbstractUser):
     pin_updated_at = models.DateTimeField(null=True, blank=True)
     failed_pin_attempts = models.PositiveIntegerField(default=0)
     pin_locked_until = models.DateTimeField(null=True, blank=True)
+    pin_lockouts = models.PositiveIntegerField(
+        default=0, help_text="Nombre de verrouillages PIN successifs : la durée double à chaque fois."
+    )
     # Verrou du mot de passe, distinct du PIN : un poste exposé au réseau ne doit pas pouvoir
     # essayer des mots de passe en boucle. Les deux compteurs restent dans la base pour survivre
     # à un redémarrage du serveur.
@@ -384,27 +399,42 @@ class User(AbstractUser):
 
     # -- cash register PIN -------------------------------------------------
     def set_pin(self, pin):
-        if not (isinstance(pin, str) and pin.isdigit() and 4 <= len(pin) <= 8):
-            raise ValueError("Le code PIN doit contenir entre 4 et 8 chiffres.")
+        if not (isinstance(pin, str) and pin.isdigit() and PIN_MIN_LENGTH <= len(pin) <= PIN_MAX_LENGTH):
+            raise ValueError(
+                f"Le code PIN de caisse doit contenir entre {PIN_MIN_LENGTH} et {PIN_MAX_LENGTH} chiffres."
+            )
         self.pin_hash = make_password(pin)
         self.pin_updated_at = timezone.now()
         self.failed_pin_attempts = 0
         self.pin_locked_until = None
+        self.pin_lockouts = 0
+
+    def pin_lock_minutes(self) -> int:
+        """Minutes restantes avant la fin du verrouillage PIN (0 si le PIN n'est pas verrouillé)."""
+        if not (self.pin_locked_until and self.pin_locked_until > timezone.now()):
+            return 0
+        seconds = (self.pin_locked_until - timezone.now()).total_seconds()
+        return max(1, int((seconds + 59) // 60))
 
     def check_pin(self, pin):
         if not self.pin_hash:
             return False
-        if self.pin_locked_until and self.pin_locked_until > timezone.now():
+        now = timezone.now()
+        if self.pin_locked_until and self.pin_locked_until > now:
             return False
         if not check_password(pin or "", self.pin_hash):
             self.failed_pin_attempts += 1
-            if self.failed_pin_attempts >= 5:
-                self.pin_locked_until = timezone.now() + timedelta(minutes=5)
+            if self.failed_pin_attempts >= PIN_MAX_ATTEMPTS:
+                self.pin_lockouts += 1
+                minutes = pin_lock_duration(self.pin_lockouts)
+                self.pin_locked_until = now + timedelta(minutes=minutes)
                 self.failed_pin_attempts = 0
-            self.save(update_fields=["failed_pin_attempts", "pin_locked_until"])
+            self.save(update_fields=["failed_pin_attempts", "pin_locked_until", "pin_lockouts"])
             return False
         self.failed_pin_attempts = 0
-        self.save(update_fields=["failed_pin_attempts"])
+        self.pin_lockouts = 0
+        self.pin_locked_until = None
+        self.save(update_fields=["failed_pin_attempts", "pin_lockouts", "pin_locked_until"])
         return True
 
     # -- verrou du mot de passe -------------------------------------------

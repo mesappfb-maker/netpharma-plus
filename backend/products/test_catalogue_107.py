@@ -54,6 +54,9 @@ def test_le_catalogue_embarque_est_dedoublonne_en_majuscules_et_sans_prix():
     assert meta["clinical_content_included"] is False
     assert len({item["id"] for item in rows}) == len(rows)
     assert all(item["name"] == item["name"].upper() for item in rows)
+    # Formes galéniques abrégées : les libellés de facture restent courts.
+    assert all(len(item["form"]) <= 12 for item in rows if item["form"])
+    assert all(item["form"] != "Poudre pour solution injectable" for item in rows)
     assert all("defaultUnitPrice" not in item and "defaultBoxCost" not in item for item in rows)
     # Aucun doublon résiduel à champs égaux (nom, dosage, forme, conditionnement normalisés).
     keys = {
@@ -298,10 +301,10 @@ def test_import_csv_range_en_majuscules_et_remplit_la_fiche_pharmaceutique(compa
     assert report["summary"]["created"] == 1, report
     assert report["summary"]["errors"] == 0
     product = Product.objects.get()
-    assert product.name == "PARACÉTAMOL 500 MG COMPRIMÉ"
+    assert product.name == "PARACÉTAMOL 500 MG CPR"
     assert product.dci == "Paracétamol"
     assert product.dosage == "500 mg"
-    assert product.form == "Comprimé"
+    assert product.form == "CPR"
     assert product.packaging == "Boîte de 20"
     assert product.amm_number == "ACRP/2026/001"
     assert product.verification_status == "verifie"
@@ -310,7 +313,7 @@ def test_import_csv_range_en_majuscules_et_remplit_la_fiche_pharmaceutique(compa
     # Relance sans SKU, casse et accents différents : même produit mis à jour, aucun doublon.
     second = import_products(
         file_stream=io.StringIO(
-            "name;price;cost\nparacétamol 500 mg comprimé;1600;950\n"
+            "name;price;cost\nparacétamol 500 mg cpr;1600;950\n"
         ),
         company=company,
     )
@@ -320,6 +323,35 @@ def test_import_csv_range_en_majuscules_et_remplit_la_fiche_pharmaceutique(compa
     variant = ProductVariant.objects.get()
     assert variant.price == Decimal("1600")
     assert variant.cost == Decimal("950")
+
+
+def test_formes_galeniques_abregees_sans_allonger_les_libelles(company):
+    from products.equivalents import _form_key
+    from products.presentations import abbreviate_form, canonical_form, shorten_presentation_text
+
+    assert abbreviate_form("Poudre pour solution injectable") == "PDR INJ"
+    assert abbreviate_form("Comprimé pelliculé") == "CPR PELL"
+    assert abbreviate_form("Sirop") == "SIROP"
+    assert abbreviate_form("forme inconnue") == "forme inconnue"
+    assert canonical_form("CPR PELL") == "Comprimé pelliculé"
+    assert _form_key("CPR PELL") == _form_key("Comprimé pelliculé")
+    assert (
+        shorten_presentation_text("AMOXICILLINE 500 MG POUDRE POUR SOLUTION INJECTABLE")
+        == "AMOXICILLINE 500 MG PDR INJ"
+    )
+
+    # Une forme déjà écrite en toutes lettres dans le libellé n'est pas répétée en abréviation.
+    report = import_products(
+        file_stream=io.StringIO(
+            "name;forme;price\nAmoxicilline 1 g poudre pour suspension buvable;"
+            "Poudre pour suspension buvable;1500\n"
+        ),
+        company=company,
+    )
+    assert report["summary"]["created"] == 1, report
+    product = Product.objects.get()
+    assert product.name == "AMOXICILLINE 1 G POUDRE POUR SUSPENSION BUVABLE"
+    assert product.form == "PDR SUSP BUV"
 
 
 def test_import_csv_evite_les_doublons_dans_le_meme_fichier_sans_sku(company):

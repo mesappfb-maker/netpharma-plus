@@ -3,6 +3,120 @@
 Toutes les modifications notables du projet NetPharma+.
 Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versionnement sémantique.
 
+## [1.1.0] — 2026-12-19
+
+**Caisse plus rapide, promotions automatiques, notifications internes, lots et documents
+imprimables.** Les produits, ventes et réglages existants sont conservés ; les migrations
+`core/0003`, `sales/0008`, `transfers/0002`, `accounts/0012` et `accounts/0013` s'appliquent au
+premier démarrage après sauvegarde.
+
+### Ajouté
+
+- **Catalogue de caisse allégé** : action `GET /api/v1/products/pos/` (`pos_catalog`,
+  `backend/products/views.py`) qui renvoie en une requête une liste plate (variante, prix,
+  stock de la branche masqué sans `stock.quantity`, drapeau `has_lots`), et
+  `GZipMiddleware` (`config/settings/base.py`) pour compresser les réponses. La caisse
+  (`frontend/src/pages/Pos.tsx`) utilise cette source unique. Tests `products/test_pos_catalog.py`.
+- **Promotions automatiques** : modèle `Promotion` (`backend/sales/models.py`, migration
+  `0008`) — pourcentage ou montant fixe, portée panier / catégorie / produit / variante,
+  minimum d'achat, fenêtre de dates, activation ; `best_promotion` et `_promotion_vector`
+  (`backend/sales/services.py`) retiennent la promotion la plus avantageuse sans jamais rendre
+  une ligne négative ni dépasser la remise manuelle ; la part automatique est enregistrée à
+  part (`promotion_discount` sur `Sale` et `SaleLine`). API `/api/v1/promotions/` (action
+  `active`), écran **Promotions** (`frontend/src/pages/Promotions.tsx`), estimation en direct
+  dans la caisse (`frontend/src/lib/promotions.ts`). Tests `sales/test_promotions.py` et
+  `frontend/src/lib/promotions.test.ts`.
+- **Notifications internes** : modèles `Notification` et `NotificationRead`
+  (`backend/core/models.py`, migration `0003`), API `/api/v1/notifications/` avec
+  `read` / `read-all`, permission `notification.manage` (`accounts/0012`), module
+  `promotions` dans le catalogue de modules. Écran **Notifications**
+  (`frontend/src/pages/Notifications.tsx`), cloche d'alertes et rafraîchissement partagé
+  (`frontend/src/lib/notificationsBus.ts`, `useAlerts.ts`). Tests `core/test_notifications.py`.
+- **TVA éditable** : onglet **Paramètres → TVA** (`frontend/src/pages/Settings.tsx`) pour
+  créer, modifier et supprimer les taux (`TaxTemplate`) : libellé, code, taux, type
+  (standard / réduit / zéro / exonéré), taux par défaut unique par société, actif ; réservé à
+  `settings.manage`, avec journal d'audit serveur.
+- **Lots et péremption** : API `/api/v1/lots/` en lecture (filtres statut, recherche) et
+  action `stock/lots/` avec lots périmés et proches de la péremption (`backend/inventory/`),
+  onglet **Stock → Lots & péremption** (recherche, filtres, quantités, valeur du stock,
+  alertes). Tests `inventory/test_lots.py`.
+- **Réception partielle des transferts** : `variance_reason` sur `StockTransferLine`
+  (migration `transfers/0002`), motif obligatoire dès qu'un écart existe, détail des écarts
+  repris dans le journal d'audit (`backend/transfers/services.py`, `views.py`). Tests
+  `transfers/tests.py`.
+- **Totaux clients recalculés** : `refresh_customer_stats` (`backend/sales/services.py`)
+  met à jour `total_spent` et `last_purchase_at` à chaque vente, annulation et retour.
+- **Documents commerciaux** : construction du **bon de livraison** et du **reçu d'avoir**
+  (texte et ESC/POS) dans `backend/sales/receipts.py`, exposés par
+  `sales/{id}/delivery-note/` et `sales-returns/{id}/ticket/` (`escpos_base64` inclus) ;
+  fenêtres d'impression dédiées dans `frontend/src/pages/Sales.tsx`.
+- **Export CSV serveur** : `perform_content_negotiation` dans `backend/core/mixins.py`
+  (le CSV n'échoue plus en 406), mêmes filtres et périmètre que la liste, neutralisation des
+  formules ; l'écran n'assemble plus le CSV côté navigateur. Test `core/test_csv_export.py`.
+- **Impression thermique ESC/POS** : module `frontend/src/lib/printer.ts` (Web Serial,
+  9600 bauds, port choisi au premier envoi puis mémorisé, repli en téléchargement `.bin`,
+  annulation sans fichier) ; bouton **Imprimante thermique** dans le ticket de caisse, le
+  ticket de vente, le bon de livraison et le reçu d'avoir. Test `printer.test.ts`.
+- **Tests frontend** : Vitest 5 + jsdom + Testing Library (`frontend/vitest.config.ts`,
+  `src/test/setup.ts`, script `npm test`) — 8 fichiers, 41 tests (format, promotions, session,
+  client d'API, impressions ESC/POS, composants `ConfirmDialog` / `Toggle`, écran de démarrage et
+  catalogue de caisse `PosCatalog.test.tsx` : paliers, recherche, filtres de colonnes, sélection,
+  rayons et actions).
+
+### Modifié
+
+- **Formes galéniques abrégées** : le catalogue de référence (`catalogue_reference.json.gz`,
+  `Catalogue-reference-NetPharmaPlus-1.1.0.xlsx`), l'import CSV/Excel et le catalogue de
+  référence stockent des formes courtes (`PDR INJ`, `CPR PELL`, `GELU`…) via
+  `backend/products/presentations.py` ; l'impression (`line_label`) abrège aussi les formes
+  longues des produits déjà importés pour garder des factures et tickets compacts. Tests
+  `products/test_catalogue_107.py` et `sales/tests.py`.
+- **Caisse POS** : catalogue issu de `products.posCatalog()`, estimation de la promotion
+  automatique dans le récapitulatif, bouton d'impression thermique dans la fenêtre de ticket ;
+  recherche, filtres de colonnes et choix du rayon isolés dans `frontend/src/pages/PosCatalog.tsx`
+  avec lignes/cartes mémoïsées pour que la frappe ne re-rende ni le panier ni les modales.
+- **Ventes** : fenêtres d'impression du ticket, du bon de livraison et du reçu d'avoir avec
+  impression thermique et repli `.bin`.
+- **Stock** : onglet **Lots & péremption** et réception partielle motivée des transferts.
+- **Paramètres** : onglet **TVA** (CRUD et taux par défaut).
+- **Alertes** : la cloche remonte les notifications internes non lues et leur acquittement.
+- **Version** : 1.1.0 (`backend/core/product.py`, `config/settings/base.py`, `frontend/package.json`,
+  `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `packaging/construire-installeur.ps1`).
+
+### Corrigé
+
+- **Latence de la caisse à la recherche et aux filtres** : la liste des produits ne fige plus la
+  saisie ni son effacement. Le catalogue POS est sorti de `Pos` dans `PosCatalog` (état local
+  `query`, `filters`, `cat`, `view`, `visibleCount`), les champs de recherche sont pré-normalisés
+  une fois par catalogue, la saisie et les filtres passent par `useDeferredValue` pour que le champ
+  réponde immédiatement, les lignes et vignettes sont mémoïsées (`React.memo`, callbacks stables
+  `onPick` / `onSelectVariant`) et les éléments hors écran sont sautés au rendu
+  (`content-visibility: auto` + `contain-intrinsic-size`). L'index `itemsByVariant` est mémoïsé
+  pour `selectedItem` et `promoLines`. Tests `frontend/src/pages/PosCatalog.test.tsx`.
+- **Export CSV des ventes** : plus de 406 côté DRF sur `Accept: text/csv`, export calculé
+  avec les mêmes filtres que l'écran et protégé contre l'injection de formules Excel.
+
+### Sécurité (durcissement)
+
+- **CSP stricte** : `script-src 'self'` pour l'interface et l'admin Django (l'exception Swagger UI
+  reste limitée à `/api/docs/` quand la documentation est activée) — `backend/core/security.py`.
+- **Reprise de licence limitée au poste local** : `licensing/resume/` refuse une requête dont
+  l'adresse n'est pas la boucle locale (journal d'audit + message explicite) —
+  `backend/licensing/views.py`.
+- **Sièges navigateur plafonnés** : 3 navigateurs actifs par appareil souscrit (minimum 3),
+  libérés à la désactivation — `backend/licensing/services.py`.
+- **PIN de caisse renforcé** : 6 à 8 chiffres pour les nouveaux PIN, verrouillage progressif après
+  chaque série de 5 échecs (5, 10, 20, 40, 80, 160, 240 minutes) — migration `accounts/0013`,
+  `backend/accounts/models.py`, assistant de configuration et écran Paramètres.
+- **Mises à jour signées** : le manifeste publié est signé RSA PKCS#1 v1.5 / SHA-256 (clé
+  publique embarquée dans `backend/core/update_signing.py`), vérifié à la lecture, au
+  téléchargement et avant redémarrage ; `packaging/publier-release.py` signe le manifeste avec
+  la clé privée de l'éditeur (`~/.netpharma/update-signing-key.pem`, hors dépôt).
+- **Sélecteurs de produits allégés** : `GET /api/v1/products/pos/?light=1` renvoie uniquement les
+  champs nécessaires aux étiquettes, promotions et relations produit.
+- **Avertissement Wi-Fi** : Paramètres → Réseau signale que le partage local circule en clair et
+  oriente vers Tailscale (HTTPS).
+
 ## [1.0.7] — 2026-12-19
 
 **Le catalogue pharmaceutique de référence et le dossier documentaire de chaque produit entrent

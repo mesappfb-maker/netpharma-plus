@@ -12,6 +12,9 @@ from django.utils import timezone
 from core.base_models import ArchivableModel, TimeStampedModel
 
 KEY_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+# Les navigateurs (téléphone du réseau, poste sans caisse) portent une empreinte `web:` : ils
+# doivent saisir la clé mais ne consomment pas de siège de caisse, réservé aux postes desktop.
+WEB_FINGERPRINT_PREFIX = "web:"
 
 
 def generate_license_key():
@@ -38,7 +41,11 @@ class License(ArchivableModel, TimeStampedModel):
 
     @property
     def seats_used(self):
-        return self.activations.filter(deactivated_at__isnull=True).count()
+        return (
+            self.activations.filter(deactivated_at__isnull=True)
+            .exclude(fingerprint__startswith=WEB_FINGERPRINT_PREFIX)
+            .count()
+        )
 
 
 class Activation(TimeStampedModel):

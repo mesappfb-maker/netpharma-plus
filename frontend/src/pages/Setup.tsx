@@ -70,7 +70,7 @@ export default function Setup() {
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(draft.email)) next.email = 'Adresse e-mail invalide.'
       if (draft.password.length < 10) next.password = '10 caractères minimum.'
       if (draft.confirm !== draft.password) next.confirm = 'Les deux mots de passe diffèrent.'
-      if (!/^\d{4,8}$/.test(draft.pin)) next.pin = '4 à 8 chiffres.'
+      if (!/^\d{6,8}$/.test(draft.pin)) next.pin = '6 à 8 chiffres.'
     }
     setErrors(next)
     if (Object.keys(next).length === 0) setStep((s) => Math.min(s + 1, STEPS.length - 1))
@@ -97,15 +97,15 @@ export default function Setup() {
         },
         { auth: false },
       )
-      // Le poste qui crée l’établissement est déjà un poste licencié : sans cette activation, il
-      // retomberait à son prochain démarrage sur l'écran « saisir la clé » avec une clé qu'il
-      // vient de fabriquer sous les yeux du gérant.
-      if (isDesktop()) {
-        try {
-          licenseStore.save(await activate(body.license_key, await machineFingerprint(), 'Poste serveur'))
-        } catch {
-          /* la clé reste affichée à l'écran suivant : l'activation manuelle est possible */
-        }
+      // Le poste (ou le navigateur) qui crée l’établissement est déjà un client licencié : sans
+      // cette activation, il retomberait sur l'écran « saisir la clé » avec une clé qu'il vient
+      // de fabriquer sous les yeux du gérant.
+      try {
+        licenseStore.save(
+          await activate(body.license_key, await machineFingerprint(), isDesktop() ? 'Poste serveur' : 'Navigateur'),
+        )
+      } catch {
+        /* la clé reste affichée à l'écran suivant : l'activation manuelle est possible */
       }
       setResult(body)
     } catch (error) {
@@ -217,8 +217,8 @@ export default function Setup() {
                 <Input type="password" autoComplete="new-password" value={draft.confirm} onChange={(e) => set('confirm')(e.target.value)} />
               </Field>
             </div>
-            <Field label="PIN de caisse" required error={errors.pin} hint="4 à 8 chiffres : c’est ce que l’équipe tape au réveil du poste.">
-              <Input inputMode="numeric" maxLength={8} value={draft.pin} onChange={(e) => set('pin')(e.target.value)} placeholder="4 chiffres" />
+            <Field label="PIN de caisse" required error={errors.pin} hint="6 à 8 chiffres : c’est ce que l’équipe tape au réveil du poste.">
+              <Input inputMode="numeric" maxLength={8} value={draft.pin} onChange={(e) => set('pin')(e.target.value.replace(/\D/g, '').slice(0, 8))} placeholder="6 chiffres" />
             </Field>
           </div>
         )}

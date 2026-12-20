@@ -46,11 +46,18 @@ def dispatch_transfer(transfer, user, request=None):
 
 
 @transaction.atomic
-def receive_transfer(transfer, user, received_map=None, request=None):
-    """Incrémente le stock de la destination pour chaque ligne réceptionnée."""
+def receive_transfer(transfer, user, received_map=None, request=None, reasons_map=None):
+    """Incrémente le stock de la destination pour chaque ligne réceptionnée.
+
+    Une ligne reçue en quantité inférieure à la quantité expédiée (réception partielle) exige un
+    motif : il est conservé sur la ligne et repris dans le journal d'audit. Une ligne absente de
+    ``received_map`` est réputée reçue intégralement, comme avant.
+    """
     transfer = StockTransfer.objects.select_for_update().get(pk=transfer.pk)
     if transfer.status != StockTransfer.Status.PREPARED:
         raise BusinessRuleViolation("Seul un transfert expédié peut être réceptionné.")
+    reasons = reasons_map or {}
+    audit_lines = []
     for line in transfer.lines.select_related("variant"):
         quantity = line.quantity
         if received_map is not None:
@@ -59,6 +66,26 @@ def receive_transfer(transfer, user, received_map=None, request=None):
             raise BusinessRuleViolation("Une quantité réceptionnée ne peut pas être négative.")
         if quantity > line.quantity:
             raise BusinessRuleViolation(f"Réception supérieure à la quantité expédiée pour {line.variant.sku}.")
+        gap = line.quantity - quantity
+        reason = str(reasons.get(line.id, line.variance_reason) or "").strip()[:255]
+        if gap > 0 and not reason:
+            raise BusinessRuleViolation(
+                f"Motif obligatoire pour l'écart sur {line.variant.sku} "
+                f"(reçu {quantity} sur {line.quantity})."
+            )
+        line.received_quantity = quantity
+        line.variance_reason = reason if gap > 0 else ""
+        line.save(update_fields=["received_quantity", "variance_reason"])
+        audit_lines.append(
+            {
+                "line": line.id,
+                "sku": line.variant.sku,
+                "sent": str(line.quantity),
+                "received": str(quantity),
+                "gap": str(gap),
+                "reason": line.variance_reason,
+            }
+        )
         if quantity == 0:
             continue
         apply_movement(
@@ -66,18 +93,18 @@ def receive_transfer(transfer, user, received_map=None, request=None):
             variant=line.variant,
             quantity=quantity,
             movement_type=MovementType.TRANSFER_IN,
-            reason=f"Réception du transfert {transfer.reference}",
+            reason=f"Réception du transfert {transfer.reference}"
+            + (f" — écart : {reason}" if gap > 0 else ""),
             reference_type="StockTransfer",
             reference_id=transfer.pk,
             created_by=user,
             unit_cost=line.variant.cost,
             idempotency_key=f"transfer-{transfer.id}-in-{line.id}",
         )
-        line.received_quantity = quantity
-        line.save(update_fields=["received_quantity"])
     transfer.status = StockTransfer.Status.RECEIVED
     transfer.received_by = user
     transfer.save(update_fields=["status", "received_by", "updated_at"])
+    gaps = [row for row in audit_lines if Decimal(row["gap"]) > 0]
     record_audit(
         request=request,
         user=user,
@@ -86,7 +113,9 @@ def receive_transfer(transfer, user, received_map=None, request=None):
         branch=transfer.target_branch,
         model_name="StockTransfer",
         object_id=transfer.pk,
-        reason=f"Réception du transfert {transfer.reference}",
+        reason=f"Réception du transfert {transfer.reference}"
+        + (f" avec {len(gaps)} écart(s) motivé(s)" if gaps else ""),
+        changes={"lines": audit_lines},
     )
     return transfer
 

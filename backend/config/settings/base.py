@@ -70,6 +70,7 @@ INSTALLED_APPS = [
 MIDDLEWARE = [
     "corsheaders.middleware.CorsMiddleware",
     "django.middleware.security.SecurityMiddleware",
+    "django.middleware.gzip.GZipMiddleware",
     "core.security.SecurityHeadersMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -78,7 +79,12 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "audit.middleware.AuditContextMiddleware",
+    "licensing.middleware.LicenseGateMiddleware",
 ]
+
+# Verrou serveur : l'API refuse toute requête sans jeton de licence valide (X-License-Token).
+# Activé par le profil local (poste client), laissé fermé ailleurs.
+LICENSE_GATE_ENABLED = env.bool("LICENSE_GATE_ENABLED", default=False)
 
 ROOT_URLCONF = "config.urls"
 WSGI_APPLICATION = "config.wsgi.application"
@@ -186,7 +192,7 @@ SIMPLE_JWT = {
 SPECTACULAR_SETTINGS = {
     "TITLE": "NetPharma+ API",
     "DESCRIPTION": "API de gestion commerciale multi-boutique, multi-branche et omnicanale.",
-    "VERSION": "1.0.7",
+    "VERSION": "1.1.0",
     "SERVE_INCLUDE_SCHEMA": False,
     "COMPONENT_SPLIT_REQUEST": True,
     "SORT_OPERATIONS": False,
@@ -210,8 +216,8 @@ CORS_ALLOWED_ORIGINS = sorted(
     }
 )
 CORS_ALLOW_CREDENTIALS = False
-# L'app desktop envoie X-Branch-Id : sans cet en-tête supplémentaire, le préflight CORS échoue.
-CORS_ALLOW_HEADERS = (*default_headers, "x-branch-id")
+# L'app desktop envoie X-Branch-Id et X-License-Token : sans ces en-têtes supplémentaires, le préflight CORS échoue.
+CORS_ALLOW_HEADERS = (*default_headers, "x-branch-id", "x-license-token")
 
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 SESSION_COOKIE_SECURE = not DEBUG

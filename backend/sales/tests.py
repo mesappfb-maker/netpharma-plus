@@ -310,7 +310,8 @@ def test_un_retour_remet_en_stock_et_classe_la_vente(branch, variant, stocked, t
         user=manager,
     )
     assert created is True
-    assert retour.number.startswith(f"{branch.code}-AV-")
+    assert re.fullmatch(r"[A-Z]{1,4}A\d{7}", retour.number)
+    assert retour.number.startswith(f"{branch.company.resolved_invoice_initials()}A")
     assert retour.lines.get().amount == Decimal("600.00")
     assert retour.refund_amount == Decimal("0.00")
     line.refresh_from_db()
@@ -730,7 +731,7 @@ def _discount_sale(client, variant, discount, paid, **extra):
 
 
 def _gerant_avec_pin(user):
-    user.set_pin("2468")
+    user.set_pin("246824")
     user.save()
     return user
 
@@ -768,7 +769,7 @@ def test_le_code_du_gerant_approuve_la_remise_pour_un_seul_ticket(
     _gerant_avec_pin(manager)
     client = login(cashier, branch)
     with django_capture_on_commit_callbacks(execute=True):
-        approval = _approval(client, branch, "2468")
+        approval = _approval(client, branch, "246824")
     assert approval.status_code == status.HTTP_201_CREATED, approval.data
     assert approval.data["percent"] == "20.00"
     assert "pin" not in approval.data
@@ -795,7 +796,7 @@ def test_le_code_du_gerant_approuve_la_remise_pour_un_seul_ticket(
 
 def test_le_code_d_un_caissier_ne_peut_pas_approuver_une_remise(login, cashier, branch):
     client = login(cashier, branch)
-    response = _approval(client, branch, "1357")
+    response = _approval(client, branch, "135724")
     assert response.status_code == status.HTTP_400_BAD_REQUEST
     assert DiscountApproval.objects.count() == 0
     cashier.refresh_from_db()
@@ -804,7 +805,7 @@ def test_le_code_d_un_caissier_ne_peut_pas_approuver_une_remise(login, cashier, 
 
 def test_un_accord_ne_vaut_que_pour_la_branche_qui_l_a_demande(login, manager, branch, branch2, variant, stocked, till):
     _gerant_avec_pin(manager)
-    approval = _approval(login(manager, branch2), branch2, "2468")
+    approval = _approval(login(manager, branch2), branch2, "246824")
     assert approval.status_code == status.HTTP_201_CREATED, approval.data
     refused = _discount_sale(login(manager, branch), variant, "240.00", "960.00", discount_approval=approval.data["id"])
     assert refused.status_code == status.HTTP_400_BAD_REQUEST
@@ -818,7 +819,7 @@ def test_un_accord_expire_doit_etre_redonne_par_le_gerant(login, cashier, manage
 
     _gerant_avec_pin(manager)
     client = login(cashier, branch)
-    approval_id = _approval(client, branch, "2468").data["id"]
+    approval_id = _approval(client, branch, "246824").data["id"]
     DiscountApproval.objects.filter(pk=approval_id).update(expires_at=timezone.now() - timedelta(minutes=1))
     expired = _discount_sale(client, variant, "240.00", "960.00", discount_approval=approval_id)
     assert expired.status_code == status.HTTP_400_BAD_REQUEST
@@ -873,7 +874,7 @@ def test_le_seuil_de_remise_se_regle_dans_les_parametres(
 
     # Seuil à zéro : la moindre remise, même de 1 FC, passe par le code du gérant.
     assert _discount_sale(client, variant, "1.00", "1199.00").status_code == status.HTTP_400_BAD_REQUEST
-    approval_id = _approval(client, branch, "2468", percent="1", amount="1").data["id"]
+    approval_id = _approval(client, branch, "246824", percent="1", amount="1").data["id"]
     assert (
         _discount_sale(client, variant, "1.00", "1199.00", discount_approval=approval_id).status_code
         == status.HTTP_201_CREATED
@@ -1286,10 +1287,12 @@ def test_un_proforma_est_numerote_imprime_puis_converti_en_facture(login, manage
         "/api/v1/proformas/", {"lines": [{"variant": variant.id, "quantity": "2"}]}, format="json"
     )
     assert created.status_code == 201, created.data
-    assert created.data["number"].startswith(f"{branch.code}-PF-")
+    assert re.fullmatch(r"[A-Z]{1,4}P\d{7}", created.data["number"])
+    assert created.data["number"].startswith(f"{branch.company.resolved_invoice_initials()}P")
     assert created.data["total"] == "1200.00"
     document = created.data["document"]
     assert document["company"] and document["lines"][0]["name"] and document["lines"][0]["sku"]
+    assert "· Standard" not in document["lines"][0]["name"]
     listed = client.get("/api/v1/proformas/?status=open")
     assert listed.status_code == 200
     assert [row["id"] for row in listed.data["results"]] == [created.data["id"]]
@@ -1511,3 +1514,140 @@ def test_verification_publique_limitee_en_debit(api, settings, manager, branch, 
         assert api.get("/api/v1/sales/verify/00000000000000000000000000000000/").status_code == 404
     throttled = api.get("/api/v1/sales/verify/00000000000000000000000000000000/")
     assert throttled.status_code == 429
+
+
+def test_les_totaux_client_suivent_les_ventes_et_l_annulation(branch, variant, stocked, till, manager, buyer):
+    register, session = till
+    first, _ = services.create_sale(
+        branch=branch,
+        cashier=manager,
+        customer=buyer,
+        lines=_lines(variant, "2"),
+        payments=_cash("1200"),
+        register=register,
+        session=session,
+    )
+    buyer.refresh_from_db()
+    assert buyer.total_spent == Decimal("1200.00")
+    assert buyer.last_purchase_at == first.occurred_at
+
+    second, _ = services.create_sale(
+        branch=branch,
+        cashier=manager,
+        customer=buyer,
+        lines=_lines(variant, "1"),
+        payments=_cash("600"),
+        register=register,
+        session=session,
+    )
+    buyer.refresh_from_db()
+    assert buyer.total_spent == Decimal("1800.00")
+    assert buyer.last_purchase_at == second.occurred_at
+
+    services.void_sale(second, manager, "Double encaissement")
+    buyer.refresh_from_db()
+    assert buyer.total_spent == Decimal("1200.00")
+    assert buyer.last_purchase_at == first.occurred_at
+
+    services.void_sale(first, manager, "Vente erron?e")
+    buyer.refresh_from_db()
+    assert buyer.total_spent == Decimal("0.00")
+    assert buyer.last_purchase_at is None
+
+
+def test_le_bon_de_livraison_liste_quantites_et_sku_avec_octets_escpos(login, manager, branch, variant, stocked, till):
+    sale, _ = services.create_sale(
+        branch=branch, cashier=manager, lines=_lines(variant, "2"), payments=_cash("1200")
+    )
+    response = login(manager, branch).get(f"/api/v1/sales/{sale.id}/delivery-note/")
+    assert response.status_code == 200
+    assert "BON DE LIVRAISON" in response.data["text"]
+    assert sale.number in response.data["text"]
+    assert variant.sku in response.data["text"]
+    assert "2 x" in response.data["text"]
+    import base64
+
+    assert base64.b64decode(response.data["escpos_base64"]).startswith(b"\x1b@")
+
+
+def test_le_recu_d_avoir_porte_le_numero_le_montant_et_le_remboursement(login, manager, branch, variant, stocked, till):
+    register, session = till
+    sale, _ = services.create_sale(
+        branch=branch, cashier=manager, lines=_lines(variant, "2"), payments=_cash("1200"),
+        register=register, session=session,
+    )
+    retour, _ = services.create_return(
+        sale,
+        lines=[{"sale_line": sale.lines.get().id, "quantity": Decimal("1")}],
+        reason="Produit abîmé",
+        user=manager,
+        refund=True,
+        session=session,
+    )
+    response = login(manager, branch).get(f"/api/v1/sales-returns/{retour.id}/ticket/")
+    assert response.status_code == 200
+    texte = response.data["text"]
+    assert "AVOIR" in texte
+    assert retour.number in texte
+    assert sale.number in texte
+    assert "600,00" in texte
+    assert "Produit abîmé" in texte
+    assert response.data["payload"]["refund_method_label"] == "Espèces"
+    assert response.data["payload"]["lines"][0]["amount"] == "600.00"
+    import base64
+
+    assert base64.b64decode(response.data["escpos_base64"]).startswith(b"\x1b@")
+
+
+def test_le_libelle_de_ticket_abrege_les_formes_galeniques_longues():
+    from types import SimpleNamespace
+
+    from sales.receipts import line_label
+
+    line = SimpleNamespace(
+        product_name="AMOXICILLINE 500 MG POUDRE POUR SOLUTION INJECTABLE",
+        variant_name="Standard",
+    )
+    assert line_label(line) == "AMOXICILLINE 500 MG PDR INJ"
+
+
+def test_la_facture_proforma_abrege_les_formes_et_le_numero_reste_court(login, manager, branch, product, variant, stocked):
+    product.name = "AMOXICILLINE 500 MG POUDRE POUR SOLUTION INJECTABLE"
+    product.save(update_fields=["name"])
+    client = login(manager, branch)
+    created = client.post(
+        "/api/v1/proformas/", {"lines": [{"variant": variant.id, "quantity": "1"}]}, format="json"
+    )
+    assert created.status_code == 201, created.data
+    assert re.fullmatch(r"[A-Z]{1,4}P\d{7}", created.data["number"])
+    assert created.data["document"]["lines"][0]["name"] == "AMOXICILLINE 500 MG PDR INJ"
+
+
+def test_numerotation_proforma_courte_par_jour_et_initiale(login, manager, branch, variant, stocked):
+    from datetime import datetime
+
+    client = login(manager, branch)
+    first = client.post(
+        "/api/v1/proformas/", {"lines": [{"variant": variant.id, "quantity": "1"}]}, format="json"
+    )
+    second = client.post(
+        "/api/v1/proformas/", {"lines": [{"variant": variant.id, "quantity": "1"}]}, format="json"
+    )
+    day = timezone.localtime(datetime.fromisoformat(first.data["created_at"])).strftime("%d%m")
+    stem = f"{branch.company.resolved_invoice_initials()}P{day}"
+    assert first.data["number"] == f"{stem}001"
+    assert second.data["number"] == f"{stem}002"
+
+
+def test_le_ticket_de_vente_abrege_les_formes_galeniques(branch, product, variant, stocked, till, manager):
+    product.name = "ARTÉMÉTHER INJECTABLE 80 MG/ML"
+    product.save(update_fields=["name"])
+    register, session = till
+    sale, _ = services.create_sale(
+        branch=branch, cashier=manager, lines=_lines(variant, "1"), payments=_cash("600"),
+        register=register, session=session,
+    )
+    assert ticket_payload(sale)["lines"][0]["name"] == "ARTÉMÉTHER INJ 80 MG/ML"
+    texte = build_ticket(sale)
+    assert "ARTÉMÉTHER INJ" in texte
+    assert "INJECTABLE" not in texte

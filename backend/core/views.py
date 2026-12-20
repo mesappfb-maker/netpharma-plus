@@ -8,8 +8,8 @@ from django.conf import settings
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import PermissionDenied, ValidationError as DjangoValidationError
 from django.http import FileResponse
-from django.db import connection
-from django.db.models import Count, Q, Sum
+from django.db import connection, transaction
+from django.db.models import Count, Exists, OuterRef, Q, Sum
 from django.db.models.functions import TruncDate
 from django.utils import timezone
 from rest_framework import status as http_status, viewsets
@@ -36,14 +36,16 @@ from core import (
     updates,
 )
 from core.branch_scope import get_allowed_branch_ids, get_allowed_company_ids, resolve_active_branch
+from core.exceptions import BusinessRuleViolation
 from core.mixins import AuditedModelMixin, FichierBinaireMixin, ScopedQuerysetMixin
-from core.models import Currency, ExchangeRate, SystemSetting, quantize_money
+from core.models import Currency, ExchangeRate, Notification, NotificationRead, SystemSetting, quantize_money
 from core.pagination import DefaultPagination
 from core.permissions import IsActiveUser, IsSuperAdmin, RolePermission, ScopedDataAccess, has_permission_code
 from core.serializers import (
     CurrencySerializer,
     ExchangeRateSerializer,
     JournalEntrySerializer,
+    NotificationSerializer,
     SetupSerializer,
     SystemSettingSerializer,
 )
@@ -180,6 +182,7 @@ class HealthView(APIView):
                 "database": database,
                 "configured": company is not None,
                 "company": company.name if company else None,
+                "license_gate": bool(getattr(settings, "LICENSE_GATE_ENABLED", False)),
             }
         )
 
@@ -1035,3 +1038,161 @@ class EcommerceView(APIView):
             payload["requeued"] = count
             return Response(payload)
         return Response({"detail": "Action e-commerce inconnue."}, status=400)
+
+
+class NotificationViewSet(AuditedModelMixin, ScopedQuerysetMixin, viewsets.ModelViewSet):
+    """Notifications internes : lecture par tout utilisateur, publication réservée au gérant.
+
+    Le périmètre est double : l'entreprise de l'utilisateur et la branche active. Une
+    notification sans branche est diffusée à toutes les branches ; une notification de branche
+    ne fuit jamais vers une autre branche. Chaque utilisateur marque ses propres lectures.
+    """
+
+    serializer_class = NotificationSerializer
+    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission, ScopedDataAccess]
+    required_permissions = {
+        "POST": pc.NOTIFICATION_MANAGE,
+        "PUT": pc.NOTIFICATION_MANAGE,
+        "PATCH": pc.NOTIFICATION_MANAGE,
+        "DELETE": pc.NOTIFICATION_MANAGE,
+    }
+    queryset = Notification.objects.select_related("branch", "author").order_by("-created_at", "-id")
+    pagination_class = DefaultPagination
+    audit_model_label = "Notification"
+    scope_field = "company_id"
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        user = self.request.user
+        include_all = self.request.query_params.get("all") == "1" and has_permission_code(
+            user, pc.NOTIFICATION_MANAGE
+        )
+        if not include_all:
+            qs = qs.filter(is_active=True).filter(
+                Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now())
+            )
+        branch = resolve_active_branch(self.request)
+        if branch is not None:
+            qs = qs.filter(Q(branch__isnull=True) | Q(branch=branch))
+        elif not user.is_super_admin:
+            qs = qs.filter(Q(branch__isnull=True) | Q(branch_id__in=get_allowed_branch_ids(user)))
+        return qs.annotate(
+            _is_read=Exists(
+                NotificationRead.objects.filter(notification=OuterRef("pk"), user=user)
+            )
+        )
+
+    def _branch_and_company(self, requested_branch, *, current=None):
+        active = resolve_active_branch(self.request)
+        branch = requested_branch if requested_branch is not None else (
+            current.branch if current is not None else None
+        )
+        if branch is not None and current is not None and branch.company_id != current.company_id:
+            raise BusinessRuleViolation("La branche choisie n'appartient pas à cette entreprise.")
+        if branch is not None:
+            if active is not None and branch.company_id != active.company_id:
+                raise BusinessRuleViolation("La branche choisie n'appartient pas à l'entreprise active.")
+            if not self.request.user.is_super_admin and branch.id not in get_allowed_branch_ids(
+                self.request.user
+            ):
+                raise PermissionDenied("Cette branche ne fait pas partie de votre périmètre.")
+        if current is not None:
+            company = current.company
+        elif active is not None:
+            company = active.company
+        elif branch is not None:
+            company = branch.company
+        else:
+            raise BusinessRuleViolation("Sélectionnez une branche active pour publier une notification.")
+        if branch is not None and branch.company_id != company.id:
+            raise BusinessRuleViolation("La branche choisie n'appartient pas à cette entreprise.")
+        return branch, company
+
+    def perform_create(self, serializer):
+        branch, company = self._branch_and_company(serializer.validated_data.get("branch"))
+        with transaction.atomic():
+            instance = serializer.save(company=company, branch=branch, author=self.request.user)
+            record_audit(
+                action=AuditAction.CREATE,
+                request=self.request,
+                user=self.request.user,
+                company=company,
+                branch=branch,
+                model_name="Notification",
+                object_id=instance.pk,
+                reason=f"Notification « {instance.title} » publiée",
+                changes={
+                    "title": instance.title,
+                    "level": instance.level,
+                    "branch": branch.id if branch else None,
+                    "expires_at": instance.expires_at,
+                },
+            )
+
+    def perform_update(self, serializer):
+        instance = serializer.instance
+        before = {
+            "title": instance.title,
+            "message": instance.message,
+            "level": instance.level,
+            "branch": instance.branch_id,
+            "expires_at": instance.expires_at,
+            "is_active": instance.is_active,
+        }
+        branch, company = self._branch_and_company(
+            serializer.validated_data.get("branch", instance.branch),
+            current=instance,
+        )
+        with transaction.atomic():
+            updated = serializer.save()
+            after = {
+                "title": updated.title,
+                "message": updated.message,
+                "level": updated.level,
+                "branch": updated.branch_id,
+                "expires_at": updated.expires_at,
+                "is_active": updated.is_active,
+            }
+            diff = {key: {"before": before[key], "after": after[key]} for key in after if before[key] != after[key]}
+            if diff:
+                record_audit(
+                    action=AuditAction.UPDATE,
+                    request=self.request,
+                    user=self.request.user,
+                    company=company,
+                    branch=branch,
+                    model_name="Notification",
+                    object_id=updated.pk,
+                    reason=f"Notification « {updated.title} » modifiée",
+                    changes=diff,
+                )
+
+    def perform_destroy(self, instance):
+        instance.is_active = False
+        instance.save(update_fields=["is_active", "updated_at"])
+        record_audit(
+            action=AuditAction.UPDATE,
+            request=self.request,
+            user=self.request.user,
+            company=instance.company,
+            branch=instance.branch,
+            model_name="Notification",
+            object_id=instance.pk,
+            reason=f"Notification « {instance.title} » désactivée",
+        )
+
+    @action(detail=True, methods=["post"], url_path="read", required_permissions={})
+    def read(self, request, pk=None):
+        notification = self.get_object()
+        NotificationRead.objects.get_or_create(notification=notification, user=request.user)
+        notification._is_read = True
+        return Response(self.get_serializer(notification).data)
+
+    @action(detail=False, methods=["post"], url_path="read-all", required_permissions={})
+    def read_all(self, request):
+        ids = list(self.get_queryset().values_list("id", flat=True))
+        NotificationRead.objects.bulk_create(
+            [NotificationRead(notification_id=pk, user=request.user) for pk in ids],
+            ignore_conflicts=True,
+        )
+        return Response({"marked": len(ids)})

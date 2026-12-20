@@ -8,9 +8,16 @@ Utilisation (PowerShell ou Git Bash) :
 
 Le script :
 1. lit l'installeur livraison\\NetPharmaPlus-<version>\\NetPharmaPlus-Setup-<version>.exe ;
-2. calcule SHA-256 et taille, écrit manifest.json (format attendu par backend/core/updates.py) ;
+2. calcule SHA-256 et taille, signe le manifeste (RSA PKCS#1 v1.5 / SHA-256) avec la clé
+   privée de l'éditeur et écrit manifest.json (format attendu par backend/core/updates.py) ;
 3. crée (ou met à jour) la release GitHub v<version> et y joint l'installeur, le manifeste et
    INSTALLEUR-SHA256.txt.
+
+La clé privée de signature ne doit JAMAIS entrer dans le dépôt ni dans le livrable. Par
+défaut le script lit ~/.netpharma/update-signing-key.pem (ou --private-key / variable
+NETPHARMA_UPDATE_SIGNING_KEY). La clé publique correspondante est embarquée dans
+backend/core/update_signing.py : si la clé privée est perdue, les postes déjà livrés ne
+pourront plus accepter de mise à jour signée (il faudra une nouvelle clé publique).
 
 Adresse du manifeste pour l'application :
     https://github.com/mesappfb-maker/netpharma-plus/releases/latest/download/manifest.json
@@ -19,6 +26,7 @@ Adresse du manifeste pour l'application :
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -59,6 +67,78 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             digest.update(chunk)
     return digest.hexdigest().lower()
+
+
+_SHA256_DIGEST_INFO_PREFIX = bytes.fromhex("3031300d060960864801650304020105000420")
+
+
+def _read_tlv(data: bytes, offset: int) -> tuple[int, bytes, int]:
+    if offset + 2 > len(data):
+        raise ValueError("DER tronqué")
+    tag = data[offset]
+    length = data[offset + 1]
+    offset += 2
+    if length & 0x80:
+        count = length & 0x7F
+        if count == 0 or count > 4 or offset + count > len(data):
+            raise ValueError("Longueur DER invalide")
+        length = int.from_bytes(data[offset : offset + count], "big")
+        offset += count
+    end = offset + length
+    if end > len(data):
+        raise ValueError("DER tronqué")
+    return tag, data[offset:end], end
+
+
+def read_private_key(path: Path) -> tuple[int, int, int]:
+    """Lit une clé privée RSA PKCS#1 (-----BEGIN RSA PRIVATE KEY-----) et renvoie (n, e, d)."""
+    if not path.is_file():
+        die(
+            f"Clé privée de signature introuvable : {path} — "
+            "générez-la une fois avec : openssl genrsa -traditional -out <chemin> 3072 "
+            "(elle ne doit jamais être copiée dans le dépôt)."
+        )
+    text = path.read_text(encoding="utf-8")
+    if "-----BEGIN RSA PRIVATE KEY-----" not in text:
+        die(
+            "Format de clé privée non reconnu : une clé RSA PKCS#1 est attendue "
+            "(commençant par -----BEGIN RSA PRIVATE KEY-----)."
+        )
+    body = text.split("-----BEGIN RSA PRIVATE KEY-----", 1)[1].split("-----END RSA PRIVATE KEY-----", 1)[0]
+    try:
+        der = base64.b64decode("".join(line.strip() for line in body.splitlines() if line.strip()), validate=True)
+        tag, rsa, _ = _read_tlv(der, 0)
+        if tag != 0x30:
+            raise ValueError("SEQUENCE attendue")
+        tag, _version, offset = _read_tlv(rsa, 0)
+        tag, raw_n, offset = _read_tlv(rsa, offset)
+        if tag != 0x02:
+            raise ValueError("module attendu")
+        tag, raw_e, offset = _read_tlv(rsa, offset)
+        if tag != 0x02:
+            raise ValueError("exposant public attendu")
+        tag, raw_d, _ = _read_tlv(rsa, offset)
+        if tag != 0x02:
+            raise ValueError("exposant privé attendu")
+    except ValueError as error:
+        die(f"Clé privée de signature illisible : {error}")
+    return int.from_bytes(raw_n, "big"), int.from_bytes(raw_e, "big"), int.from_bytes(raw_d, "big")
+
+
+def sign_payload(version: str, sha256: str, size: int, n: int, e: int, d: int) -> str:
+    """Signature RSA PKCS#1 v1.5 / SHA-256 du manifeste (même message que backend/core/update_signing.py)."""
+    key_length = (n.bit_length() + 7) // 8
+    message = chr(10).join(["netpharma-update-v1", version.strip(), sha256.strip().lower(), str(int(size)), ""])
+    digest = hashlib.sha256(message.encode("ascii")).digest()
+    digest_info = _SHA256_DIGEST_INFO_PREFIX + digest
+    padding_length = key_length - len(digest_info) - 3
+    if padding_length < 8:
+        die("Clé de signature trop courte (2048 bits minimum).")
+    encoded = bytes([0, 1]) + bytes([255]) * padding_length + bytes([0]) + digest_info
+    signature_int = pow(int.from_bytes(encoded, "big"), d, n)
+    if pow(signature_int, e, n) != int.from_bytes(encoded, "big"):
+        die("Autovérification de la signature échouée : la clé privée est incohérente.")
+    return base64.b64encode(signature_int.to_bytes(key_length, "big")).decode("ascii")
 
 
 def request_json(method: str, url: str, token: str, payload: dict | None = None, expect: tuple[int, ...] = (200,)):
@@ -162,6 +242,11 @@ def main() -> None:
     parser.add_argument("--repo", default=REPO_DEFAULT, help="Dépôt GitHub propriétaire/nom.")
     parser.add_argument("--target", default="main", help="Branche ou commit pour le tag créé.")
     parser.add_argument("--installer", default="", help="Chemin explicite vers l'installeur .exe.")
+    parser.add_argument(
+        "--private-key",
+        default="",
+        help="Clé privée RSA PKCS#1 de signature (défaut : NETPHARMA_UPDATE_SIGNING_KEY ou ~/.netpharma/update-signing-key.pem).",
+    )
     args = parser.parse_args()
 
     token = (os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or "").strip()
@@ -189,15 +274,26 @@ def main() -> None:
     if not notes:
         notes = f"NetPharma+ {version}."
 
+    key_path = Path(
+        args.private_key
+        or os.environ.get("NETPHARMA_UPDATE_SIGNING_KEY")
+        or (Path.home() / ".netpharma" / "update-signing-key.pem")
+    ).expanduser()
+    n, e, d = read_private_key(key_path)
+    if n.bit_length() < 2048:
+        die(f"Clé de signature trop courte ({n.bit_length()} bits) : 2048 bits minimum.")
+
     log(f"Empreinte SHA-256 de {installer.name}...")
     digest = sha256_file(installer)
     size = installer.stat().st_size
+    signature = sign_payload(version, digest, size, n, e, d)
     manifest = {
         "version": version,
         "installer_url": installer.name,
         "sha256": digest,
         "size": size,
         "notes": notes[:4000],
+        "signature": signature,
     }
     manifest_path = folder / "manifest.json"
     manifest_path.parent.mkdir(parents=True, exist_ok=True)
@@ -227,6 +323,7 @@ def main() -> None:
     log(f"Release publiée : {page}")
     log(f"Manifeste MAJ   : {manifest_url}")
     log(f"SHA-256         : {digest}")
+    log(f"Signature       : RSA-{n.bit_length()} (manifeste vérifié par la clé publique embarquée)")
 
 
 if __name__ == "__main__":

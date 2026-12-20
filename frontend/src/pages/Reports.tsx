@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { Badge, Button, Card, Empty, ErrorState, Icon, Input, Modal, Select, Skeleton, Stat, cx, icons } from '../components/ui'
 import { BarChart, Donut, ProgressRow } from '../components/Charts'
 import { useApp } from '../components/AppShell'
+import { ApiError } from '../api/client'
 import { platform, sales, stock } from '../api/resources'
 import { useAsync } from '../api/useAsync'
 import type { Sale, SaleStatus } from '../api/types'
@@ -38,6 +39,7 @@ export default function Reports() {
   const [search, setSearch] = useState('')
   const [selected, setSelected] = useState<number | null>(null)
   const [exporting, setExporting] = useState(false)
+  const [exportError, setExportError] = useState('')
 
   const from = period === '7' ? isoDay(6) : period === '30' ? isoDay(29) : dateFrom
   const to = period === 'custom' ? dateTo : isoDay(0)
@@ -68,23 +70,26 @@ export default function Reports() {
   const perfMax = Math.max(...(analytics?.branch_performance ?? []).map((b) => num(b.total)), 1)
   const saleRows = rows.data ?? []
 
-  // Export CSV côté client : le renderer CSV de DRF n'est pas configuré (risque de 406),
-  // on sérialise donc les lignes déjà chargées, séparateur ';' + BOM pour Excel FR.
-  function exportCsv() {
-    if (!saleRows.length) return
+  // Export CSV serveur : mêmes filtres que la liste, périmètre et neutralisation des formules
+  // appliqués côté Django (CSVExportMixin) sans dépendre des lignes déjà chargées à l'écran.
+  async function exportCsv() {
+    if (exporting) return
     setExporting(true)
-    const header = ['Numero', 'Date', 'Branche', 'Caissier', 'Total', 'Paye', 'Statut']
-    const body = saleRows.map((r) =>
-      [r.number, dateTimeLabel(r.created_at), r.branch_name, r.cashier_name || '', r.grand_total, r.paid_total, r.status_label].join(';'),
-    )
-    const csv = '\ufeff' + [header.join(';'), ...body].join('\r\n')
-    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }))
-    const link = document.createElement('a')
-    link.href = url
-    link.download = `ventes-${from || 'all'}_${to || 'all'}.csv`
-    link.click()
-    URL.revokeObjectURL(url)
-    setExporting(false)
+    setExportError('')
+    try {
+      await sales.exportCsv({
+        search: search || undefined,
+        ordering: '-created_at',
+        branch: branchFilter === 'all' ? undefined : Number(branchFilter),
+        status: status === 'all' ? undefined : status,
+        date_from: from || undefined,
+        date_to: to || undefined,
+      })
+    } catch (cause) {
+      setExportError(cause instanceof ApiError ? cause.message : 'Export CSV impossible.')
+    } finally {
+      setExporting(false)
+    }
   }
 
   if (!allowed) {
@@ -291,12 +296,13 @@ export default function Reports() {
             <Button
               size="sm"
               variant="outline"
-              disabled={!saleRows.length || exporting}
+              disabled={exporting}
               icon={<Icon path={icons.download} className="h-4 w-4" />}
-              onClick={exportCsv}
+              onClick={() => void exportCsv()}
             >
               {exporting ? 'Export…' : 'Exporter CSV'}
             </Button>
+            {exportError && <span className="text-[11px] font-semibold text-rose-600">{exportError}</span>}
           </div>
         }
       >

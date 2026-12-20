@@ -1,12 +1,12 @@
-# Installation chez un client — NetPharma+ 1.0.7
+# Installation chez un client — NetPharma+ 1.1.0
 
-Un seul fichier à apporter sur place : **`NetPharmaPlus-Setup-1.0.7.exe`**. Il contient la
+Un seul fichier à apporter sur place : **`NetPharmaPlus-Setup-1.1.0.exe`**. Il contient la
 caisse, le serveur local, la base de données et le moteur d'affichage Microsoft WebView2. Rien
 d'autre n'est nécessaire : ni Python, ni Node, ni terminal, ni connexion Internet.
 
 | Programme | Qui l'installe | Rôle |
 | --- | --- | --- |
-| `NetPharmaPlus-Setup-1.0.7.exe` | Chaque poste de caisse | Caisse + gestion + serveur local |
+| `NetPharmaPlus-Setup-1.1.0.exe` | Chaque poste de caisse | Caisse + gestion + serveur local |
 | `Keygen NetPharma+` | Vous uniquement | Créer les clés de licence — **ne jamais le laisser chez un client** |
 
 Aucune donnée de démonstration n'est livrée : la base du client naît vide, avec son établissement.
@@ -23,7 +23,7 @@ Aucune donnée de démonstration n'est livrée : la base du client naît vide, a
 
 ## 2 · Installation (5 minutes)
 
-1. Copier `NetPharmaPlus-Setup-1.0.7.exe` sur la clé USB, double-cliquer dessus.
+1. Copier `NetPharmaPlus-Setup-1.1.0.exe` sur la clé USB, double-cliquer dessus.
    Windows SmartScreen peut afficher « l'éditeur est inconnu » : le programme n'est pas
    signé numériquement. Cliquer sur **Plus d'informations → Exécuter quand même**.
 2. Laisser le dossier proposé (`…\AppData\Local\Programs\NetPharmaPlus`) et poursuivre.
@@ -52,7 +52,7 @@ quotidiennes et la clé secrète vivent dans `C:\ProgramData\NetPharmaPlus`, hor
 - Les nouvelles tables et colonnes se créent au premier démarrage du serveur, avec une sauvegarde
   automatique de la base avant migration.
 - Après mise à jour : vérifier **Paramètres → Système**, où l'écran affiche la version attendue
-  (« 1.0.7 »).
+  (« 1.1.0 »).
 
 ## 3 · Assistant « Première configuration »
 
@@ -80,7 +80,7 @@ référence**. Aucun prix ni contenu clinique n’y sont inventés : les produit
    reconnus par référence, code-barres ou nom normalisé (avec contrôle du dosage, de la forme et du
    conditionnement) et ne sont jamais dupliqués ; les prix déjà saisis ne sont pas écrasés.
 4. Renseigner les prix avant la première vente. La feuille Excel
-   `Catalogue-reference-NetPharmaPlus-1.0.7.xlsx` livrée à côté de l’installeur reprend le même
+   `Catalogue-reference-NetPharmaPlus-1.1.0.xlsx` livrée à côté de l’installeur reprend le même
    référentiel pour consultation.
 
 Sur la fiche d’un produit, l’onglet **Documents** permet d’ajouter une notice, une AMM, un
@@ -222,7 +222,7 @@ mises à jour. Le dépôt de distribution est `mesappfb-maker/netpharma-plus`. P
 Vérification côté client (facultative mais recommandée sous PowerShell) :
 
 ```powershell
-Get-FileHash .\NetPharmaPlus-Setup-1.0.7.exe -Algorithm SHA256
+Get-FileHash .\NetPharmaPlus-Setup-1.1.0.exe -Algorithm SHA256
 # Comparer avec la valeur du fichier .sha256 joint
 ```
 
@@ -247,8 +247,8 @@ Format du manifeste :
 
 ```json
 {
-  "version": "1.0.7",
-  "installer_url": "https://exemple.tld/NetPharmaPlus-Setup-1.0.7.exe",
+  "version": "1.1.0",
+  "installer_url": "https://exemple.tld/NetPharmaPlus-Setup-1.1.0.exe",
   "sha256": "<empreinte SHA-256 64 caractères du .exe>",
   "size": 261332512,
   "notes": "Ce qui change dans cette version, en quelques lignes."

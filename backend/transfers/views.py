@@ -48,8 +48,10 @@ class StockTransferViewSet(
     @action(detail=True, methods=["post"])
     def receive(self, request, pk=None):
         transfer = self.get_object()
-        received_map = self._parse_received_map(request, transfer)
-        transfer = services.receive_transfer(transfer, request.user, received_map, request=request)
+        received_map, reasons_map = self._parse_received_map(request, transfer)
+        transfer = services.receive_transfer(
+            transfer, request.user, received_map, request=request, reasons_map=reasons_map
+        )
         return Response(self.get_serializer(transfer).data)
 
     @action(detail=True, methods=["post"])
@@ -61,12 +63,16 @@ class StockTransferViewSet(
         services.cancel_transfer(instance, self.request.user, request=self.request)
 
     def _parse_received_map(self, request, transfer):
-        """Construit {line_id: quantité} depuis le corps, ou None pour une réception complète."""
+        """Construit ({line_id: quantité}, {line_id: motif}) depuis le corps.
+
+        Sans ``lines``, la réception est complète et les deux dictionnaires valent None / {}.
+        Chaque ligne accepte ``variance_reason`` (ou ``reason``) pour justifier un écart.
+        """
         payload = request.data.get("lines") if isinstance(request.data, dict) else None
         if not payload:
-            return None
+            return None, {}
         line_ids = set(transfer.lines.values_list("id", flat=True))
-        received = {}
+        received, reasons = {}, {}
         for row in payload:
             if not isinstance(row, dict) or "line" not in row or "quantity" not in row:
                 raise BusinessRuleViolation("Chaque réception attend {'line', 'quantity'}.")
@@ -77,8 +83,18 @@ class StockTransferViewSet(
                 raise BusinessRuleViolation("Identifiant de ligne ou quantité invalide.")
             if line_id not in line_ids:
                 raise BusinessRuleViolation("Cette ligne n'appartient pas au transfert.")
+            if line_id in received:
+                raise BusinessRuleViolation("Cette ligne apparaît deux fois dans la réception.")
+            reason = row.get("variance_reason", row.get("reason", "")) or ""
+            if not isinstance(reason, str):
+                raise BusinessRuleViolation("Le motif d'écart doit être un texte.")
+            reason = reason.strip()
+            if len(reason) > 255:
+                raise BusinessRuleViolation("Le motif d'écart est limité à 255 caractères.")
             received[line_id] = quantity
-        return received
+            if reason:
+                reasons[line_id] = reason
+        return received, reasons
 
 
 class TransferAvailabilityView(viewsets.ViewSet):

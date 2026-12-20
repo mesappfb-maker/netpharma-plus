@@ -119,7 +119,7 @@ def manager(company, branch, branch2):
 @pytest.fixture
 def cashier(company, branch):
     user = _make_user("koffi@soleil.ci", company, [branch], "cashier", full_name="Koffi N’Guessan")
-    user.set_pin("1357")
+    user.set_pin("135724")
     user.save()
     return user
 

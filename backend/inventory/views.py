@@ -1,7 +1,8 @@
+from datetime import timedelta
 from decimal import Decimal
 
 from django.db import transaction
-from django.db.models import Prefetch
+from django.db.models import F, Prefetch, Q
 from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -19,6 +20,7 @@ from core.permissions import IsActiveUser, RolePermission, ScopedDataAccess, has
 from inventory import services
 from inventory.filters import MovementFilter, SnapshotFilter, StockFilter
 from inventory.models import (
+    Lot,
     MovementType,
     Stock,
     StockCountLine,
@@ -28,6 +30,7 @@ from inventory.models import (
 )
 from inventory.serializers import (
     BulkAdjustmentSerializer,
+    LotSerializer,
     StockAdjustmentSerializer,
     StockCountCreateSerializer,
     StockCountLineInputSerializer,
@@ -94,10 +97,25 @@ class StockViewSet(BranchResolveMixin, ScopedQuerysetMixin, viewsets.ReadOnlyMod
         if branch_id:
             qs = qs.filter(branch_id=branch_id)
         rows = list(qs)
+        today = timezone.localdate()
+        lots = Lot.objects.select_related("branch", "variant", "variant__product").filter(
+            quantity__gt=0, expiry_date__isnull=False
+        )
+        if not request.user.is_super_admin:
+            lots = lots.filter(branch_id__in=get_allowed_branch_ids(request.user))
+        if branch_id:
+            lots = lots.filter(branch_id=branch_id)
+        expired = lots.filter(expiry_date__lt=today).order_by("expiry_date", "code")[:100]
+        expiring = lots.filter(
+            expiry_date__gte=today, expiry_date__lte=today + timedelta(days=30)
+        ).order_by("expiry_date", "code")[:100]
+        context = self.get_serializer_context()
         return Response(
             {
                 "low_stock": self.get_serializer([row for row in rows if row.is_low], many=True).data,
                 "out_of_stock": self.get_serializer([row for row in rows if row.quantity <= 0], many=True).data,
+                "expired_lots": LotSerializer(expired, many=True, context=context).data,
+                "expiring_lots": LotSerializer(expiring, many=True, context=context).data,
             }
         )
 
@@ -209,6 +227,46 @@ def _row(movement):
         "quantity": str(movement.quantity),
         "balance_after": str(movement.balance_after),
     }
+
+
+class LotViewSet(ScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):
+    """Consultation des lots par branche, avec statut de péremption calculé serveur."""
+
+    serializer_class = LotSerializer
+    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission, ScopedDataAccess]
+    required_permissions = {"GET": pc.STOCK_VIEW}
+    queryset = (
+        Lot.objects.select_related("branch", "variant", "variant__product")
+        .order_by(F("expiry_date").asc(nulls_last=True), "code", "id")
+    )
+    search_fields = ["code", "variant__sku", "variant__name", "variant__product__name"]
+    ordering_fields = ["expiry_date", "code", "quantity", "created_at"]
+    pagination_class = DefaultPagination
+    scope_field = "branch_id"
+
+    def get_queryset(self):
+        qs = super().get_queryset()
+        params = self.request.query_params
+        today = timezone.localdate()
+        branch = params.get("branch")
+        if branch:
+            qs = qs.filter(branch_id=branch)
+        variant = params.get("variant")
+        if variant:
+            qs = qs.filter(variant_id=variant)
+        wanted = params.get("status")
+        if wanted == "expired":
+            qs = qs.filter(expiry_date__lt=today)
+        elif wanted in ("expiring", "soon"):
+            qs = qs.filter(expiry_date__gte=today, expiry_date__lte=today + timedelta(days=30))
+        elif wanted == "ok":
+            qs = qs.filter(Q(expiry_date__gt=today + timedelta(days=30)) | Q(expiry_date__isnull=True))
+        elif wanted == "no_expiry":
+            qs = qs.filter(expiry_date__isnull=True)
+        positive = params.get("positive")
+        if positive in ("1", "true", "yes"):
+            qs = qs.filter(quantity__gt=0)
+        return qs
 
 
 class StockMovementViewSet(ScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):

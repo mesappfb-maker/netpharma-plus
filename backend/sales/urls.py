@@ -5,6 +5,7 @@ from sales import views
 
 router = SimpleRouter()
 router.register("sales", views.SaleViewSet, basename="sale")
+router.register("promotions", views.PromotionViewSet, basename="promotion")
 router.register("sales-returns", views.ReturnViewSet, basename="sale-return")
 router.register("pending-baskets", views.PendingBasketViewSet, basename="pending-basket")
 router.register("proformas", views.ProformaViewSet, basename="proforma")

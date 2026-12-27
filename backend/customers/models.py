@@ -8,6 +8,7 @@ from django.db.models.functions import Lower
 
 from core.base_models import ArchivableModel, TimeStampedModel
 from core.models import quantize_money
+from core.sequences import next_formatted
 
 phone_validator = RegexValidator(r"^\+?[0-9 ()\-\.]{6,20}$", "Numéro de téléphone invalide.")
 
@@ -99,18 +100,16 @@ class Customer(ArchivableModel, TimeStampedModel):
 
     @classmethod
     def next_code(cls, company_id, prefix=CUSTOMER_CODE_PREFIX):
-        """Next sequence value for one company, computed under a row lock."""
-        with transaction.atomic():
-            last = (
-                cls.objects.select_for_update()
-                .filter(company_id=company_id, code__startswith=f"{prefix}-")
-                .order_by("-code")
-                .values_list("code", flat=True)
-                .first()
-            )
-        # Codes are zero padded, so the lexicographic order matches the numeric sequence.
-        sequence = int(last.rsplit("-", 1)[1]) + 1 if last else 1
-        return f"{prefix}-{sequence:06d}"
+        """Code unique `CLI-000001` par entreprise, insensible aux codes manuels non numériques."""
+        stem = f"{prefix}-"
+        return next_formatted(
+            f"customer-code:{company_id}:{prefix}",
+            stem,
+            6,
+            lambda: cls.objects.filter(company_id=company_id, code__startswith=stem).values_list(
+                "code", flat=True
+            ),
+        )
 
     @property
     def remaining_credit(self):

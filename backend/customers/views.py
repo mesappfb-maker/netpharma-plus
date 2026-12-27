@@ -137,8 +137,21 @@ class CustomerViewSet(AuditedModelMixin, CSVExportMixin, ScopedQuerysetMixin, vi
     @action(detail=True, methods=["post"], required_permissions=pc.CREDIT_MANAGE)
     def repay(self, request, pk=None):
         """Registers a client payment; the amount can never exceed the debt."""
+        from cash.models import CashSession
+        from rest_framework.exceptions import ValidationError
+
         customer = self.get_object()
         data, branch = self._movement_input(RepaymentInputSerializer, customer)
+        session = None
+        if data.get("session"):
+            session = CashSession.objects.filter(pk=data["session"], status=CashSession.Status.OPEN).first()
+            if (
+                session is None
+                or branch is None
+                or session.branch_id != branch.id
+                or session.company_id != customer.company_id
+            ):
+                raise ValidationError({"session": "Choisissez une séance de caisse ouverte sur cette branche."})
         movement = services.record_repayment(
             customer,
             data["amount"],
@@ -146,6 +159,8 @@ class CustomerViewSet(AuditedModelMixin, CSVExportMixin, ScopedQuerysetMixin, vi
             reason=data["reason"],
             created_by=request.user,
             idempotency_key=data.get("idempotency_key") or None,
+            payment_method=data.get("payment_method") or "cash",
+            session=session,
         )
         return self._movement_response(request, movement, f"Remboursement crédit {customer.name}", customer)
 

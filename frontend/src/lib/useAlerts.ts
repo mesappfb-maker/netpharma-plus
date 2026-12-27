@@ -7,11 +7,12 @@
  * mène à l'écran qui répare le problème — ou au bouton qui relance le moteur local.
  */
 
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react'
 import { cash, notifications, stock } from '../api/resources'
 import { icons } from '../components/ui'
 import { moneyOf, plural } from '../lib/format'
 import type { Net, ServerIdentity } from '../api/client'
+import { session } from '../api/session'
 import { licenseStore, isDesktop } from '../desktop/licensing'
 import { useAsync } from '../api/useAsync'
 import { restartCaisseServer } from '../lib/restartCaisse'
@@ -58,9 +59,17 @@ function isSameDay(iso: string, nowMs: number): boolean {
 const shortList = (names: string[]) =>
   names.slice(0, 3).join(', ') + (names.length > 3 ? ` + ${names.length - 3} autre${names.length > 3 ? 's' : ''}` : '')
 
+const subscribeSession = (onChange: () => void) => session.subscribe(onChange)
+const getAuthenticatedSnapshot = () => session.isAuthenticated
+
 export function useAlerts({ branchId, userId, net, server, queued, refused, may }: AlertInputs) {
+  const authenticated = useSyncExternalStore(subscribeSession, getAuthenticatedSnapshot)
   const scoped = Boolean(branchId)
-  const mayReadTill = scoped && (may.till || may.shift)
+  // Permissions réelles du backend : cash.current accepte `cash.view` OU `cash.shift` ;
+  // stock.alerts exige `stock.view` (vue) ET `stock.quantity` (contrôle interne) — jamais appelé par un caissier.
+  const mayReadTill = scoped && authenticated && (may.till || may.shift) && session.can('cash.view', 'cash.shift')
+  const mayReadStock = scoped && authenticated && may.stock && session.can('stock.view') && session.can('stock.quantity')
+  const mayReadNotes = scoped && authenticated
 
   /**
    * Une cloche qui ne se rafraîchit jamais est une décoration. Un battement demande l'état de la
@@ -72,7 +81,7 @@ export function useAlerts({ branchId, userId, net, server, queued, refused, may 
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     const timer = window.setInterval(() => {
-      if (navigator.onLine) {
+      if (navigator.onLine && session.isAuthenticated) {
         setNow(Date.now())
         setTick((value) => value + 1)
       }
@@ -85,6 +94,7 @@ export function useAlerts({ branchId, userId, net, server, queued, refused, may 
   useEffect(
     () =>
       onNotificationsChanged(() => {
+        if (!session.isAuthenticated) return
         setNow(Date.now())
         setTick((value) => value + 1)
       }),
@@ -99,17 +109,18 @@ export function useAlerts({ branchId, userId, net, server, queued, refused, may 
         out_of_stock: { product_name: string; variant_name: string; quantity: string }[]
       },
     [branchId, tick],
-    scoped && may.stock,
+    mayReadStock,
   )
   const refresh = () => {
     setNow(Date.now())
     setTick((value) => value + 1)
   }
 
-  const notes = useAsync(() => notifications.list(), [branchId, tick], scoped)
+  const notes = useAsync(() => notifications.list(), [branchId, tick], mayReadNotes)
 
   /** Acquitte une notification avant que la cloche n'ouvre l'écran dédié. */
   async function markNotificationRead(id: number) {
+    if (!session.isAuthenticated) return
     await notifications.read(id)
     emitNotificationsChanged()
   }
@@ -172,7 +183,7 @@ export function useAlerts({ branchId, userId, net, server, queued, refused, may 
     }
 
     // 3. Une séance qui a passé la nuit : le comptage du soir n'a pas été fait.
-    if (session && !isSameDay(session.opened_at, now)) {
+    if (mayReadTill && session && !isSameDay(session.opened_at, now)) {
       const mine = userId !== null && session.opened_by === userId
       if (may.till || may.close || (mine && may.shift)) {
         rows.push({
@@ -212,7 +223,7 @@ export function useAlerts({ branchId, userId, net, server, queued, refused, may 
     }
 
     // 4 bis. Notifications internes non lues : messages du gérant à l'équipe.
-    for (const item of notes.data ?? []) {
+    for (const item of (mayReadNotes ? (notes.data ?? []) : [])) {
       if (item.is_read) continue
       rows.push({
         id: `notification-${item.id}`,
@@ -227,7 +238,7 @@ export function useAlerts({ branchId, userId, net, server, queued, refused, may 
     }
 
     // 5. Stock : rupture avant le client, puis seuil bas.
-    if (may.stock && levels.data) {
+    if (mayReadStock && levels.data) {
       const out = levels.data.out_of_stock ?? []
       const low = levels.data.low_stock ?? []
       if (out.length > 0) {
@@ -299,7 +310,7 @@ export function useAlerts({ branchId, userId, net, server, queued, refused, may 
     }
 
     return rows
-  }, [server, net, now, mayReadTill, may.till, may.close, may.stock, may.shift, userId, till.data, till.loading, levels.data, notes.data, queued, refused])
+  }, [server, net, now, mayReadTill, mayReadStock, mayReadNotes, may.till, may.close, may.shift, userId, till.data, till.loading, levels.data, notes.data, queued, refused])
 
   /** Le total sert au badge et à la couleur : rouge seulement si cela gêne la vente maintenant. */
   const blocking = alerts.filter((row) => row.tone === 'bad').length

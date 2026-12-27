@@ -22,6 +22,7 @@ from core import permission_codes as pc
 from core.exceptions import BusinessRuleViolation
 from core.models import SystemSetting, quantize_money
 from core.permissions import has_permission_code
+from core.sequences import next_formatted
 from inventory.models import Lot, MovementType
 from inventory.services import apply_movement
 from products.models import Product, ProductVariant
@@ -51,6 +52,38 @@ DISCOUNT_APPROVAL_TTL = timedelta(minutes=10)
 # Une vente hors-ligne peut être rejouée après une coupure prolongée (la grâce desktop est de
 # 30 jours) ; au-delà, l'horloge du terminal n'est plus croyable et il faut passer par le gérant.
 MAX_OFFLINE_BACKDATE = timedelta(days=45)
+
+
+def _scoped_sale_replay(idempotency_key, branch):
+    """Rejoue une vente uniquement dans sa branche d'origine ; une clé étrangère est un conflit.
+
+    La contrainte d'unicité est globale : sans ce contrôle, une entreprise pourrait envoyer la
+    clé d'une vente d'une autre entreprise et recevoir le ticket complet de celle-ci.
+    """
+    existing = Sale.objects.filter(idempotency_key=idempotency_key).first()
+    if existing is None:
+        return None
+    if existing.company_id != branch.company_id or existing.branch_id != branch.pk:
+        raise BusinessRuleViolation(
+            "Cette clé d'idempotence a déjà été utilisée pour une autre vente ou une autre branche."
+        )
+    return existing
+
+
+def _scoped_return_replay(idempotency_key, sale):
+    """Même règle pour un retour : le rejeu doit viser exactement la même vente."""
+    existing = Return.objects.filter(idempotency_key=idempotency_key).first()
+    if existing is None:
+        return None
+    if (
+        existing.company_id != sale.company_id
+        or existing.branch_id != sale.branch_id
+        or existing.sale_id != sale.pk
+    ):
+        raise BusinessRuleViolation(
+            "Cette clé d'idempotence a déjà été utilisée pour un autre retour ou une autre vente."
+        )
+    return existing
 
 
 def refresh_customer_stats(customer_id):
@@ -99,63 +132,77 @@ def _occurrence(occurred_at):
 
 
 def next_return_number(branch, day=None):
-    """Numéro court d'un avoir : initiales de la pharmacie + A + jour/mois + séquence du jour (FAA1912001)."""
+    """Numéro court d'un avoir : initiales de la pharmacie + A + jour/mois + séquence (FAA1912001)."""
     day = day or timezone.localdate()
-    Branch.objects.select_for_update().get(pk=branch.pk)
     stem = f"{branch.company.resolved_invoice_initials()}A{day:%d%m}"
-    highest = 0
-    for number in Return.objects.filter(
-        company_id=branch.company_id, number__startswith=stem
-    ).values_list("number", flat=True):
-        suffix = number[len(stem):]
-        if suffix.isdigit():
-            highest = max(highest, int(suffix))
-    return f"{stem}{highest + 1:03d}"
+    return next_formatted(
+        f"return-number:{branch.company_id}:{stem}",
+        stem,
+        3,
+        lambda: Return.objects.filter(
+            company_id=branch.company_id, number__startswith=stem
+        ).values_list("number", flat=True),
+    )
 
 
 def next_proforma_number(branch, day=None):
     """Numéro court de proforma : initiales de la pharmacie + P + jour/mois + séquence (FAP1912001)."""
     day = day or timezone.localdate()
-    Branch.objects.select_for_update().get(pk=branch.pk)
     stem = f"{branch.company.resolved_invoice_initials()}P{day:%d%m}"
-    highest = 0
-    for number in Proforma.objects.filter(
-        company_id=branch.company_id, number__startswith=stem
-    ).values_list("number", flat=True):
-        suffix = number[len(stem):]
-        if suffix.isdigit():
-            highest = max(highest, int(suffix))
-    return f"{stem}{highest + 1:03d}"
+    return next_formatted(
+        f"proforma-number:{branch.company_id}:{stem}",
+        stem,
+        3,
+        lambda: Proforma.objects.filter(
+            company_id=branch.company_id, number__startswith=stem
+        ).values_list("number", flat=True),
+    )
 
 
 def next_pending_number(branch):
     """Numéro court d'une facture mise en attente : AT-0001, AT-0002… par branche."""
-    Branch.objects.select_for_update().get(pk=branch.pk)
     stem = "AT-"
-    highest = 0
-    for number in PendingBasket.objects.filter(branch=branch, number__startswith=stem).values_list("number", flat=True):
-        suffix = number[len(stem) :]
-        if suffix.isdigit():
-            highest = max(highest, int(suffix))
-    return f"{stem}{highest + 1:04d}"
+    return next_formatted(
+        f"pending-number:{branch.id}",
+        stem,
+        4,
+        lambda: PendingBasket.objects.filter(branch=branch, number__startswith=stem).values_list(
+            "number", flat=True
+        ),
+    )
 
 
 def build_proforma_lines(branch, lines):
     """Instantané des lignes d'un proforma : noms, SKU, prix et totaux figés à la création."""
-    variant_ids = [int(row["variant"]) for row in lines]
+    from decimal import InvalidOperation
+
+    if not isinstance(lines, list) or not lines:
+        raise BusinessRuleViolation("Le proforma doit contenir au moins une ligne.")
+    parsed = []
+    for row in lines:
+        if not isinstance(row, dict):
+            raise BusinessRuleViolation("Chaque ligne du proforma doit être un objet.")
+        try:
+            variant_id = int(row["variant"])
+            quantity = Decimal(str(row["quantity"]))
+        except (KeyError, TypeError, ValueError, InvalidOperation):
+            raise BusinessRuleViolation("Chaque ligne du proforma exige une variante et une quantité.")
+        if not quantity.is_finite() or quantity <= 0:
+            raise BusinessRuleViolation("La quantité d'une ligne du proforma doit être strictement positive.")
+        if quantity > Decimal("99999999999.999"):
+            raise BusinessRuleViolation("La quantité d'une ligne du proforma est trop grande.")
+        parsed.append((variant_id, quantity))
+    variant_ids = [variant_id for variant_id, _ in parsed]
     variants = {
         variant.id: variant
         for variant in ProductVariant.objects.filter(id__in=variant_ids, company_id=branch.company_id).select_related("product")
     }
     snapshot = []
     total = Decimal("0")
-    for row in lines:
-        variant = variants.get(int(row["variant"]))
+    for variant_id, quantity in parsed:
+        variant = variants.get(variant_id)
         if variant is None:
             raise BusinessRuleViolation("Un produit du panier est introuvable dans votre entreprise.")
-        quantity = Decimal(str(row["quantity"]))
-        if quantity <= 0:
-            raise BusinessRuleViolation("La quantité doit être strictement positive.")
         price = quantize_money(variant.price)
         line_total = quantize_money(price * quantity)
         name = variant.product.name
@@ -175,7 +222,9 @@ def build_proforma_lines(branch, lines):
     return snapshot, quantize_money(total)
 
 
+@transaction.atomic
 def convert_proforma(proforma, sale, user, request=None):
+    proforma = Proforma.objects.select_for_update().get(pk=proforma.pk)
     if proforma.status != Proforma.Status.OPEN:
         raise BusinessRuleViolation(f"Le proforma {proforma.number} n'est plus disponible.")
     proforma.status = Proforma.Status.CONVERTED
@@ -195,9 +244,13 @@ def convert_proforma(proforma, sale, user, request=None):
     return proforma
 
 
+@transaction.atomic
 def cancel_proforma(proforma, user, request=None):
+    proforma = Proforma.objects.select_for_update().get(pk=proforma.pk)
     if proforma.status == Proforma.Status.CONVERTED:
         raise BusinessRuleViolation("Un proforma déjà converti en facture ne peut pas être annulé.")
+    if proforma.status == Proforma.Status.CANCELLED:
+        return proforma
     proforma.status = Proforma.Status.CANCELLED
     proforma.save(update_fields=["status", "updated_at"])
     record_audit(
@@ -216,20 +269,19 @@ def cancel_proforma(proforma, user, request=None):
 def _next_sale_number(branch, day=None):
     """Numéro de facture court : initiales de la pharmacie + jour/mois + séquence du jour (FA1512001).
 
-    La série repart à 001 chaque jour ; la ligne de branche reste verrouillée et la séquence suit
-    le plus grand numéro déjà posé sur la série pour ne jamais provoquer de collision.
+    La série repart à 001 chaque jour ; le compteur est partagé par toute l'entreprise pour que
+    deux branches ne posent jamais le même numéro de facture.
     """
     day = day or timezone.localdate()
-    Branch.objects.select_for_update().get(pk=branch.pk)
     stem = f"{branch.company.resolved_invoice_initials()}{day:%d%m}"
-    highest = 0
-    for number in Sale.objects.filter(
-        company_id=branch.company_id, number__startswith=stem
-    ).values_list("number", flat=True):
-        suffix = number[len(stem):]
-        if suffix.isdigit():
-            highest = max(highest, int(suffix))
-    return f"{stem}{highest + 1:03d}"
+    return next_formatted(
+        f"sale-number:{branch.company_id}:{stem}",
+        stem,
+        3,
+        lambda: Sale.objects.filter(
+            company_id=branch.company_id, number__startswith=stem
+        ).values_list("number", flat=True),
+    )
 
 
 def _fiscal_rules(company):
@@ -517,8 +569,8 @@ def create_sale(
     the real `occurred_at` is kept, and only cash is accepted.
     """
     if idempotency_key:
-        existing = Sale.objects.filter(idempotency_key=idempotency_key).first()
-        if existing:
+        existing = _scoped_sale_replay(idempotency_key, branch)
+        if existing is not None:
             return existing, False
 
     if not lines:
@@ -531,8 +583,8 @@ def create_sale(
     # la clé après l'attente ; la numérotation réutilise le même verrou plus loin.
     Branch.objects.select_for_update().get(pk=branch.pk)
     if idempotency_key:
-        existing = Sale.objects.filter(idempotency_key=idempotency_key).first()
-        if existing:
+        existing = _scoped_sale_replay(idempotency_key, branch)
+        if existing is not None:
             return existing, False
 
     moment = _occurrence(occurred_at)
@@ -1056,7 +1108,7 @@ def _settle(sale, payments, *, cashier, session, request):
         if row["method"] == PaymentMethod.CASH:
             _book_cash(sale, payment, cashier=cashier, session=session)
 
-    sale.paid_total = quantize_money(allocated)
+    sale.paid_total = quantize_money(allocated - credit_sum)
     sale.cash_total = quantize_money(cash_sum)
     sale.change_total = quantize_money(change_sum)
     sale.credit_amount = quantize_money(credit_sum)
@@ -1290,19 +1342,21 @@ def void_sale(sale, user, reason, *, request=None):
             "after": str(session.expected_fund),
         }
 
-    # 3) Crédit client : la dette redevenue due est annulée ; si le client a déjà remboursé une
-    # partie, le service refuse pour ne pas passer la dette sous zéro (utiliser un retour).
+    # 3) Crédit client : la dette impayée est annulée sans mouvement de caisse (aucun argent n'est
+    # entré au comptant) ; si une partie a déjà été remboursée, refus atomique (utiliser un retour).
     credit_reversed = Decimal("0.00")
     if sale.credit_amount > 0 and sale.customer_id:
         from customers import services as customer_services
 
-        customer_services.record_repayment(
+        customer_services.cancel_debt(
             sale.customer,
             sale.credit_amount,
             branch=sale.branch,
             reason=f"Annulation vente {sale.number}",
             created_by=user,
             idempotency_key=f"sale-{sale.pk}-void-credit",
+            reference_type="Sale",
+            reference_id=str(sale.pk),
         )
         credit_reversed = quantize_money(sale.credit_amount)
 
@@ -1385,23 +1439,23 @@ def create_return(
     user,
     restock=True,
     refund=False,
-    refund_method=PaymentMethod.CASH,
+    refund_method=None,
     session=None,
     idempotency_key=None,
     request=None,
 ):
     """Books a customer return, restocks the goods and refunds when asked."""
     if idempotency_key:
-        existing = Return.objects.filter(idempotency_key=idempotency_key).first()
-        if existing:
+        existing = _scoped_return_replay(idempotency_key, sale)
+        if existing is not None:
             return existing, False
 
     sale = Sale.objects.select_for_update().get(pk=sale.pk)
     # Revérification après le verrou : deux retours simultanés de la même vente ne doivent pas
     # produire deux avoirs ni une erreur d'unicité côté base.
     if idempotency_key:
-        existing = Return.objects.filter(idempotency_key=idempotency_key).first()
-        if existing:
+        existing = _scoped_return_replay(idempotency_key, sale)
+        if existing is not None:
             return existing, False
     if sale.status == Sale.Status.VOIDED:
         raise BusinessRuleViolation("Une vente annulée ne peut pas être retournée.")
@@ -1428,6 +1482,16 @@ def create_return(
         amount = quantize_money(sale_line.line_total * quantity / sale_line.quantity)
         amount_total += amount
         prepared.append((sale_line, quantity, amount))
+
+    if refund and not refund_method:
+        refund_method = (
+            PaymentMethod.CREDIT
+            if sale.credit_amount > 0 and sale.customer_id
+            else PaymentMethod.CASH
+        )
+    refund_method = refund_method or PaymentMethod.CASH
+    if refund and refund_method == PaymentMethod.CREDIT and not sale.customer_id:
+        raise BusinessRuleViolation("Un remboursement sur crédit client exige un client identifié sur la vente.")
 
     return_order = Return.objects.create(
         company=sale.company,
@@ -1485,11 +1549,45 @@ def create_return(
                         idempotency_key=f"{return_order.number}-stock-{sale_line.pk}{suffix}"[:64],
                     )
 
+    if return_order.refund_amount > 0 and return_order.refund_method == PaymentMethod.CREDIT:
+        from customers import services as customer_services
+
+        customer_services.cancel_debt(
+            sale.customer,
+            return_order.refund_amount,
+            branch=sale.branch,
+            reason=f"Retour avoir {return_order.number}",
+            created_by=user,
+            idempotency_key=f"{return_order.number}-refund-credit"[:64],
+            reference_type="Return",
+            reference_id=str(return_order.pk),
+        )
+
     if return_order.refund_amount > 0 and return_order.refund_method == PaymentMethod.CASH:
-        till = session or (sale.register.open_session if sale.register else None) \
+        if sale.credit_amount > 0 and sale.customer_id:
+            prior_cash_refunds = sum(
+                sale.returns.filter(
+                    refund_method=PaymentMethod.CASH, refund_amount__gt=0
+                ).exclude(pk=return_order.pk).values_list("refund_amount", flat=True),
+                Decimal("0"),
+            )
+            sale.customer.refresh_from_db(fields=["credit_balance"])
+            if (
+                prior_cash_refunds + return_order.refund_amount > sale.cash_total
+                and sale.customer.credit_balance > 0
+            ):
+                raise BusinessRuleViolation(
+                    "Une partie de ce ticket est encore due par le client : choisissez « Crédit client » "
+                    "pour réduire sa dette au lieu de sortir des espèces non encaissées."
+                )
+        till = session or (
+            sale.session if sale.session is not None and sale.session.is_open else None
+        ) or (sale.register.open_session if sale.register else None) \
             or sale.branch.cash_sessions.filter(status="open").first()
         if till is None or not till.is_open:
             raise BusinessRuleViolation("Remboursement en espèces impossible : aucune caisse ouverte.")
+        if till.branch_id != sale.branch_id:
+            raise BusinessRuleViolation("La caisse de remboursement doit appartenir à la branche de la vente.")
         return_order.session = till
         return_order.save(update_fields=["session", "updated_at"])
         cash_services.record_exit(
@@ -1529,8 +1627,10 @@ def create_return(
     return return_order, True
 
 
+@transaction.atomic
 def convert_basket(basket, sale, user, request=None):
     """Marks a parked cart as sold once the checkout succeeded."""
+    basket = PendingBasket.objects.select_for_update().get(pk=basket.pk)
     if basket.status != PendingBasket.Status.OPEN:
         raise BusinessRuleViolation(f"Le panier {basket.label} n'est plus en attente.")
     basket.status = PendingBasket.Status.CONVERTED
@@ -1550,7 +1650,13 @@ def convert_basket(basket, sale, user, request=None):
     return basket
 
 
+@transaction.atomic
 def discard_basket(basket, user, request=None):
+    basket = PendingBasket.objects.select_for_update().get(pk=basket.pk)
+    if basket.status == PendingBasket.Status.CONVERTED:
+        raise BusinessRuleViolation("Un panier déjà converti en vente ne peut pas être abandonné.")
+    if basket.status == PendingBasket.Status.DISCARDED:
+        return basket
     basket.status = PendingBasket.Status.DISCARDED
     basket.save(update_fields=["status", "updated_at"])
     record_audit(

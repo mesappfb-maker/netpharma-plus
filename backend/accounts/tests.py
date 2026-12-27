@@ -3,6 +3,7 @@
 from datetime import timedelta
 
 import pytest
+from django.test import override_settings
 from django.utils import timezone
 from rest_framework import status
 
@@ -771,3 +772,62 @@ def test_un_caissier_ne_peut_pas_revoquer_les_mots_de_passe(login, cashier, bran
     client = login(cashier, branch)
     response = client.post("/api/v1/users/revoke-passwords/", {}, format="json")
     assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
+
+
+def test_le_gerant_deverrouille_un_compte_bloque(login, api, super_admin, cashier, branch):
+    # Cinq PIN erronés puis cinq mots de passe erronés : les deux verrous sont posés.
+    for _ in range(5):
+        assert cashier.check_pin("000000") is False
+    for _ in range(5):
+        api.post("/api/v1/auth/login/", {"identifier": cashier.email, "password": "mauvais"}, format="json")
+    cashier.refresh_from_db()
+    assert cashier.pin_locked_until is not None
+    assert cashier.login_locked_until is not None
+
+    client = login(super_admin, branch)
+    response = client.post(f"/api/v1/users/{cashier.id}/unlock/", {}, format="json")
+    assert response.status_code == status.HTTP_200_OK, response.content
+    assert response.data["status"] == "unlocked"
+
+    cashier.refresh_from_db()
+    assert cashier.pin_locked_until is None and cashier.pin_lockouts == 0
+    assert cashier.failed_pin_attempts == 0
+    assert cashier.login_locked_until is None and cashier.failed_login_attempts == 0
+    again = api.post(
+        "/api/v1/auth/login/", {"identifier": cashier.email, "password": "Pass#2026-test"}, format="json"
+    )
+    assert again.status_code == status.HTTP_200_OK, again.content
+
+
+def test_un_caissier_ne_peut_pas_deverrouiller_un_compte(login, cashier, manager, branch):
+    client = login(cashier, branch)
+    response = client.post(f"/api/v1/users/{manager.id}/unlock/", {}, format="json")
+    assert response.status_code == status.HTTP_403_FORBIDDEN, response.content
+
+
+def test_sans_transport_d_email_le_jeton_de_reinitialisation_n_est_pas_journalise(api, cashier, monkeypatch):
+    from accounts import views as account_views
+
+    sent = []
+    monkeypatch.setattr(account_views, "send_mail", lambda *args, **kwargs: sent.append((args, kwargs)))
+    with override_settings(EMAIL_BACKEND="django.core.mail.backends.console.EmailBackend"):
+        response = api.post(
+            "/api/v1/auth/password/forgot/", {"identifier": cashier.email}, format="json"
+        )
+    assert response.status_code == status.HTTP_200_OK, response.content
+    assert response.data == {"sent": True}
+    assert sent == [], "aucun lien (donc aucun jeton) ne doit partir vers le backend console"
+
+
+def test_avec_un_transport_d_email_le_lien_de_reinitialisation_est_envoye(api, cashier, monkeypatch):
+    from accounts import views as account_views
+
+    sent = []
+    monkeypatch.setattr(account_views, "send_mail", lambda *args, **kwargs: sent.append((args, kwargs)))
+    with override_settings(EMAIL_BACKEND="django.core.mail.backends.smtp.EmailBackend"):
+        response = api.post(
+            "/api/v1/auth/password/forgot/", {"identifier": cashier.email}, format="json"
+        )
+    assert response.status_code == status.HTTP_200_OK, response.content
+    assert len(sent) == 1
+    assert "/#/reset-password?token=" in sent[0][1]["message"]

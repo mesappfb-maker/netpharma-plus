@@ -5,9 +5,10 @@ import { useApp } from '../components/AppShell'
 import { InvoiceDocument, InvoicePrintOverlay } from '../components/Invoice'
 import { CompanyIdentity } from '../components/CompanyIdentity'
 import { ApiError } from '../api/client'
-import { cash, customers as customersApi, platform, products, promotions as promotionsApi, purchases, sales } from '../api/resources'
+import { session } from '../api/session'
+import { auth, cash, customers as customersApi, platform, products, promotions as promotionsApi, purchases, sales } from '../api/resources'
 import type { DiscountApproval } from '../api/resources'
-import type { CashRegister, CashSession, Customer, EquivalentItem, PendingBasket, PosCatalogItem, ProductVariant, Proforma, ProformaDocument as ProformaDoc, Sale, SaleTicket } from '../api/types'
+import type { CashRegister, CashSession, Customer, EquivalentItem, EquivalentsResponse, PendingBasket, PosCatalogItem, Product, ProductVariant, Proforma, ProformaDocument as ProformaDoc, Sale, SaleTicket } from '../api/types'
 import { useAsync, useMutation } from '../api/useAsync'
 import { CURRENCY, dateTimeLabel, money, moneyOf, num, plural, qty, qtyOf } from '../lib/format'
 import { mediaUrl } from '../lib/media'
@@ -103,6 +104,7 @@ export default function Pos() {
   const [ruptureFor, setRuptureFor] = useState<Item | null>(null)
   const [weightFor, setWeightFor] = useState<Item | null>(null)
   const [equivalentsFor, setEquivalentsFor] = useState<Item | null>(null)
+  const [equivalentsOpen, setEquivalentsOpen] = useState(false)
   const [proformaPrint, setProformaPrint] = useState<ProformaDoc | null>(null)
 
   const catalog = useAsync(
@@ -114,7 +116,12 @@ export default function Pos() {
     Boolean(branch),
   )
 
-  const till = useAsync(() => cash.current(), [branch?.id], Boolean(branch))
+  const mayViewTill = can('cash.view', 'cash.shift')
+  const till = useAsync(
+    () => cash.current(),
+    [branch?.id],
+    Boolean(branch) && session.isAuthenticated && mayViewTill,
+  )
   const openSession = till.data?.session ?? null
   // Le caissier qui arrive avant son patron doit pouvoir démarrer : `cash.shift` lui ouvre SA caisse,
   // avec le fond écrit sur le tiroir par le gérant. Il ne gère ni les entrées/sorties, ni la caisse
@@ -170,11 +177,8 @@ export default function Pos() {
   const openHold = useCallback(() => setHoldOpen(true), [])
   const openProforma = useCallback(() => setProformaOpen(true), [])
   const openEquivalents = useCallback(() => {
-    if (!selectedItem) {
-      setNotice('Sélectionnez un produit dans le catalogue (clic ou flèches) puis Ctrl+F pour voir ses produits en relation.')
-      return
-    }
     setEquivalentsFor(selectedItem)
+    setEquivalentsOpen(true)
   }, [selectedItem])
 
   const gross = lines.reduce((s, l) => s + l.price * l.quantity, 0)
@@ -210,13 +214,23 @@ export default function Pos() {
   )
   const neededPercent = Math.max(worstPercent, gross > 0 ? (discounts / gross) * 100 : 0)
   const needsApproval = discounts > 0 && neededPercent > ceiling
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  useEffect(() => {
+    if (!approval) return
+    const immediate = window.setTimeout(() => setNowMs(Date.now()), 0)
+    const interval = window.setInterval(() => setNowMs(Date.now()), 15_000)
+    return () => {
+      window.clearTimeout(immediate)
+      window.clearInterval(interval)
+    }
+  }, [approval])
   const approvalCovers =
     !needsApproval ||
     Boolean(
       approval &&
         num(approval.percent) + 1e-9 >= neededPercent &&
         num(approval.amount) + 1e-9 >= discounts &&
-        new Date(approval.expires_at).getTime() > Date.now(),
+        new Date(approval.expires_at).getTime() > nowMs,
     )
 
   function push(item: Item, quantity = 1) {
@@ -270,6 +284,7 @@ export default function Pos() {
     if (item.trackStock && (item.stockState === 'out' || (item.stock !== null && item.stock <= 0))) {
       setSelectedVariantId(item.variant.id)
       setEquivalentsFor(item)
+      setEquivalentsOpen(true)
       return
     }
     if (item.isWeighted) {
@@ -283,7 +298,8 @@ export default function Pos() {
   })
 
   /** Ajoute au panier un produit proposé dans la fenêtre des équivalents. */
-  function addEquivalent(item: Item, forName: string) {
+  function addEquivalent(item: Item, forName: string | null) {
+    setEquivalentsOpen(false)
     setEquivalentsFor(null)
     if (item.isWeighted) {
       setWeightFor(item)
@@ -293,7 +309,13 @@ export default function Pos() {
     const unavailable =
       item.trackStock &&
       ((item.stock !== null && item.stock <= 0) || (item.stock === null && item.stockState === 'out'))
-    if (!unavailable) setNotice(`« ${item.name} » ajouté au panier à la place de « ${forName} ».`)
+    if (!unavailable) {
+      setNotice(
+        forName
+          ? `« ${item.name} » ajouté au panier à la place de « ${forName} ».`
+          : `« ${item.name} » ajouté au panier.`,
+      )
+    }
   }
 
   function change(id: number, delta: number) {
@@ -340,13 +362,13 @@ export default function Pos() {
     localStorage.setItem('pos.cartWidth', String(drag.width))
   }
 
-  // Alt+R : noter une rupture demandée au comptoir. Ctrl+F : produits en relation. F8 : encaisser.
+  // Alt+R : noter une rupture demandée au comptoir. Ctrl+E : produits en relation. F8 : encaisser.
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       const modalOpen =
         payOpen || scanOpen || holdOpen || discountOpen || proformaOpen || quickClientOpen || Boolean(ticketOf) ||
         Boolean(tillMode) || Boolean(ruptureFor) || Boolean(weightFor) || Boolean(proformaPrint) ||
-        Boolean(equivalentsFor)
+        Boolean(equivalentsOpen)
       const ctrl = (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey
       const alt = event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
       if (alt && (event.code === 'KeyR' || event.key.toLowerCase() === 'r')) {
@@ -359,19 +381,16 @@ export default function Pos() {
         setRuptureFor(selectedItem)
         return
       }
-      if (ctrl && event.key.toLowerCase() === 'f') {
+      if (ctrl && (event.key.toLowerCase() === 'e' || event.key.toLowerCase() === 'f')) {
         if (modalOpen) return
         event.preventDefault()
-        if (!selectedItem) {
-          setNotice('Sélectionnez un produit dans le catalogue (clic ou flèches) puis Ctrl+F pour voir ses produits en relation.')
-          return
-        }
         setEquivalentsFor(selectedItem)
+        setEquivalentsOpen(true)
         return
       }
       if (event.key === 'F8') {
         event.preventDefault()
-        if (payOpen || ruptureFor || proformaPrint || equivalentsFor) return
+        if (payOpen || ruptureFor || proformaPrint || equivalentsOpen) return
         if (lines.length && can('sale.create') && approvalCovers && !foreignServer) setPayOpen(true)
       }
     }
@@ -518,7 +537,7 @@ export default function Pos() {
           </div>
         </header>
 
-        {!till.loading && !openSession && (
+        {mayViewTill && !till.loading && !openSession && (
           <div
             className={cx(
               'flex items-center gap-2 border-b border-slate-100 px-4 py-2.5 dark:border-white/5',
@@ -868,18 +887,22 @@ export default function Pos() {
         }}
       />
 
-      {equivalentsFor && (
+      {equivalentsOpen && (
         <EquivalentsModal
-          item={equivalentsFor}
+          initialItem={equivalentsFor}
           canManage={can('product.manage')}
           allowNegative={can('stock.allow_negative')}
           showStockQty={showStockQty}
-          onClose={() => setEquivalentsFor(null)}
-          onAdd={(related) => addEquivalent(related, equivalentsFor.name)}
+          onClose={() => {
+            setEquivalentsOpen(false)
+            setEquivalentsFor(null)
+          }}
+          onAdd={(related, forName) => addEquivalent(related, forName)}
           onSellAnyway={() => {
             const target = equivalentsFor
+            setEquivalentsOpen(false)
             setEquivalentsFor(null)
-            push(target)
+            if (target) push(target)
           }}
         />
       )}
@@ -1312,13 +1335,15 @@ const EQUIVALENT_MATCH: Record<EquivalentItem['match'], { label: string; tone: '
   manual: { label: 'Association', tone: 'violet' },
 }
 
+type EquivalentsAuthAction = { kind: 'add' } | { kind: 'unlink'; id: number }
+
 /**
- * Fenêtre contextuelle « produits en relation » : ce que le comptoir peut proposer quand le
- * produit demandé manque. Elle rassure, rappelle de demander pour qui c'est, puis justifie
- * chaque équivalence (formule commune ou association de l'équipe).
+ * Fenêtre « produits en relation » (Ctrl+E) : on cherche un produit dans la barre du haut, ses
+ * équivalents s'affichent aussitôt. Le gérant peut ajouter ou retirer une association, toujours
+ * après le mot de passe du pharmacien.
  */
 function EquivalentsModal({
-  item,
+  initialItem,
   canManage,
   allowNegative,
   showStockQty,
@@ -1326,25 +1351,263 @@ function EquivalentsModal({
   onAdd,
   onSellAnyway,
 }: {
-  item: Item
+  initialItem: Item | null
   canManage: boolean
   allowNegative: boolean
   showStockQty: boolean
   onClose: () => void
-  onAdd: (related: Item) => void
+  onAdd: (related: Item, forName: string | null) => void
   onSellAnyway: () => void
 }) {
-  const state = useAsync(() => products.equivalents(item.productId), [item.productId])
-  const payload = state.data
-  const target = payload?.product
-  const inRupture =
-    item.trackStock && (item.stockState === 'out' || (item.stock !== null && item.stock <= 0))
+  const [target, setTarget] = useState<{ id: number; name: string } | null>(
+    initialItem ? { id: initialItem.productId, name: initialItem.name } : null,
+  )
+  const [query, setQuery] = useState('')
+  const [debounced, setDebounced] = useState('')
+  const [payload, setPayload] = useState<EquivalentsResponse | null>(null)
+  const [loading, setLoading] = useState(Boolean(initialItem))
+  const [loadError, setLoadError] = useState('')
+  const loadSeq = useRef(0)
+  const searchBox = useRef<HTMLInputElement>(null)
+
+  const [authorized, setAuthorized] = useState(false)
+  const [password, setPassword] = useState('')
+  const [authOpen, setAuthOpen] = useState(false)
+  const [authInput, setAuthInput] = useState('')
+  const [authError, setAuthError] = useState('')
+  const [authBusy, setAuthBusy] = useState(false)
+  const [pending, setPending] = useState<EquivalentsAuthAction | null>(null)
+  const [adding, setAdding] = useState(false)
+  const [addQuery, setAddQuery] = useState('')
+  const [addDebounced, setAddDebounced] = useState('')
+  const [addBusyId, setAddBusyId] = useState<number | null>(null)
+  const [unlinkBusyId, setUnlinkBusyId] = useState<number | null>(null)
+  const [error, setError] = useState('')
+  const [message, setMessage] = useState('')
+
+  const targetId = target?.id ?? 0
+
+  const load = useCallback((id: number) => {
+    const seq = ++loadSeq.current
+    if (!id) {
+      setPayload(null)
+      setLoading(false)
+      setLoadError('')
+      return
+    }
+    setLoading(true)
+    setLoadError('')
+    products
+      .equivalents(id)
+      .then((result) => {
+        if (seq !== loadSeq.current) return
+        setPayload(result)
+        setLoading(false)
+      })
+      .catch((cause) => {
+        if (seq !== loadSeq.current) return
+        setPayload(null)
+        setLoadError(
+          cause instanceof ApiError
+            ? cause.details?.[0]?.message || cause.message
+            : 'Chargement des produits en relation impossible.',
+        )
+        setLoading(false)
+      })
+  }, [])
+
+  useEffect(() => {
+    load(targetId)
+  }, [targetId, load])
+
+  useEffect(() => {
+    const term = query.trim()
+    const timer = window.setTimeout(() => setDebounced(term), 220)
+    return () => window.clearTimeout(timer)
+  }, [query])
+
+  const search = useAsync(
+    () => products.page({ search: debounced, page_size: 30, ordering: 'name', status: 'active' }),
+    [debounced],
+    debounced.length >= 2,
+  )
+
+  useEffect(() => {
+    const term = addQuery.trim()
+    const timer = window.setTimeout(() => setAddDebounced(term), 220)
+    return () => window.clearTimeout(timer)
+  }, [addQuery])
+
+  const addSearch = useAsync(
+    () => products.page({ search: addDebounced, page_size: 30, ordering: 'name', status: 'active' }),
+    [addDebounced],
+    adding && addDebounced.length >= 2,
+  )
+
+  const typing = query.trim().length >= 2
+  const searching = typing && (search.loading || debounced !== query.trim())
+  const relatedIds = useMemo(() => new Set((payload?.results ?? []).map((row) => row.product)), [payload])
+  const suggestions = useMemo(
+    () =>
+      typing && search.data
+        ? search.data.results
+            .filter((product) => product.id !== targetId && !relatedIds.has(product.id))
+            .slice(0, 12)
+        : [],
+    [typing, search.data, targetId, relatedIds],
+  )
+  const candidates = useMemo(
+    () =>
+      addSearch.data
+        ? addSearch.data.results
+            .filter((product) => product.id !== targetId && !relatedIds.has(product.id))
+            .slice(0, 12)
+        : [],
+    [addSearch.data, targetId, relatedIds],
+  )
+
+  const info = payload?.product
+  const inRupture = Boolean(
+    initialItem &&
+      initialItem.trackStock &&
+      (initialItem.stockState === 'out' || (initialItem.stock !== null && initialItem.stock <= 0)),
+  )
+
+  function resetAdd() {
+    setAdding(false)
+    setAddQuery('')
+    setAddDebounced('')
+  }
+
+  function resetAuth() {
+    setAuthOpen(false)
+    setPending(null)
+    setAuthInput('')
+    setAuthError('')
+  }
+
+  function clearTarget() {
+    setTarget(null)
+    setPayload(null)
+    setLoadError('')
+    setQuery('')
+    setDebounced('')
+    resetAdd()
+    resetAuth()
+    setError('')
+    setMessage('')
+    window.setTimeout(() => searchBox.current?.focus(), 0)
+  }
+
+  function selectTarget(next: { id: number; name: string }) {
+    setTarget(next)
+    setQuery('')
+    setDebounced('')
+    resetAdd()
+    resetAuth()
+    setError('')
+    setMessage('')
+  }
+
+  async function unlink(relatedId: number, secret: string) {
+    if (!target || unlinkBusyId !== null) return
+    setUnlinkBusyId(relatedId)
+    setError('')
+    setMessage('')
+    try {
+      setPayload(await products.unlinkEquivalent(target.id, relatedId, secret))
+      setMessage('Produit retiré des produits en relation.')
+    } catch (cause) {
+      const text =
+        cause instanceof ApiError ? cause.details?.[0]?.message || cause.message : 'Retrait impossible.'
+      if (text.includes('Autorisation du pharmacien')) {
+        setAuthorized(false)
+        setPassword('')
+      }
+      setError(text)
+    } finally {
+      setUnlinkBusyId(null)
+    }
+  }
+
+  async function runAction(action: EquivalentsAuthAction, secret: string) {
+    if (action.kind === 'add') {
+      resetAdd()
+      setAdding(true)
+      setError('')
+      setMessage('')
+      return
+    }
+    await unlink(action.id, secret)
+  }
+
+  function requestAuth(action: EquivalentsAuthAction) {
+    setError('')
+    setMessage('')
+    if (authorized && password) {
+      void runAction(action, password)
+      return
+    }
+    setPending(action)
+    setAuthInput('')
+    setAuthError('')
+    setAuthOpen(true)
+  }
+
+  async function submitAuth() {
+    if (!authInput || authBusy) return
+    setAuthBusy(true)
+    setAuthError('')
+    try {
+      await auth.confirmPassword(authInput)
+      const secret = authInput
+      setAuthorized(true)
+      setPassword(secret)
+      setAuthInput('')
+      setAuthOpen(false)
+      const action = pending
+      setPending(null)
+      if (action) await runAction(action, secret)
+    } catch (cause) {
+      setAuthError(
+        cause instanceof ApiError ? cause.details?.[0]?.message || cause.message : 'Mot de passe incorrect.',
+      )
+    } finally {
+      setAuthBusy(false)
+    }
+  }
+
+  function cancelAuth() {
+    resetAuth()
+  }
+
+  async function linkCandidate(candidate: Product) {
+    if (!target || addBusyId !== null) return
+    setAddBusyId(candidate.id)
+    setError('')
+    try {
+      setPayload(await products.linkEquivalent(target.id, candidate.id, password))
+      resetAdd()
+      setMessage(`« ${candidate.name} » ajouté aux produits en relation.`)
+    } catch (cause) {
+      const text =
+        cause instanceof ApiError ? cause.details?.[0]?.message || cause.message : 'Association impossible.'
+      if (text.includes('Autorisation du pharmacien')) {
+        setAuthorized(false)
+        setPassword('')
+        resetAdd()
+      }
+      setError(text)
+    } finally {
+      setAddBusyId(null)
+    }
+  }
 
   return (
     <Modal
       open
       title="Produits en relation"
-      subtitle={`Demandé : ${item.name}`}
+      subtitle={target ? `Produit : ${target.name}` : 'Recherchez un produit pour voir ses équivalents'}
       width="max-w-2xl"
       onClose={onClose}
       footer={
@@ -1360,100 +1623,318 @@ function EquivalentsModal({
         </>
       }
     >
-      <div className="space-y-4">
-        <div className="border border-teal-700/20 bg-teal-50/80 px-3.5 py-3 dark:border-teal-300/20 dark:bg-teal-500/10">
-          <p className="text-[13px] font-bold text-teal-900 dark:text-teal-200">
-            {inRupture
-              ? '« Je n’ai plus cette marque, mais j’ai la même formule. »'
-              : 'À qui ce produit est-il destiné ?'}
-          </p>
-          <p className="mt-1 text-[11px] leading-relaxed text-teal-800/80 dark:text-teal-200/75">
-            Demandez pour qui c’est (enfant, femme enceinte, adulte) : sirop ou comprimé ne se remplacent pas au hasard.
-            {target?.dci
-              ? ` Formule du produit demandé : ${target.dci}${target.dosage ? ` — ${target.dosage}` : ''}.`
-              : ''}{' '}
-            Annoncez la formule commune avant de proposer le produit.
-          </p>
+      <div className="space-y-3">
+        <div className="relative">
+          <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400">
+            <Icon path={icons.search} className="h-4 w-4" />
+          </span>
+          <Input
+            ref={searchBox}
+            autoFocus={!initialItem}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' && query) {
+                e.preventDefault()
+                e.stopPropagation()
+                setQuery('')
+              }
+            }}
+            placeholder="Rechercher un produit (nom, marque, code)…"
+            aria-label="Rechercher un produit"
+            className="pl-9!"
+            data-enter-ignore
+          />
         </div>
 
-        {state.loading && !payload ? (
-          <Skeleton rows={4} />
-        ) : state.error ? (
-          <ErrorState message={state.error} onRetry={state.refetch} />
-        ) : payload && payload.results.length === 0 ? (
-          <Empty
-            title="Aucun produit en relation pour l’instant"
-            hint={
-              canManage
-                ? 'Associez des produits depuis la fiche produit (Produits → Modifier → Produits en relation), ou renseignez la DCI pour un rapprochement automatique.'
-                : 'Signalez la rupture (Alt+R) : le gérant pourra associer un produit de remplacement.'
-            }
-          />
-        ) : (
-          <>
-            <ul className="divide-y divide-slate-100 border border-slate-200 dark:divide-white/5 dark:border-white/10">
-              {payload?.results.map((row) => {
-                const related = rowToItem(row)
-                const unavailable =
-                  related.trackStock &&
-                  (row.stock_state === 'out' || (row.stock !== null && num(row.stock) <= 0))
-                const badge = EQUIVALENT_MATCH[row.match]
-                const details = [row.form, row.dosage, row.brand].filter(Boolean).join(' · ')
-                return (
-                  <li
-                    key={row.id}
-                    className={cx('flex items-start gap-3 px-3 py-3', unavailable && 'opacity-70')}
-                  >
-                    {row.image ? (
-                      <img
-                        src={mediaUrl(row.image)}
-                        alt=""
-                        className="h-10 w-10 shrink-0 rounded-xl object-cover"
-                      />
-                    ) : (
-                      <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-slate-100 text-slate-400 dark:bg-white/10">
-                        <Icon path={icons.box} className="h-5 w-5" />
-                      </span>
-                    )}
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <p className="text-[13px] font-bold leading-tight text-slate-800 dark:text-slate-100">
-                          {row.product_name}
-                        </p>
-                        <Badge tone={badge.tone}>{badge.label}</Badge>
-                      </div>
-                      {details && <p className="mt-0.5 text-[11px] text-slate-500">{details}</p>}
-                      <p className="mt-0.5 text-[11px] font-medium text-teal-800 dark:text-teal-300">
-                        {row.reason}
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 flex-col items-end gap-1.5">
-                      <div className="flex items-center gap-1.5">
-                        <StockBadge item={related} showQty={showStockQty} />
-                        <span className="text-sm font-bold text-slate-800 dark:text-slate-100">
-                          {moneyOf(row.price)}
-                        </span>
-                      </div>
-                      <Button
-                        size="sm"
-                        disabled={unavailable && !allowNegative}
-                        title={
-                          unavailable && !allowNegative
-                            ? 'Produit en rupture : impossible de l’ajouter'
-                            : undefined
-                        }
-                        onClick={() => onAdd(related)}
-                        icon={<Icon path={icons.plus} className="h-3.5 w-3.5" />}
+        {typing && (
+          <div className="border border-slate-200 bg-white dark:border-white/10 dark:bg-slate-900">
+            {searching ? (
+              <p className="px-3 py-3 text-xs text-slate-500">Recherche…</p>
+            ) : search.error ? (
+              <p className="px-3 py-3 text-xs font-semibold text-rose-600 dark:text-rose-400">{search.error}</p>
+            ) : suggestions.length === 0 ? (
+              <p className="px-3 py-3 text-xs text-slate-500">
+                Aucun produit ne correspond à « {query.trim()} ».
+              </p>
+            ) : (
+              <ul className="max-h-64 divide-y divide-slate-100 overflow-y-auto dark:divide-white/5">
+                {suggestions.map((product) => {
+                  const formula = [product.dci, product.dosage, product.form].filter(Boolean).join(' · ')
+                  const details = [product.brand, formula].filter(Boolean).join(' · ') || product.category_name
+                  return (
+                    <li key={product.id}>
+                      <button
+                        type="button"
+                        onClick={() => selectTarget({ id: product.id, name: product.name })}
+                        className="flex w-full items-center justify-between gap-3 px-3 py-2 text-left transition hover:bg-teal-50 dark:hover:bg-teal-950/40"
                       >
-                        Ajouter
-                      </Button>
-                    </div>
-                  </li>
-                )
-              })}
-            </ul>
+                        <span className="min-w-0">
+                          <span className="block truncate text-[13px] font-bold text-slate-800 dark:text-slate-100">
+                            {product.name}
+                          </span>
+                          {details && (
+                            <span className="block truncate text-[11px] text-slate-500">{details}</span>
+                          )}
+                        </span>
+                        <span className="shrink-0 text-[11px] font-semibold text-teal-700 dark:text-teal-300">
+                          Voir les équivalents
+                        </span>
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+          </div>
+        )}
+
+        {!target && !typing && (
+          <div className="border border-dashed border-slate-300 px-4 py-8 text-center dark:border-white/15">
+            <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+              Recherchez un produit pour voir ses équivalents
+            </p>
+            <p className="mt-1 text-xs text-slate-500">
+              Tapez au moins deux lettres du nom, de la marque ou du code produit dans la barre ci-dessus.
+            </p>
+          </div>
+        )}
+
+        {target && !typing && (
+          <>
+            <div className="flex items-start justify-between gap-3 border border-teal-700/20 bg-teal-50/80 px-3.5 py-3 dark:border-teal-300/20 dark:bg-teal-500/10">
+              <div className="min-w-0">
+                <p className="text-[13px] font-bold text-teal-900 dark:text-teal-200">{target.name}</p>
+                <p className="mt-0.5 text-[11px] leading-relaxed text-teal-800/80 dark:text-teal-200/75">
+                  {info?.dci
+                    ? `Formule : ${info.dci}${info.dosage ? ` — ${info.dosage}` : ''}${info.form ? ` · ${info.form}` : ''}. `
+                    : 'Formule non renseignée sur la fiche. '}
+                  {inRupture
+                    ? '« Je n’ai plus cette marque, mais j’ai la même formule. » Demandez pour qui c’est (enfant, femme enceinte, adulte) : sirop ou comprimé ne se remplacent pas au hasard. Annoncez la formule commune avant de proposer le produit.'
+                    : 'Vérifiez l’âge, la posologie et les contre-indications avant de proposer un produit.'}
+                </p>
+              </div>
+              <Button size="sm" variant="ghost" onClick={clearTarget} className="shrink-0">
+                Changer
+              </Button>
+            </div>
+
+            {message && (
+              <p className="border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 dark:border-emerald-500/25 dark:bg-emerald-500/10 dark:text-emerald-200">
+                {message}
+              </p>
+            )}
+            {error && <p className="text-xs font-semibold text-rose-600 dark:text-rose-400">{error}</p>}
+
+            {loading && !payload ? (
+              <Skeleton rows={4} />
+            ) : loadError ? (
+              <ErrorState message={loadError} onRetry={() => load(targetId)} />
+            ) : payload && payload.results.length === 0 ? (
+              <Empty
+                title="Aucun produit en relation pour l’instant"
+                hint={
+                  canManage
+                    ? 'Ajoutez un produit de remplacement : l’association sera proposée à la caisse pour ce produit.'
+                    : 'Signalez la rupture (Alt+R) : le gérant pourra associer un produit de remplacement.'
+                }
+              />
+            ) : (
+              <ul className="divide-y divide-slate-100 border border-slate-200 dark:divide-white/5 dark:border-white/10">
+                {payload?.results.map((row) => {
+                  const related = rowToItem(row)
+                  const unavailable =
+                    related.trackStock &&
+                    (row.stock_state === 'out' || (row.stock !== null && num(row.stock) <= 0))
+                  const badge = EQUIVALENT_MATCH[row.match]
+                  const details = [row.form, row.dosage, row.brand].filter(Boolean).join(' · ')
+                  return (
+                    <li
+                      key={row.id}
+                      className={cx('flex items-start gap-3 px-3 py-3', unavailable && 'opacity-70')}
+                    >
+                      {row.image ? (
+                        <img
+                          src={mediaUrl(row.image)}
+                          alt=""
+                          className="h-10 w-10 shrink-0 rounded-xl object-cover"
+                        />
+                      ) : (
+                        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-slate-100 text-slate-400 dark:bg-white/10">
+                          <Icon path={icons.box} className="h-5 w-5" />
+                        </span>
+                      )}
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <p className="text-[13px] font-bold leading-tight text-slate-800 dark:text-slate-100">
+                            {row.product_name}
+                          </p>
+                          <Badge tone={badge.tone}>{badge.label}</Badge>
+                        </div>
+                        {details && <p className="mt-0.5 text-[11px] text-slate-500">{details}</p>}
+                        <p className="mt-0.5 text-[11px] font-medium text-teal-800 dark:text-teal-300">
+                          {row.reason}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 flex-col items-end gap-1.5">
+                        <div className="flex items-center gap-1.5">
+                          <StockBadge item={related} showQty={showStockQty} />
+                          <span className="text-sm font-bold text-slate-800 dark:text-slate-100">
+                            {moneyOf(row.price)}
+                          </span>
+                        </div>
+                        <Button
+                          size="sm"
+                          disabled={unavailable && !allowNegative}
+                          title={
+                            unavailable && !allowNegative
+                              ? 'Produit en rupture : impossible de l’ajouter'
+                              : undefined
+                          }
+                          onClick={() => onAdd(related, inRupture && initialItem ? initialItem.name : null)}
+                          icon={<Icon path={icons.plus} className="h-3.5 w-3.5" />}
+                        >
+                          Ajouter
+                        </Button>
+                        {canManage && row.match === 'manual' && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            disabled={unlinkBusyId !== null}
+                            onClick={() => requestAuth({ kind: 'unlink', id: row.product })}
+                          >
+                            {unlinkBusyId === row.product ? 'Retrait…' : 'Retirer'}
+                          </Button>
+                        )}
+                      </div>
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+
+            {canManage && !adding && !authOpen && (
+              <div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => requestAuth({ kind: 'add' })}
+                  icon={<Icon path={icons.plus} className="h-3.5 w-3.5" />}
+                >
+                  Ajouter un équivalent
+                </Button>
+              </div>
+            )}
+
+            {canManage && authOpen && (
+              <div className="space-y-2 border border-amber-300 bg-amber-50/70 p-3 dark:border-amber-500/30 dark:bg-amber-500/10">
+                <p className="flex items-center gap-1.5 text-xs font-semibold text-amber-900 dark:text-amber-200">
+                  <Icon path={icons.lock} className="h-3.5 w-3.5" />
+                  Autorisation du pharmacien
+                </p>
+                <p className="text-[11px] leading-relaxed text-amber-900/80 dark:text-amber-200/80">
+                  Ajouter ou retirer un produit en relation demande le mot de passe du compte connecté.
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    type="password"
+                    autoFocus
+                    value={authInput}
+                    onChange={(e) => setAuthInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        void submitAuth()
+                      } else if (e.key === 'Escape') {
+                        e.stopPropagation()
+                        cancelAuth()
+                      }
+                    }}
+                    placeholder="Mot de passe du pharmacien"
+                    aria-label="Mot de passe du pharmacien"
+                    className="min-w-[180px] flex-1"
+                    data-enter-ignore
+                  />
+                  <Button size="sm" disabled={authBusy || !authInput} onClick={() => void submitAuth()}>
+                    {authBusy ? 'Vérification…' : 'Autoriser'}
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={cancelAuth}>
+                    Annuler
+                  </Button>
+                </div>
+                {authError && (
+                  <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">{authError}</p>
+                )}
+              </div>
+            )}
+
+            {canManage && adding && (
+              <div className="space-y-2 border border-teal-200 bg-teal-50/50 p-3 dark:border-teal-500/25 dark:bg-teal-500/10">
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-xs font-semibold text-teal-900 dark:text-teal-200">
+                    Choisir le produit à associer
+                  </p>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => {
+                      resetAdd()
+                      setError('')
+                    }}
+                  >
+                    Annuler
+                  </Button>
+                </div>
+                <Input
+                  autoFocus
+                  value={addQuery}
+                  onChange={(e) => setAddQuery(e.target.value)}
+                  placeholder="Rechercher le produit équivalent…"
+                  aria-label="Rechercher le produit à associer"
+                  data-enter-ignore
+                />
+                {addQuery.trim().length < 2 ? (
+                  <p className="text-[11px] text-slate-500">Saisissez au moins deux caractères du nom du produit.</p>
+                ) : addSearch.loading || addDebounced !== addQuery.trim() ? (
+                  <p className="text-[11px] text-slate-500">Recherche…</p>
+                ) : addSearch.error ? (
+                  <p className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">{addSearch.error}</p>
+                ) : candidates.length === 0 ? (
+                  <p className="text-[11px] text-slate-500">
+                    Aucun produit à associer ne correspond à « {addQuery.trim()} ».
+                  </p>
+                ) : (
+                  <ul className="max-h-56 divide-y divide-slate-100 overflow-y-auto border border-slate-200 bg-white dark:divide-white/5 dark:border-white/10 dark:bg-slate-900">
+                    {candidates.map((candidate) => {
+                      const details =
+                        [candidate.brand, candidate.dci, candidate.dosage, candidate.form]
+                          .filter(Boolean)
+                          .join(' · ') || candidate.category_name
+                      return (
+                        <li key={candidate.id} className="flex items-center justify-between gap-2 px-3 py-2">
+                          <div className="min-w-0">
+                            <p className="truncate text-xs font-bold text-slate-800 dark:text-slate-100">
+                              {candidate.name}
+                            </p>
+                            {details && <p className="truncate text-[11px] text-slate-500">{details}</p>}
+                          </div>
+                          <Button
+                            size="sm"
+                            disabled={addBusyId !== null}
+                            onClick={() => void linkCandidate(candidate)}
+                          >
+                            {addBusyId === candidate.id ? 'Ajout…' : 'Associer'}
+                          </Button>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                )}
+              </div>
+            )}
           </>
         )}
+
         <p className="text-[10px] leading-relaxed text-slate-400">
           Les propositions viennent des principes actifs (DCI) renseignés sur les fiches et des associations
           établies par l’équipe. Elles ne remplacent pas l’avis du pharmacien : vérifiez l’âge, la posologie
@@ -1847,7 +2328,7 @@ function PaymentModal({
       }
       if (given * effectiveRate + 0.01 < remaining) {
         setLocalError(
-          `Montant reçu (${given.toLocaleString('fr-FR')} ${payCurrency}) insuffisant pour le reste dû (${money(remaining)}).`,
+          `Montant reçu (${money(given, { symbol: false })} ${payCurrency}) insuffisant pour le reste dû (${money(remaining)}).`,
         )
         return
       }
@@ -2086,7 +2567,7 @@ function PaymentModal({
                     : effectiveRate > 0
                       ? `Taux du jour : 1 ${payCurrency} = ${effectiveRate.toLocaleString('fr-FR', { maximumFractionDigits: 6 })} ${saleCurrency}${
                           rateEffectiveAt ? ` (du ${rateEffectiveAt})` : ''
-                        } · Reste dû ≈ ${(remaining / effectiveRate).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${payCurrency}`
+                        } · Reste dû ≈ ${money(remaining / effectiveRate, { decimals: 2, symbol: false })} ${payCurrency}`
                       : `Aucun taux du jour ${payCurrency} → ${saleCurrency}. Saisissez-le dans Paramètres → Devises.`}
                 </p>
               )}
@@ -2107,7 +2588,7 @@ function PaymentModal({
                     onClick={() => setReceived((r) => r + v)}
                     className="rounded-xl bg-white px-3 py-2 text-xs font-bold text-slate-700 ring-1 ring-slate-200 hover:ring-brand-400 dark:bg-white/10 dark:text-slate-200 dark:ring-white/10"
                   >
-                    +{v.toLocaleString('fr-FR')}
+                    +{money(v, { symbol: false })}
                   </button>
                 ))}
                 <button
@@ -2131,10 +2612,7 @@ function PaymentModal({
                     {' '}
                     soit{' '}
                     <span className="font-extrabold text-emerald-600">
-                      {changeForeignAmount.toLocaleString('fr-FR', {
-                        minimumFractionDigits: 2,
-                        maximumFractionDigits: 2,
-                      })}{' '}
+                      {money(changeForeignAmount, { decimals: 2, symbol: false })}{' '}
                       {changeCurrency}
                     </span>
                   </>
@@ -2261,7 +2739,7 @@ function PaymentModal({
                     {p.currency && p.currency !== saleCurrency ? (
                       <>
                         <span className="block">
-                          {p.amount.toLocaleString('fr-FR')} {p.currency}
+                          {money(p.amount, { symbol: false })} {p.currency}
                         </span>
                         <span className="block text-[10px] font-semibold text-slate-500">
                           ≈ {money(p.amountInSale)}
@@ -2335,7 +2813,7 @@ function PaymentModal({
                   {p.operator ? ` · ${operatorLabel(p.operator)}` : ''}
                 </span>
                 <span className="font-semibold">
-                  {p.currency && p.currency !== saleCurrency ? `${p.amount.toLocaleString('fr-FR')} ${p.currency}` : money(p.amountInSale)}
+                  {p.currency && p.currency !== saleCurrency ? `${money(p.amount, { symbol: false })} ${p.currency}` : money(p.amountInSale)}
                 </span>
               </div>
             ))}
@@ -2744,7 +3222,7 @@ function ProformaDocument({ doc }: { doc: ProformaDoc }) {
       </div>
 
       <div className="mt-6">
-        <table className="w-full border-collapse text-[11px]">
+        <table className="no-list-zoom w-full border-collapse text-[11px]">
           <thead>
             <tr className="bg-teal-800 text-[9px] font-semibold uppercase tracking-[0.1em] text-teal-50">
               <th className="px-2 py-1.5 text-left">Désignation</th>
@@ -2831,13 +3309,23 @@ function DiscountModal({
   )
   const needed = Math.ceil(Math.max(worstLine, ticketGross > 0 ? (ticketDiscount / ticketGross) * 100 : 0) * 100) / 100
   const needsApproval = ticketDiscount > 0 && needed > ceiling
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  useEffect(() => {
+    if (!approval) return
+    const immediate = window.setTimeout(() => setNowMs(Date.now()), 0)
+    const interval = window.setInterval(() => setNowMs(Date.now()), 15_000)
+    return () => {
+      window.clearTimeout(immediate)
+      window.clearInterval(interval)
+    }
+  }, [approval])
   const covers =
     !needsApproval ||
     Boolean(
       approval &&
         num(approval.percent) + 1e-9 >= needed &&
         num(approval.amount) + 1e-9 >= ticketDiscount &&
-        new Date(approval.expires_at).getTime() > Date.now(),
+        new Date(approval.expires_at).getTime() > nowMs,
     )
 
   const approve = useMutation(async () => {
@@ -3110,8 +3598,8 @@ function TicketModal({ sale, onClose }: { sale: Sale; onClose: () => void }) {
             </div>
           )}
           <p className="text-[11px] leading-relaxed text-slate-500">
-            « Imprimante thermique » envoie le ticket en ESC/POS sur l’imprimante USB (premier envoi : choisir le
-            port) ; sans imprimante accessible, le fichier ESC/POS est enregistré.{' '}
+            « Imprimante thermique » envoie le ticket en ESC/POS en liaison USB (premier envoi : choisir
+            l’imprimante USB) ; sans imprimante accessible, le fichier ESC/POS est enregistré.{' '}
             <button className="font-semibold text-brand-700 hover:underline dark:text-brand-300" onClick={() => navigate('/app/rapports')}>
               Voir toutes les ventes
             </button>

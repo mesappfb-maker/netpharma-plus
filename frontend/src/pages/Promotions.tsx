@@ -91,6 +91,7 @@ export default function Promotions() {
   const [editing, setEditing] = useState<Promotion | null>(null)
   const [deleting, setDeleting] = useState<Promotion | null>(null)
   const [notice, setNotice] = useState('')
+  const [now, setNow] = useState(() => Date.now())
 
   const toggleM = useMutation(async (row: Promotion) => {
     try {
@@ -108,7 +109,11 @@ export default function Promotions() {
   })
 
   const rows = view.data ?? []
-  const now = Date.now()
+
+  function refresh() {
+    setNow(Date.now())
+    view.refetch()
+  }
 
   function openCreate() {
     setEditing(null)
@@ -127,7 +132,7 @@ export default function Promotions() {
     const ok = await toggleM.run(row)
     if (!ok) return
     setNotice(row.is_active ? `Promotion « ${row.name} » désactivée.` : `Promotion « ${row.name} » activée.`)
-    view.refetch()
+    refresh()
   }
 
   async function confirmDelete() {
@@ -137,7 +142,7 @@ export default function Promotions() {
     if (!ok) return
     setNotice(`Promotion « ${deleting.name} » supprimée.`)
     setDeleting(null)
-    view.refetch()
+    refresh()
   }
 
   const columns: Column<Promotion>[] = [
@@ -225,7 +230,7 @@ export default function Promotions() {
         <div>
           <h1 className="text-lg font-extrabold text-slate-800 dark:text-slate-100">Promotions</h1>
           <p className="mt-0.5 max-w-2xl text-xs leading-relaxed text-slate-500">
-            Une seule promotion s’applique par vente : le serveur retient celle qui accorde le plus
+            Une seule promotion s’applique par vente : la caisse retient celle qui accorde le plus
             gros avantage au panier. Elle ne compte jamais dans le plafond de remise manuelle du caissier.
           </p>
         </div>
@@ -252,7 +257,7 @@ export default function Promotions() {
         {view.loading && !view.data ? (
           <Skeleton rows={5} />
         ) : view.error && !view.data ? (
-          <ErrorState message={view.error} onRetry={view.refetch} />
+          <ErrorState message={view.error} onRetry={refresh} />
         ) : rows.length ? (
           <Table columns={columns} rows={rows} rowKey={(row) => row.id} />
         ) : (
@@ -275,7 +280,7 @@ export default function Promotions() {
         onSaved={(message) => {
           setFormOpen(false)
           setNotice(message)
-          view.refetch()
+          refresh()
         }}
       />
 
@@ -393,7 +398,7 @@ function PromotionFormModal({
     <Modal
       open={open}
       title={editing ? 'Modifier la promotion' : 'Nouvelle promotion'}
-      subtitle="Le calcul reste fait par le serveur au moment de l’encaissement."
+      subtitle="Le calcul est fait par la caisse au moment de l’encaissement."
       width="max-w-2xl"
       onClose={onClose}
       footer={

@@ -16,6 +16,8 @@ import binascii
 import hashlib
 import hmac
 
+# Clé publique de signature des manifestes. Rotation par version de transition : voir
+# docs/PRODUCTION.md §7 « Rotation de la clé de signature des mises à jour ».
 UPDATE_PUBLIC_KEY_PEM = """-----BEGIN PUBLIC KEY-----
 MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAmgH3G5OzxTUK21uOfc+9
 tdYoyIYlBLy6akodWXXpzY/txUGSCJ20tEDazTx7+OwzUant6ebfs4rLUKpKicSu

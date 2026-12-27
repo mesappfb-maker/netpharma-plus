@@ -78,6 +78,13 @@ class PurchaseOrderViewSet(AuditedModelMixin, CSVExportMixin, ScopedQuerysetMixi
     export_fields = ["id", "reference", "company_id", "branch_id", "supplier_id", "status", "total"]
     export_filename = "commandes_achat"
     pagination_class = DefaultPagination
+
+    @action(detail=False, methods=["get"], url_path="export")
+    def export(self, request, *args, **kwargs):
+        if not has_permission_code(request.user, pc.PRODUCT_COST):
+            self.export_fields = [field for field in self.export_fields if field != "total"]
+        return super().export(request, *args, **kwargs)
+
     audit_model_label = "PurchaseOrder"
     scope_field = "company_id"
 
@@ -178,11 +185,12 @@ class PurchaseOrderViewSet(AuditedModelMixin, CSVExportMixin, ScopedQuerysetMixi
         )
         return Response(self.get_serializer(order).data)
 
-    @action(detail=True, methods=["get"], url_path="document", required_permissions=[pc.PURCHASE_MANAGE, pc.REPORT_VIEW])
+    @action(detail=True, methods=["get"], url_path="document", required_permissions=pc.PURCHASE_MANAGE)
     def document(self, request, pk=None):
         """Pièce imprimable du bon de commande : en-têtes, lignes, totaux, conditions et signatures."""
         from sales.receipts import shop_timezone
 
+        can_cost = has_permission_code(request.user, pc.PRODUCT_COST)
         order = self.get_object()
         company = order.company
         branch = order.branch
@@ -203,9 +211,9 @@ class PurchaseOrderViewSet(AuditedModelMixin, CSVExportMixin, ScopedQuerysetMixi
                     "sku": line.variant.sku,
                     "quantity": str(line.quantity),
                     "received_quantity": str(line.received_quantity),
-                    "unit_cost": str(line.unit_landed_cost),
+                    "unit_cost": str(line.unit_landed_cost) if can_cost else None,
                     "discount_percent": str(line.discount_percent),
-                    "line_total": str(line.amount),
+                    "line_total": str(line.amount) if can_cost else None,
                 }
             )
         return Response(
@@ -240,9 +248,9 @@ class PurchaseOrderViewSet(AuditedModelMixin, CSVExportMixin, ScopedQuerysetMixi
                 "payment_terms": supplier.payment_terms,
                 "prepared_by": order.created_by.full_name if order.created_by_id and order.created_by else "",
                 "lines": lines,
-                "subtotal": str(order.subtotal),
-                "tax_total": str(order.tax_total),
-                "total": str(order.total),
+                "subtotal": str(order.subtotal) if can_cost else None,
+                "tax_total": str(order.tax_total) if can_cost else None,
+                "total": str(order.total) if can_cost else None,
                 "notes": order.notes,
                 "supplier_invoice_number": order.supplier_invoice_number,
             }

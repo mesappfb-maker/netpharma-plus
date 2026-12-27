@@ -64,7 +64,7 @@ class ActivateView(APIView):
             object_id=activation.pk,
             reason=f"Poste activé : {activation.device_name or activation.fingerprint}",
         )
-        return Response(services.activation_payload(activation))
+        return Response(services.activation_payload(activation, reveal_key=True))
 
 
 @throttle_scope("licensing")
@@ -85,7 +85,14 @@ class ResumeView(APIView):
         serializer = ResumeSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         fingerprint = serializer.validated_data["fingerprint"]
-        if not is_loopback_host(request.META.get("REMOTE_ADDR", "")):
+        # La reprise est réservée au poste lui-même. Derrière Tailscale Serve ou un reverse
+        # proxy local, REMOTE_ADDR vaut 127.0.0.1 pour tout le monde : la présence d'en-têtes
+        # de relais trahit un appel distant et doit donc être refusée elle aussi.
+        proxy_headers = ("HTTP_X_FORWARDED_FOR", "HTTP_X_REAL_IP", "HTTP_FORWARDED", "HTTP_X_FORWARDED_HOST")
+        local_request = is_loopback_host(request.META.get("REMOTE_ADDR", "")) and not any(
+            request.META.get(header) for header in proxy_headers
+        )
+        if not local_request:
             refusal = services.LicenseRefused(
                 "La reprise d'un poste se fait uniquement depuis le poste lui-même. Saisissez la clé de licence."
             )
@@ -116,7 +123,7 @@ class ResumeView(APIView):
             object_id=activation.pk,
             reason=f"Poste repris : {activation.device_name or activation.fingerprint}",
         )
-        return Response(services.activation_payload(activation))
+        return Response(services.activation_payload(activation, reveal_key=False))
 
 
 class LicenseAdminView(APIView):

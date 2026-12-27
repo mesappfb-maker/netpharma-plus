@@ -6,8 +6,12 @@ from django.db import transaction
 from rest_framework import serializers
 
 from branches.models import Branch
+from core import permission_codes as pc
 from core.branch_scope import get_allowed_branch_ids
 from core.exceptions import BusinessRuleViolation
+from core.fields import LocalDecimalField
+from core.permissions import has_permission_code
+from core.sequences import next_formatted
 from products.models import ProductVariant
 from purchases.models import PurchaseOrder, PurchaseOrderLine, Supplier
 
@@ -75,12 +79,12 @@ class PurchaseOrderLineSerializer(serializers.ModelSerializer):
     variant_sku = serializers.CharField(source="variant.sku", read_only=True)
     product_name = serializers.CharField(source="variant.product.name", read_only=True)
     image_url = serializers.SerializerMethodField()
-    quantity = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.001"))
-    unit_cost = serializers.DecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0"))
-    discount_percent = serializers.DecimalField(
+    quantity = LocalDecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.001"))
+    unit_cost = LocalDecimalField(max_digits=12, decimal_places=2, min_value=Decimal("0"))
+    discount_percent = LocalDecimalField(
         max_digits=5, decimal_places=2, required=False, min_value=Decimal("0"), max_value=Decimal("100")
     )
-    margin_value = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, min_value=Decimal("0"))
+    margin_value = LocalDecimalField(max_digits=12, decimal_places=2, required=False, min_value=Decimal("0"))
     # Trois chiffres que le gérant veut voir avant d'enregistrer, calculés par le serveur.
     unit_landed_cost = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
     line_total = serializers.DecimalField(source="amount", max_digits=14, decimal_places=2, read_only=True)
@@ -132,6 +136,21 @@ class PurchaseOrderLineSerializer(serializers.ModelSerializer):
             if urls:
                 return urls[0]
         return ""
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get("request")
+        if not has_permission_code(getattr(request, "user", None), pc.PRODUCT_COST):
+            for field in (
+                "unit_cost",
+                "margin_value",
+                "unit_landed_cost",
+                "expected_benefit",
+                "line_total",
+                "suggested_sale_price",
+            ):
+                data[field] = None
+        return data
 
 
 class PurchaseOrderSerializer(serializers.ModelSerializer):
@@ -214,6 +233,14 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
     def get_cost_total(self, order):
         return str(sum((line.amount for line in order.lines.all()), Decimal("0")))
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get("request")
+        if not has_permission_code(getattr(request, "user", None), pc.PRODUCT_COST):
+            for field in ("subtotal", "tax_total", "total", "cost_total", "benefit_total"):
+                data[field] = None
+        return data
+
     def validate_supplier_invoice_number(self, value):
         return (value or "").strip().upper()
 
@@ -264,6 +291,7 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
         attrs["company"] = company
         return attrs
 
+    @transaction.atomic
     def create(self, validated_data):
         lines = validated_data.pop("lines", [])
         company = validated_data["company"]
@@ -277,6 +305,7 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
         order.recalculate_totals()
         return order
 
+    @transaction.atomic
     def update(self, instance, validated_data):
         if instance.status not in (PurchaseOrder.Status.DRAFT, PurchaseOrder.Status.ORDERED):
             raise BusinessRuleViolation("Seule une commande non réceptionnée peut être modifiée.")
@@ -292,18 +321,16 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
         return instance
 
     def _generate_reference(self, company):
-        """Suite la plus haute déjà posée, sous verrou : deux caisses ne peuvent pas tirer le même numéro."""
+        """Référence unique `PO-00001-00001` attribuée par compteur atomique."""
         prefix = f"PO-{company.id:05d}-"
-        with transaction.atomic():
-            last = (
-                PurchaseOrder.objects.select_for_update()
-                .filter(company=company, reference__startswith=prefix)
-                .order_by("-reference")
-                .values_list("reference", flat=True)
-                .first()
-            )
-        sequence = int(last.rsplit("-", 1)[1]) + 1 if last else 1
-        return f"{prefix}{sequence:05d}"
+        return next_formatted(
+            f"purchase-order:{company.id}",
+            prefix,
+            5,
+            lambda: PurchaseOrder.objects.filter(
+                company=company, reference__startswith=prefix
+            ).values_list("reference", flat=True),
+        )
 
 
 class ReceiveOrderSerializer(serializers.Serializer):

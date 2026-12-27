@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from audit.models import AuditLog
+from conftest import PASSWORD
 from core import update_signing, updates
 
 pytestmark = pytest.mark.django_db
@@ -146,11 +147,11 @@ def test_maj_verifie_telecharge_en_silence_puis_propose_le_redemarrage(
         client = login(super_admin, branch)
         with django_capture_on_commit_callbacks(execute=True):
             configured = client.post(
-                "/api/v1/updates/", {"action": "source", "source": f"{base}/manifest.json"}, format="json"
+                "/api/v1/updates/", {"action": "source", "source": f"{base}/manifest.json", "password": PASSWORD}, format="json"
             )
         assert configured.status_code == 200, configured.data
         assert configured.data["source"] == f"{base}/manifest.json"
-        assert configured.data["current_version"] == "1.1.0"
+        assert configured.data["current_version"] == "1.1.2"
 
         with django_capture_on_commit_callbacks(execute=True):
             checked = client.post("/api/v1/updates/", {"action": "check"}, format="json")
@@ -202,7 +203,7 @@ def test_un_installeur_avec_mauvaise_empreinte_est_refuse(
     try:
         client = login(super_admin, branch)
         with django_capture_on_commit_callbacks(execute=True):
-            client.post("/api/v1/updates/", {"action": "source", "source": f"{base}/manifest.json"}, format="json")
+            client.post("/api/v1/updates/", {"action": "source", "source": f"{base}/manifest.json", "password": PASSWORD}, format="json")
         with django_capture_on_commit_callbacks(execute=True):
             client.post("/api/v1/updates/", {"action": "check"}, format="json")
         with django_capture_on_commit_callbacks(execute=True):
@@ -210,7 +211,7 @@ def test_un_installeur_avec_mauvaise_empreinte_est_refuse(
         assert started.status_code == 200
         result = updates.wait_for_download(15)
         assert result["status"] == "error"
-        assert "SHA-256" in result["error"]
+        assert "empreinte de sécurité" in result["error"]
         assert result["ready_to_restart"] is False
         downloads = updates.updates_dir() / "telechargements"
         assert not list(downloads.glob("*.exe"))
@@ -229,7 +230,7 @@ def test_un_manifeste_non_signe_est_refuse(
     try:
         client = login(super_admin, branch)
         with django_capture_on_commit_callbacks(execute=True):
-            client.post("/api/v1/updates/", {"action": "source", "source": f"{base}/manifest.json"}, format="json")
+            client.post("/api/v1/updates/", {"action": "source", "source": f"{base}/manifest.json", "password": PASSWORD}, format="json")
         with django_capture_on_commit_callbacks(execute=True):
             checked = client.post("/api/v1/updates/", {"action": "check"}, format="json")
         assert checked.status_code == 400
@@ -251,7 +252,7 @@ def test_un_manifeste_avec_une_signature_invalide_est_refuse(
     try:
         client = login(super_admin, branch)
         with django_capture_on_commit_callbacks(execute=True):
-            client.post("/api/v1/updates/", {"action": "source", "source": f"{base}/manifest.json"}, format="json")
+            client.post("/api/v1/updates/", {"action": "source", "source": f"{base}/manifest.json", "password": PASSWORD}, format="json")
         with django_capture_on_commit_callbacks(execute=True):
             checked = client.post("/api/v1/updates/", {"action": "check"}, format="json")
         assert checked.status_code == 400
@@ -294,14 +295,48 @@ def test_un_caissier_ne_peut_ni_voir_ni_lancer_une_mise_a_jour(update_env, login
 
 
 def test_la_maj_sans_source_configuree_explique_ou_la_regler(update_env, login, manager, super_admin, branch):
+    # Installation neuve : l'adresse GitHub de l'éditeur est déjà préréglée.
+    assert updates.source() == updates.DEFAULT_SOURCE
+    assert updates.status()["source_configured"] is True
+
+    # Source retirée volontairement : la vérification explique où la régler.
+    updates.configure_source("")
     client = login(manager, branch)
     response = client.post("/api/v1/updates/", {"action": "check"}, format="json")
     assert response.status_code == 400
-    assert "manifeste" in response.data["detail"].lower()
+    assert "adresse de mise à jour" in response.data["detail"].lower()
 
     admin = login(super_admin, branch)
-    bad = admin.post("/api/v1/updates/", {"action": "source", "source": "pas-une-adresse"}, format="json")
+    bad = admin.post(
+        "/api/v1/updates/", {"action": "source", "source": "pas-une-adresse", "password": PASSWORD}, format="json"
+    )
     assert bad.status_code == 400
+
+
+def test_modifier_la_source_exige_le_mot_de_passe_du_compte(update_env, login, super_admin, branch):
+    admin = login(super_admin, branch)
+    initial = updates.source()
+
+    without = admin.post(
+        "/api/v1/updates/", {"action": "source", "source": "https://exemple.tld/manifest.json"}, format="json"
+    )
+    assert without.status_code == 403
+    assert "mot de passe" in without.data["detail"].lower()
+    wrong = admin.post(
+        "/api/v1/updates/",
+        {"action": "source", "source": "https://exemple.tld/manifest.json", "password": "mauvais"},
+        format="json",
+    )
+    assert wrong.status_code == 403
+    assert updates.source() == initial
+    assert not (updates.updates_dir() / "config.json").exists()
+
+    confirmed = admin.post("/api/v1/auth/confirm-password/", {"password": PASSWORD}, format="json")
+    assert confirmed.status_code == 200
+    assert confirmed.data == {"ok": True}
+    refused = admin.post("/api/v1/auth/confirm-password/", {"password": "mauvais"}, format="json")
+    assert refused.status_code == 400
+    assert "mot de passe" in refused.data["detail"].lower()
 
 
 def test_une_mise_a_jour_appliquee_ne_redemande_pas_de_redemarrer(update_env, monkeypatch):
@@ -337,7 +372,7 @@ def test_les_adresses_sortantes_dangereuses_sont_refusees(update_env, login, sup
         "https://user:motdepasse@exemple.com/manifest.json",
         "https://exemple.com/manifest.json\nX-Inject: 1",
     ):
-        response = admin.post("/api/v1/updates/", {"action": "source", "source": url}, format="json")
+        response = admin.post("/api/v1/updates/", {"action": "source", "source": url, "password": PASSWORD}, format="json")
         assert response.status_code == 400, url
 
     # Une adresse interne (métadonnées cloud, réseau privé) est refusée à la résolution.
@@ -367,3 +402,13 @@ def test_le_script_d_installation_abandonne_si_l_application_ne_se_ferme_pas(upd
     assert "100%%" in escaped
     with pytest.raises(updates.UpdateError):
         updates._batch_literal('C:\\a"b')
+
+
+def test_le_script_d_installation_libere_un_serveur_local_reste_apres_fermeture(update_env):
+    installer = updates.updates_dir() / "telechargements" / "NetPharmaPlus-Setup-1.1.2.exe"
+    installer.parent.mkdir(parents=True, exist_ok=True)
+    installer.write_bytes(b"MZ")
+    script = updates._helper_script(installer, "1.1.2")
+    assert "taskkill /F /IM netpharma-serveur.exe" in script
+    assert "if %COUNT% LSS 15 goto :attente_suite" in script
+    assert ":attente_suite" in script

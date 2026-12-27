@@ -2,6 +2,7 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from companies.models import BUSINESS_TYPE_CHOICES
+from core.branch_scope import get_allowed_branch_ids, get_allowed_company_ids
 from core.models import Currency, ExchangeRate, FiscalProfile, Notification, SystemSetting
 
 
@@ -60,16 +61,34 @@ class SystemSettingSerializer(serializers.ModelSerializer):
         return value
 
     def validate(self, attrs):
-        key = attrs.get("key") or (self.instance and self.instance.key)
-        company = attrs.get("company", self.instance.company if self.instance else None)
-        branch = attrs.get("branch", self.instance.branch if self.instance else None)
+        instance = self.instance
+        key = attrs.get("key") or (instance and instance.key)
+        company = attrs.get("company", instance.company if instance else None)
+        branch = attrs.get("branch", instance.branch if instance else None)
         qs = SystemSetting.objects.filter(key=key, company=company, branch=branch)
-        if self.instance:
-            qs = qs.exclude(pk=self.instance.pk)
+        if instance:
+            qs = qs.exclude(pk=instance.pk)
         if qs.exists():
             raise serializers.ValidationError("Ce paramètre existe déjà pour ce périmètre.")
         if branch and company and branch.company_id != company.id:
             raise serializers.ValidationError("La branche n'appartient pas à cette entreprise.")
+        request = self.context.get("request")
+        actor = getattr(request, "user", None)
+        if actor is not None and actor.is_authenticated and not actor.is_super_admin:
+            # Un réglage global (ni branche ni entreprise) est réservé au super-administrateur ;
+            # un réglage d'entreprise ou de branche doit rester dans le périmètre du compte.
+            if branch is not None:
+                if branch.id not in get_allowed_branch_ids(actor):
+                    raise serializers.ValidationError({"branch": "Cette branche est hors de votre périmètre."})
+            elif company is not None:
+                if company.id not in get_allowed_company_ids(actor):
+                    raise serializers.ValidationError({"company": "Cette entreprise est hors de votre périmètre."})
+            else:
+                raise serializers.ValidationError(
+                    {"company": "Un réglage global est réservé au super-administrateur."}
+                )
+            if company is not None and company.id not in get_allowed_company_ids(actor):
+                raise serializers.ValidationError({"company": "Cette entreprise est hors de votre périmètre."})
         return attrs
 
 

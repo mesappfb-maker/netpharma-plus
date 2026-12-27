@@ -136,6 +136,31 @@ def abbreviate_form(value) -> str:
     return FORM_ABBREVIATIONS.get(_key(cleaned), cleaned)
 
 
+def default_pharmacy_unit(form="", packaging="") -> str:
+    """Unité de base comptée en stock pour un médicament : la boîte, sauf présentation évidente."""
+    pack = _key(packaging)
+    for token, unit in (
+        ("AMPOULE", "ampoule"),
+        ("FLACON", "flacon"),
+        ("SACHET", "sachet"),
+        ("TUBE", "tube"),
+        ("PLAQUETTE", "plaquette"),
+        ("BOITE", "boite"),
+    ):
+        if token in pack:
+            return unit
+    key = _key(form)
+    if key.startswith("SUPPO"):
+        return "suppositoire"
+    if key.startswith("SACH"):
+        return "sachet"
+    if key.startswith(("GTT", "COLLYRE", "SOL OPHT", "SOL NAS", "SOL AUR")):
+        return "flacon"
+    if key.startswith(("CRM", "POM", "BAUME")):
+        return "tube"
+    return "boite"
+
+
 def canonical_form(value) -> str:
     """Forme complète de référence : « CPR PELL » redevient « Comprimé pelliculé ».
 

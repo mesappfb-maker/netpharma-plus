@@ -141,7 +141,7 @@ export function ProductDocumentsPanel({
           </p>
           <p className="mt-0.5 text-xs leading-relaxed text-slate-500">
             Notice, AMM, certificat, photo ou liste fournisseur : PDF, PNG ou JPEG, 10 Mo maximum par
-            fichier. Les documents sont enregistrés sur le serveur de la boutique et restent
+            fichier. Les documents sont enregistrés sur le poste principal de la boutique et restent
             consultables hors-ligne sur le réseau local. Aucune posologie ni indication n’est rédigée
             automatiquement : joignez uniquement des pièces validées.
           </p>
@@ -167,7 +167,7 @@ export function ProductDocumentsPanel({
         <div className="space-y-3 rounded-xl border border-slate-200 p-4 dark:border-white/10">
           <p className="text-xs font-bold uppercase tracking-wide text-slate-500">Ajouter une pièce au dossier</p>
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Fichier (PDF, PNG, JPEG)" required hint="10 Mo maximum. Le type réel du fichier est contrôlé par le serveur.">
+            <Field label="Fichier (PDF, PNG, JPEG)" required hint="10 Mo maximum. Le type réel du fichier est vérifié par l’application.">
               <input
                 key={pickKey}
                 type="file"
@@ -247,7 +247,7 @@ export function ProductDocumentsPanel({
             Supprimer définitivement « {deleteTarget.title} » du dossier de {product.name} ?
           </p>
           <p className="text-rose-600/90 dark:text-rose-300/80">
-            Le fichier est effacé du serveur ; l’opération est tracée dans le journal d’audit.
+            Le fichier est effacé du poste principal ; l’opération est tracée dans le journal d’audit.
           </p>
           {remove.error && <p className="font-semibold text-rose-700 dark:text-rose-300">{remove.error}</p>}
           <div className="flex flex-wrap gap-2">

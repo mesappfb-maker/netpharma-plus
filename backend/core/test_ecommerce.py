@@ -11,6 +11,7 @@ import pytest
 from django.utils import timezone
 from rest_framework import status
 
+from conftest import PASSWORD
 from cash import services as cash_services
 from cash.models import CashRegister
 from core import ecommerce
@@ -253,7 +254,7 @@ def test_api_ecommerce_masque_le_secret_et_reserve_les_settings(
 ):
     manager_client = login(manager, branch)
     assert manager_client.get("/api/v1/ecommerce/").status_code == 403
-    assert manager_client.post("/api/v1/ecommerce/", {"action": "configure"}, format="json").status_code == 403
+    assert manager_client.post("/api/v1/ecommerce/", {"action": "configure", "password": PASSWORD}, format="json").status_code == 403
     cashier_client = login(cashier, branch)
     assert cashier_client.get("/api/v1/ecommerce/").status_code == 403
 
@@ -266,14 +267,14 @@ def test_api_ecommerce_masque_le_secret_et_reserve_les_settings(
     # URL non HTTPS refusée (hors boucle locale) et secret trop court refusé.
     bad = admin.post(
         "/api/v1/ecommerce/",
-        {"action": "configure", "enabled": True, "url": "http://ecommerce.example.com/hook", "secret": SECRET},
+        {"action": "configure", "password": PASSWORD, "enabled": True, "url": "http://ecommerce.example.com/hook", "secret": SECRET},
         format="json",
     )
     assert bad.status_code == 400
     assert "https" in bad.data["detail"].lower()
     short = admin.post(
         "/api/v1/ecommerce/",
-        {"action": "configure", "enabled": True, "url": webhook["url"], "secret": "court"},
+        {"action": "configure", "password": PASSWORD, "enabled": True, "url": webhook["url"], "secret": "court"},
         format="json",
     )
     assert short.status_code == 400
@@ -281,7 +282,7 @@ def test_api_ecommerce_masque_le_secret_et_reserve_les_settings(
     with django_capture_on_commit_callbacks(execute=True):
         saved = admin.post(
             "/api/v1/ecommerce/",
-            {"action": "configure", "enabled": True, "url": webhook["url"], "secret": SECRET},
+            {"action": "configure", "password": PASSWORD, "enabled": True, "url": webhook["url"], "secret": SECRET},
             format="json",
         )
     assert saved.status_code == 200, saved.data
@@ -295,7 +296,7 @@ def test_api_ecommerce_masque_le_secret_et_reserve_les_settings(
     with django_capture_on_commit_callbacks(execute=True):
         kept = admin.post(
             "/api/v1/ecommerce/",
-            {"action": "configure", "enabled": True, "url": webhook["url"], "secret": ""},
+            {"action": "configure", "password": PASSWORD, "enabled": True, "url": webhook["url"], "secret": ""},
             format="json",
         )
     assert kept.status_code == 200
@@ -358,3 +359,23 @@ def test_le_thread_d_arriere_plan_livre_les_evenements(company, branch, variant,
     event = OutboundEvent.objects.get(event_type="sale.created")
     assert event.status == "delivered"
     assert len(webhook["received"]) == 1
+
+
+def test_modifier_la_synchronisation_ecommerce_exige_le_mot_de_passe(
+    no_thread, login, company, branch, super_admin, webhook
+):
+    admin = login(super_admin, branch)
+    without = admin.post(
+        "/api/v1/ecommerce/",
+        {"action": "configure", "enabled": True, "url": webhook["url"], "secret": SECRET},
+        format="json",
+    )
+    assert without.status_code == 403
+    assert "mot de passe" in without.data["detail"].lower()
+    wrong = admin.post(
+        "/api/v1/ecommerce/",
+        {"action": "configure", "enabled": True, "url": webhook["url"], "secret": SECRET, "password": "mauvais"},
+        format="json",
+    )
+    assert wrong.status_code == 403
+    assert not EcommerceEndpoint.objects.filter(company=company).exists()

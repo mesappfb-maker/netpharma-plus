@@ -2,6 +2,7 @@
 
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
+from django.db.models import Prefetch
 from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -22,7 +23,16 @@ from core.pagination import DefaultPagination
 from core.permissions import IsActiveUser, RolePermission, ScopedDataAccess, has_permission_code
 from sales import services
 from sales.filters import PaymentFilter, PendingBasketFilter, ProformaFilter, ReturnFilter, SaleFilter
-from sales.models import Payment, PendingBasket, Proforma, Promotion, Return, Sale
+from sales.models import (
+    DiscountApproval,
+    Payment,
+    PendingBasket,
+    Proforma,
+    Promotion,
+    Return,
+    Sale,
+    SaleLine,
+)
 from sales.receipts import (
     build_delivery_note,
     build_return_ticket,
@@ -52,15 +62,21 @@ class BranchSelectionMixin:
     def pick_branch(self, requested_id=None):
         request = self.request
         active = resolve_active_branch(request)
+        parsed_id = None
+        if requested_id not in (None, ""):
+            try:
+                parsed_id = int(requested_id)
+            except (TypeError, ValueError):
+                raise BusinessRuleViolation("Identifiant de branche invalide.")
         if active is not None:
-            if requested_id and int(requested_id) != active.id:
+            if parsed_id is not None and parsed_id != active.id:
                 raise BusinessRuleViolation(
                     "La branche demandée diffère de la branche active de votre session."
                 )
             return active
-        if not requested_id:
+        if parsed_id is None:
             raise BusinessRuleViolation("Aucune branche active : envoyez l'en-tête X-Branch-Id.")
-        branch = Branch.objects.filter(pk=int(requested_id), is_active=True).first()
+        branch = Branch.objects.filter(pk=parsed_id, is_active=True).first()
         if branch is None:
             raise PermissionDenied("Branche introuvable ou inactive.")
         if not request.user.is_super_admin and branch.id not in get_allowed_branch_ids(request.user):
@@ -70,7 +86,11 @@ class BranchSelectionMixin:
     def pick_scoped(self, model, object_id, branch, label):
         if object_id in (None, ""):
             return None
-        obj = model.objects.filter(pk=object_id).first()
+        try:
+            pk = int(object_id)
+        except (TypeError, ValueError):
+            raise BusinessRuleViolation(f"{label} demandé invalide.")
+        obj = model.objects.filter(pk=pk).first()
         if obj is None or obj.branch_id != branch.id:
             raise BusinessRuleViolation(f"{label} demandé incompatible avec la branche active.")
         return obj
@@ -82,7 +102,14 @@ class SaleViewSet(BranchSelectionMixin, ScopedQuerysetMixin, CSVExportMixin, vie
     required_permissions = {"GET": pc.SALE_VIEW, "*": pc.SALE_CREATE}
     queryset = (
         Sale.objects.select_related("branch", "company", "customer", "cashier", "register", "session")
-        .prefetch_related("lines", "payments", "approvals")
+        .prefetch_related(
+            Prefetch("lines", queryset=SaleLine.objects.select_related("promotion")),
+            Prefetch(
+                "payments",
+                queryset=Payment.objects.select_related("currency", "change_currency"),
+            ),
+            Prefetch("approvals", queryset=DiscountApproval.objects.select_related("approver")),
+        )
         .order_by("-occurred_at", "-id")
     )
     filterset_class = SaleFilter
@@ -118,37 +145,67 @@ class SaleViewSet(BranchSelectionMixin, ScopedQuerysetMixin, CSVExportMixin, vie
         customer = self.pick_scoped_customer(data.get("customer"), branch)
         register = self.pick_scoped(_register_model(), data.get("register"), branch, "Tiroir de caisse")
         session = self.pick_scoped(_session_model(), data.get("session"), branch, "Séance de caisse")
+        idempotency_key = (data.get("idempotency_key") or "").strip() or None
+        basket_id = data.get("basket")
+        proforma_id = data.get("proforma")
 
-        sale, created = services.create_sale(
-            branch=branch,
-            cashier=request.user,
-            lines=[dict(line) for line in data["lines"]],
-            payments=[dict(payment) for payment in data["payments"]],
-            customer=customer,
-            register=register,
-            session=session,
-            notes=data.get("notes", ""),
-            idempotency_key=(data.get("idempotency_key") or "").strip() or None,
-            client_reference=data.get("client_reference", ""),
-            points_redeemed=data.get("points_redeemed", 0),
-            occurred_at=data.get("occurred_at"),
-            source=data.get("source", "online"),
-            discount_approval=data.get("discount_approval"),
-            verification_token=data.get("verification_token"),
-            request=request,
-        )
-        basket_id = request.data.get("basket")
-        if basket_id:
-            basket = PendingBasket.objects.filter(pk=basket_id, branch=branch).first()
-            if basket is None:
-                raise BusinessRuleViolation("Panier en attente introuvable pour cette branche.")
-            services.convert_basket(basket, sale, request.user, request=request)
-        proforma_id = request.data.get("proforma")
-        if proforma_id:
-            proforma = Proforma.objects.filter(pk=proforma_id, branch=branch).first()
-            if proforma is None:
-                raise BusinessRuleViolation("Proforma introuvable pour cette branche.")
-            services.convert_proforma(proforma, sale, request.user, request=request)
+        # L'encaissement, la conversion du panier et celle du proforma forment une seule
+        # transaction : si la conversion échoue, aucune vente orpheline ne reste en base.
+        with transaction.atomic():
+            basket = None
+            if basket_id is not None:
+                basket = PendingBasket.objects.select_for_update().filter(pk=basket_id, branch=branch).first()
+                if basket is None:
+                    raise BusinessRuleViolation("Panier en attente introuvable pour cette branche.")
+                if basket.status == PendingBasket.Status.DISCARDED:
+                    raise BusinessRuleViolation("Ce panier a été abandonné : il ne peut plus être encaissé.")
+                if basket.status == PendingBasket.Status.CONVERTED:
+                    replay = bool(
+                        idempotency_key
+                        and basket.sale_id
+                        and Sale.objects.filter(pk=basket.sale_id, idempotency_key=idempotency_key).exists()
+                    )
+                    if not replay:
+                        raise BusinessRuleViolation("Ce panier a déjà été converti en vente.")
+            proforma = None
+            if proforma_id is not None:
+                proforma = Proforma.objects.select_for_update().filter(pk=proforma_id, branch=branch).first()
+                if proforma is None:
+                    raise BusinessRuleViolation("Proforma introuvable pour cette branche.")
+                if proforma.status == Proforma.Status.CANCELLED:
+                    raise BusinessRuleViolation("Ce proforma a été annulé : il ne peut plus être encaissé.")
+                if proforma.status == Proforma.Status.CONVERTED:
+                    replay = bool(
+                        idempotency_key
+                        and proforma.sale_id
+                        and Sale.objects.filter(pk=proforma.sale_id, idempotency_key=idempotency_key).exists()
+                    )
+                    if not replay:
+                        raise BusinessRuleViolation("Ce proforma a déjà été converti en facture.")
+
+            sale, created = services.create_sale(
+                branch=branch,
+                cashier=request.user,
+                lines=[dict(line) for line in data["lines"]],
+                payments=[dict(payment) for payment in data["payments"]],
+                customer=customer,
+                register=register,
+                session=session,
+                notes=data.get("notes", ""),
+                idempotency_key=idempotency_key,
+                client_reference=data.get("client_reference", ""),
+                points_redeemed=data.get("points_redeemed", 0),
+                occurred_at=data.get("occurred_at"),
+                source=data.get("source", "online"),
+                discount_approval=data.get("discount_approval"),
+                verification_token=data.get("verification_token"),
+                request=request,
+            )
+            if created:
+                if basket is not None:
+                    services.convert_basket(basket, sale, request.user, request=request)
+                if proforma is not None:
+                    services.convert_proforma(proforma, sale, request.user, request=request)
 
         output = SaleSerializer(sale, context={"request": request}).data
         return Response(output, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
@@ -345,14 +402,25 @@ class PendingBasketViewSet(BranchSelectionMixin, AuditedModelMixin, ScopedQuerys
             )
 
     def perform_update(self, serializer):
-        from django.db import transaction
-
-        branch = serializer.instance.branch
-        customer_id = self.request.data.get("customer", serializer.instance.customer_id)
+        branch = serializer.validated_data.get("branch") or serializer.instance.branch
+        register_value = (
+            self.request.data.get("register") if "register" in self.request.data else serializer.instance.register_id
+        )
         with transaction.atomic():
+            locked = PendingBasket.objects.select_for_update().get(pk=serializer.instance.pk)
+            if locked.status != PendingBasket.Status.OPEN:
+                raise BusinessRuleViolation("Seul un panier en attente peut être modifié.")
+            customer_id = (
+                self.request.data.get("customer") if "customer" in self.request.data else locked.customer_id
+            )
+            register = self.pick_scoped(_register_model(), register_value, branch, "Tiroir")
+            lines = serializer.validated_data.get("lines", locked.lines)
             serializer.save(
+                branch=branch,
+                company=branch.company,
+                register=register,
                 customer=self.pick_customer(customer_id, branch),
-                total_preview=self.preview_total(branch, serializer.validated_data.get("lines", serializer.instance.lines)),
+                total_preview=self.preview_total(branch, lines),
             )
 
     def pick_customer(self, customer_id, branch):
@@ -360,32 +428,52 @@ class PendingBasketViewSet(BranchSelectionMixin, AuditedModelMixin, ScopedQuerys
             return None
         from customers.models import Customer
 
-        return Customer.objects.filter(pk=customer_id, company_id=branch.company_id).first()
+        try:
+            pk = int(customer_id)
+        except (TypeError, ValueError):
+            raise BusinessRuleViolation("Client invalide.")
+        customer = Customer.objects.filter(pk=pk, company_id=branch.company_id).first()
+        if customer is None:
+            raise BusinessRuleViolation("Client introuvable dans votre entreprise.")
+        return customer
 
     def preview_total(self, branch, lines):
         """Catalogue prices only: the POS preview is indicative, the checkout recomputes everything."""
-        from decimal import Decimal
+        from decimal import Decimal, InvalidOperation
 
         from products.models import ProductVariant
 
+        if not isinstance(lines, list):
+            raise BusinessRuleViolation("Le panier doit contenir une liste de lignes.")
         total = Decimal("0")
         for row in lines:
-            variant = ProductVariant.objects.filter(pk=row["variant"], company_id=branch.company_id).first()
+            if not isinstance(row, dict):
+                raise BusinessRuleViolation("Chaque ligne du panier doit être un objet.")
+            try:
+                variant_id = int(row["variant"])
+                quantity = Decimal(str(row["quantity"]))
+            except (KeyError, TypeError, ValueError, InvalidOperation):
+                raise BusinessRuleViolation("Chaque ligne du panier exige une variante et une quantité.")
+            if not quantity.is_finite() or quantity <= 0:
+                raise BusinessRuleViolation("La quantité d'une ligne du panier doit être strictement positive.")
+            variant = ProductVariant.objects.filter(pk=variant_id, company_id=branch.company_id).first()
             if variant is None:
                 raise BusinessRuleViolation("Une variante du panier est introuvable dans votre entreprise.")
-            total += quantize_money(variant.price) * Decimal(str(row["quantity"]))
+            total += quantize_money(variant.price) * quantity
         return quantize_money(total)
 
     @action(detail=True, methods=["post"], url_path="take")
     def take(self, request, pk=None):
         """A cashier claims the parked cart so two registers do not sell it twice."""
         basket = self.get_object()
-        if basket.status != PendingBasket.Status.OPEN:
-            raise BusinessRuleViolation(f"Le panier {basket.label} n'est plus disponible.")
-        if basket.held_by_id not in (None, request.user.id):
-            raise BusinessRuleViolation(f"Le panier {basket.label} est déjà en cours chez un autre caissier.")
-        basket.held_by = request.user
-        basket.save(update_fields=["held_by", "updated_at"])
+        with transaction.atomic():
+            basket = PendingBasket.objects.select_for_update().get(pk=basket.pk)
+            if basket.status != PendingBasket.Status.OPEN:
+                raise BusinessRuleViolation(f"Le panier {basket.label} n'est plus disponible.")
+            if basket.held_by_id not in (None, request.user.id):
+                raise BusinessRuleViolation(f"Le panier {basket.label} est déjà en cours chez un autre caissier.")
+            basket.held_by = request.user
+            basket.save(update_fields=["held_by", "updated_at"])
         return Response(self.get_serializer(basket).data)
 
     def perform_destroy(self, instance):
@@ -438,14 +526,46 @@ class ProformaViewSet(BranchSelectionMixin, AuditedModelMixin, ScopedQuerysetMix
         )
         return proforma
 
+    def perform_update(self, serializer):
+        if serializer.instance.status != Proforma.Status.OPEN:
+            raise BusinessRuleViolation("Seul un proforma en cours peut être modifié.")
+        data = serializer.validated_data
+        with transaction.atomic():
+            locked = Proforma.objects.select_for_update().get(pk=serializer.instance.pk)
+            if locked.status != Proforma.Status.OPEN:
+                raise BusinessRuleViolation("Seul un proforma en cours peut être modifié.")
+            branch = data.get("branch") or locked.branch
+            raw_lines = data["lines"] if "lines" in data else locked.lines
+            lines, total = services.build_proforma_lines(branch, raw_lines)
+            customer_id = self.request.data.get("customer") if "customer" in self.request.data else locked.customer_id
+            register_id = self.request.data.get("register") if "register" in self.request.data else locked.register_id
+            register = self.pick_scoped(_register_model(), register_id, branch, "Tiroir")
+            serializer.save(
+                branch=branch,
+                company=branch.company,
+                register=register,
+                customer=self._pick_customer(customer_id, branch),
+                lines=lines,
+                total=total,
+            )
+
     def _pick_customer(self, customer_id, branch):
         if customer_id in (None, ""):
             return None
         from customers.models import Customer
 
-        return Customer.objects.filter(pk=customer_id, company_id=branch.company_id).first()
+        try:
+            pk = int(customer_id)
+        except (TypeError, ValueError):
+            raise BusinessRuleViolation("Client invalide.")
+        customer = Customer.objects.filter(pk=pk, company_id=branch.company_id).first()
+        if customer is None:
+            raise BusinessRuleViolation("Client introuvable dans votre entreprise.")
+        return customer
 
     def perform_destroy(self, instance):
+        if instance.status == Proforma.Status.CONVERTED:
+            raise BusinessRuleViolation("Un proforma converti en facture ne peut pas être supprimé.")
         if instance.status == Proforma.Status.OPEN:
             services.cancel_proforma(instance, self.request.user, request=self.request)
 

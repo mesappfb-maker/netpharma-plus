@@ -20,6 +20,11 @@ from core import local_paths
 
 KEY_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
 MAX_BYTES = 200_000
+# Le journal est sur le disque du serveur : sans plafond global, un poste compromis ou une file
+# qui ne se vide jamais remplirait le disque de la pharmacie. Au-delà, on refuse les nouvelles
+# écritures tant que le gérant n'a pas fait valider ou purger la file.
+MAX_ENTRIES = 2000
+MAX_TOTAL_BYTES = 100 * 1024 * 1024
 
 
 def _file(key: str) -> Path:
@@ -42,10 +47,23 @@ def write(entry: dict) -> dict:
         "written_at": timezone.localtime().isoformat(),
     }
     payload = json.dumps(record, ensure_ascii=False)
-    if len(payload.encode()) > MAX_BYTES:
+    raw = payload.encode()
+    if len(raw) > MAX_BYTES:
         raise ValueError("Écriture trop volumineuse pour le journal.")
     # Écriture atomique : un arrêt brutal ne doit jamais laisser un JSON tronqué qui
     # ferait passer la vente hors-ligne pour corrompue au redémarrage.
+    # Un même identifiant de clé ne doit jamais écraser l'écriture en attente d'une autre
+    # branche : la file est un secours après nettoyage du navigateur, la perdre serait une
+    # perte de vente hors-ligne.
+    existing = read(key)
+    if existing is not None and existing.get("branch_id") != record["branch_id"]:
+        raise ValueError("Cette clé d'écriture est déjà utilisée par une autre branche.")
+    if existing is None and (
+        pending_count() >= MAX_ENTRIES or used_bytes() + len(raw) > MAX_TOTAL_BYTES
+    ):
+        raise ValueError(
+            "Journal hors-ligne plein : faites valider les écritures en attente avant de continuer."
+        )
     target_dir = path.parent
     fd, tmp_name = tempfile.mkstemp(prefix=f".{key}.", suffix=".tmp", dir=str(target_dir))
     try:
@@ -108,3 +126,13 @@ def listing(branch_ids: set[int] | None = None) -> list[dict]:
 
 def pending_count() -> int:
     return len(list(local_paths.outbox_dir().glob("*.json")))
+
+
+def used_bytes() -> int:
+    total = 0
+    for path in local_paths.outbox_dir().glob("*.json"):
+        try:
+            total += path.stat().st_size
+        except OSError:
+            continue
+    return total

@@ -17,7 +17,7 @@ type Errors = {
  *
  * Le frontend utilise un HashRouter : le lien doit donc ressembler à
  * `/#/reset-password?token=…` et non `/reset-password?token=…`, sinon React ne voit jamais
- * la route et le jeton est perdu.
+ * la route et le code du lien est perdu.
  */
 export default function ResetPassword() {
   const [params] = useSearchParams()
@@ -33,7 +33,7 @@ export default function ResetPassword() {
   async function submit(e: React.FormEvent) {
     e.preventDefault()
     const next: Errors = {}
-    if (!token) next.token = 'Lien incomplet : le jeton de réinitialisation est absent.'
+    if (!token) next.token = 'Le lien de réinitialisation est incomplet.'
     if (password.length < 10) next.password = '10 caractères minimum.'
     if (confirm !== password) next.confirm = 'Les deux mots de passe ne correspondent pas.'
     setErrors(next)

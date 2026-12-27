@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # Restauration d'une sauvegarde PostgreSQL (script monté dans le conteneur `db`).
 #
 #   1. Arrêter l'API et le worker (plus aucune écriture) :

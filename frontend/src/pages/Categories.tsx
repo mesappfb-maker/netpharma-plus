@@ -27,6 +27,7 @@ import {
 } from '../components/ui'
 import type { Column } from '../components/ui'
 import { useApp } from '../components/AppShell'
+import { ApiError, apiFailure } from '../api/client'
 import { products } from '../api/resources'
 import type { Category } from '../api/types'
 import { useAsync, useMutation } from '../api/useAsync'
@@ -333,7 +334,12 @@ function CategoryModal({
 
   const parents = categories.filter((item) => item.id !== category?.id && item.parent === null)
 
-  function submit() {
+  function clearFieldError(key: string) {
+    setFieldErrors((prev) => ({ ...prev, [key]: '' }))
+    setLocalError('')
+  }
+
+  async function submit() {
     if (draft.name.trim().length < 2) {
       setLocalError('Le nom du rayon est trop court.')
       return
@@ -345,8 +351,8 @@ function CategoryModal({
     }
     setLocalError('')
     setFieldErrors({})
-    void save
-      .run({
+    try {
+      await save.runOrThrow({
         company: branch?.company,
         name: draft.name.trim(),
         code: draft.code.trim().toUpperCase(),
@@ -356,9 +362,10 @@ function CategoryModal({
         sort_order: Number(draft.sort_order) || 0,
         allow_negative_stock: draft.allow_negative_stock,
       })
-      .then((ok) => {
-        if (!ok) setLocalError(save.error ?? 'La caisse a refusé ce rayon.')
-      })
+    } catch (cause) {
+      setFieldErrors(cause instanceof ApiError ? cause.fieldErrors : {})
+      setLocalError(apiFailure(cause))
+    }
   }
 
   return (
@@ -381,13 +388,13 @@ function CategoryModal({
       <div className="space-y-4">
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Nom du rayon" required error={fieldErrors.name}>
-            <Input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="Boissons" />
+            <Input value={draft.name} onChange={(e) => { setDraft({ ...draft, name: e.target.value }); clearFieldError('name') }} placeholder="Boissons" />
           </Field>
           <Field label="Code" hint="Court, pour les écrans étroits de la caisse." error={fieldErrors.code}>
-            <Input value={draft.code} onChange={(e) => setDraft({ ...draft, code: e.target.value })} placeholder="BOI" />
+            <Input value={draft.code} onChange={(e) => { setDraft({ ...draft, code: e.target.value }); clearFieldError('code') }} placeholder="BOI" />
           </Field>
           <Field label="Rattaché à" hint="Vide = rayon principal. Un sous-rayon hérite de la famille en caisse." error={fieldErrors.parent}>
-            <Select value={draft.parent} onChange={(e) => setDraft({ ...draft, parent: e.target.value })}>
+            <Select value={draft.parent} onChange={(e) => { setDraft({ ...draft, parent: e.target.value }); clearFieldError('parent') }}>
               <option value="">— rayon principal —</option>
               {parents.map((item) => (
                 <option key={item.id} value={item.id}>
@@ -441,7 +448,7 @@ function CategoryModal({
         </div>
 
         {localError && (
-          <p className="shake rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+          <p className="shake whitespace-pre-line rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
             {localError}
           </p>
         )}

@@ -6,7 +6,7 @@ from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError
 from django.http import Http404
 from rest_framework import status
-from rest_framework.exceptions import APIException, ValidationError
+from rest_framework.exceptions import APIException, Throttled, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import exception_handler
 
@@ -34,7 +34,7 @@ class ExportUnavailable(APIException):
 
     status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
     default_detail = (
-        "L’impression du rapport n’est pas disponible sur ce poste. Relancez le serveur de la caisse ; "
+        "L’impression du rapport n’est pas disponible sur ce poste. Relancez l’application de la caisse ; "
         "si le message revient, signalez-le au support en précisant que l’export des rapports échoue."
     )
     default_code = "export_unavailable"
@@ -67,16 +67,26 @@ def api_exception_handler(exc, context):
     elif isinstance(exc, IntegrityError):
         code, message, http = "conflict", "Ces données entrent en conflit avec un enregistrement existant.", 409
     elif isinstance(exc, ValidationError):
-        return Response(
+        response = Response(
             {"error": {"code": "validation_error", "message": "Données invalides.", "details": _flatten(exc.detail)}},
             status=status.HTTP_422_UNPROCESSABLE_ENTITY,
         )
+        return response
     elif isinstance(exc, APIException):
         code = getattr(exc, "default_code", "api_error")
         message = str(exc.detail) if not isinstance(exc.detail, dict) else "Requête invalide."
         http = exc.status_code
     else:
         logger.exception("Unhandled error", exc_info=exc)
-        code, message, http = "server_error", "Erreur interne du serveur.", status.HTTP_500_INTERNAL_SERVER_ERROR
+        code, message, http = "server_error", "Erreur interne de l'application.", status.HTTP_500_INTERNAL_SERVER_ERROR
 
-    return Response({"error": {"code": code, "message": message, "details": _flatten(message)}}, status=http)
+    response = Response({"error": {"code": code, "message": message, "details": _flatten(message)}}, status=http)
+    # Un client qui reçoit 429 doit savoir quand réessayer : sans Retry-After il retente en
+    # boucle (la caisse attend ce délai avant de rejouer ses identifiants ou sa file).
+    if isinstance(exc, Throttled):
+        try:
+            wait = int(exc.wait)
+        except (TypeError, ValueError):
+            wait = 60
+        response["Retry-After"] = str(max(1, wait))
+    return response

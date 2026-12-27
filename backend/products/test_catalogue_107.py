@@ -251,9 +251,9 @@ def _product_payload(company, category, vat, currency, **overrides):
 
 
 def test_api_produit_range_le_nom_en_majuscules_et_refuse_les_doublons(
-    login, manager, branch, company, category, vat, currency
+    login, super_admin, branch, company, category, vat, currency
 ):
-    client = login(manager, branch)
+    client = login(super_admin, branch)
     created = client.post(
         "/api/v1/products/",
         _product_payload(
@@ -465,3 +465,62 @@ def test_la_fiche_produit_est_un_pdf_imprimable_meme_sans_document(login, manage
     assert response.content.startswith(b"%PDF-")
     assert "attachment" in response["Content-Disposition"]
     assert len(response.content) > 1200
+
+
+def test_catalogue_reference_tri_alphabetique_et_filtre_par_lettre(login, manager, branch):
+    from products.reference_catalog import catalog_letter_key, catalog_sort_key
+
+    client = login(manager, branch)
+    ascending = client.get("/api/v1/reference-catalog/", {"page_size": 100})
+    assert ascending.status_code == status.HTTP_200_OK, ascending.data
+    assert ascending.data["filters"]["sort"] == "name"
+    names = [normalize_catalog_name(row["name"]) for row in ascending.data["results"]]
+    assert names == sorted(names), names[:10]
+    assert ascending.data["pagination"]["pages"] > 1
+    assert ascending.data["counts"]["letters"]["A"] > 0
+    assert ascending.data["counts"]["letters"]["#"] == 22
+
+    descending = client.get("/api/v1/reference-catalog/", {"sort": "-name", "page_size": 50})
+    assert descending.status_code == status.HTTP_200_OK
+    down_names = [normalize_catalog_name(row["name"]) for row in descending.data["results"]]
+    assert down_names == sorted(down_names, reverse=True)
+
+    letter = client.get("/api/v1/reference-catalog/", {"letter": "b", "page_size": 100})
+    assert letter.status_code == status.HTTP_200_OK
+    assert letter.data["results"], "la lettre B doit contenir des références"
+    assert all(catalog_letter_key(row) == "B" for row in letter.data["results"])
+    assert letter.data["counts"]["filtered"] == letter.data["counts"]["letters"]["B"]
+
+    digits = client.get("/api/v1/reference-catalog/", {"letter": "#", "page_size": 100})
+    assert digits.status_code == status.HTTP_200_OK
+    assert digits.data["counts"]["filtered"] == 22
+    assert all(catalog_letter_key(row) == "#" for row in digits.data["results"])
+
+    source_order = client.get("/api/v1/reference-catalog/", {"sort": "ref", "page_size": 20})
+    assert source_order.status_code == status.HTTP_200_OK
+    assert [row["id"] for row in source_order.data["results"]][:2] == ["REF-00001", "REF-00002"]
+
+    for bad_params in ({"letter": "AB"}, {"letter": "?"}, {"sort": "prix"}):
+        refused = client.get("/api/v1/reference-catalog/", bad_params)
+        assert refused.status_code == status.HTTP_400_BAD_REQUEST, refused.data
+
+    preview = client.post(
+        "/api/v1/reference-catalog/",
+        {"all": True, "letter": "Z", "dry_run": True},
+        format="json",
+    )
+    assert preview.status_code == status.HTTP_200_OK, preview.data
+    assert preview.data["summary"]["selected"] == letter_expected_count("Z")
+    assert Product.objects.count() == 0
+
+
+def normalize_catalog_name(value):
+    from products.reference_catalog import normalize_text
+
+    return normalize_text(value)
+
+
+def letter_expected_count(letter):
+    from products.reference_catalog import catalog_letter_key, catalog_products
+
+    return sum(1 for item in catalog_products() if catalog_letter_key(item) == letter)

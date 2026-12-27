@@ -12,6 +12,21 @@ from core.base_models import ArchivableModel, TimeStampedModel
 
 ean_validator = RegexValidator(r"^[0-9A-Za-z\-]{4,64}$", "Code-barres invalide.")
 
+PHARMACY_UNIT_CHOICES = [
+    ("boite", "Boîte"),
+    ("comprime", "Comprimé"),
+    ("gelule", "Gélule"),
+    ("plaquette", "Plaquette"),
+    ("ampoule", "Ampoule"),
+    ("flacon", "Flacon"),
+    ("sachet", "Sachet"),
+    ("tube", "Tube"),
+    ("suppositoire", "Suppositoire"),
+    ("goutte", "Goutte"),
+    ("seringue", "Seringue"),
+    ("colis", "Colis"),
+]
+
 UNIT_CHOICES = [
     ("unit", "Unité"),
     ("pc", "Pièce"),
@@ -27,6 +42,7 @@ UNIT_CHOICES = [
     ("botte", "Botte"),
     ("douzaine", "Douzaine"),
     ("plateau", "Plateau"),
+    *PHARMACY_UNIT_CHOICES,
 ]
 
 
@@ -114,7 +130,7 @@ class Product(ArchivableModel, TimeStampedModel):
     description = models.TextField(blank=True)
     brand = models.CharField(max_length=80, blank=True, db_index=True)
     type = models.CharField(max_length=16, choices=Type.choices, default=Type.SIMPLE)
-    base_unit = models.CharField(max_length=8, choices=UNIT_CHOICES, default="unit")
+    base_unit = models.CharField(max_length=16, choices=UNIT_CHOICES, default="unit")
     tax = models.ForeignKey(
         "core.TaxTemplate", null=True, blank=True, on_delete=models.SET_NULL, related_name="products"
     )
@@ -123,7 +139,11 @@ class Product(ArchivableModel, TimeStampedModel):
     has_lots = models.BooleanField(default=False)
     has_expiry = models.BooleanField(default=False)
     min_stock = models.DecimalField(
-        max_digits=12, decimal_places=3, default=Decimal("0"), help_text="Seuil d'alerte de stock bas."
+        max_digits=12,
+        decimal_places=3,
+        default=Decimal("0"),
+        validators=[MinValueValidator(Decimal("0"))],
+        help_text="Seuil d'alerte de stock bas.",
     )
     cost_price = models.DecimalField(
         max_digits=12, decimal_places=2, default=Decimal("0"), validators=[MinValueValidator(Decimal("0"))]
@@ -225,7 +245,9 @@ class ProductVariant(ArchivableModel, TimeStampedModel):
     )
     unit_weight = models.DecimalField(max_digits=10, decimal_places=3, null=True, blank=True)
     is_default = models.BooleanField(default=False, help_text="Variante créée automatiquement si aucune autre.")
-    min_stock = models.DecimalField(max_digits=12, decimal_places=3, default=Decimal("0"))
+    min_stock = models.DecimalField(
+        max_digits=12, decimal_places=3, default=Decimal("0"), validators=[MinValueValidator(Decimal("0"))]
+    )
     max_stock = models.DecimalField(max_digits=12, decimal_places=3, default=Decimal("0"))
     image_urls = models.JSONField(default=list, blank=True)
 

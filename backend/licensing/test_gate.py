@@ -146,3 +146,33 @@ def test_la_reprise_ne_vaut_pas_pour_un_navigateur(license_obj):
     services.activate(key=license_obj.key, fingerprint="web:11111111-2222-3333-4444-555555555555")
     with pytest.raises(LicenseRefused):
         services.resume(fingerprint="web:11111111-2222-3333-4444-555555555555")
+
+
+def test_les_medias_exigent_le_jeton_de_licence(api, token, settings):
+    """Une image n'étant pas appelée par fetch, elle ne porte pas d'en-tête : jeton en `?t=`."""
+    # La route /media/ est liée à settings.MEDIA_ROOT au chargement des URLs : on écrit dans le
+    # dossier de test configuré par le profil (déjà isolé du dossier media de production).
+    from pathlib import Path
+
+    media_root = Path(settings.MEDIA_ROOT)
+    logo = media_root / "logo-test-licence.png"
+    logo.write_bytes(b"\x89PNG\r\n\x1a\nimage-test")
+    try:
+        assert api.get("/media/logo-test-licence.png").status_code == 403
+        assert api.get("/media/logo-test-licence.png?t=jeton-invalide").status_code == 403
+        assert api.get("/media/logo-test-licence.png?t=").status_code == 403
+
+        ok = api.get(f"/media/logo-test-licence.png?t={token}")
+        assert ok.status_code == 200, ok.content
+        payload = b"".join(ok.streaming_content) if getattr(ok, "streaming", False) else ok.content
+        assert payload.endswith(b"image-test")
+
+        # Le même jeton reste refusé sur l'API s'il n'est pas dans l'en-tête prévu.
+        assert api.get(f"/api/v1/products/?t={token}").status_code == 403
+        # Une licence révoquée coupe aussi les médias.
+        from licensing.models import Activation
+
+        Activation.objects.update(deactivated_at=timezone.now())
+        assert api.get(f"/media/logo-test-licence.png?t={token}").status_code == 403
+    finally:
+        logo.unlink(missing_ok=True)

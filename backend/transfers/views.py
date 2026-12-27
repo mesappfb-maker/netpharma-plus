@@ -2,13 +2,15 @@
 
 from decimal import Decimal, InvalidOperation
 
-from django.db.models import Prefetch
+from django.db.models import Prefetch, Q
 from rest_framework import viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 
 from core import permission_codes as pc
+from core.branch_scope import get_allowed_branch_ids
 from core.exceptions import BusinessRuleViolation
 from core.mixins import AuditedModelMixin, CSVExportMixin, ScopedQuerysetMixin
 from core.pagination import DefaultPagination
@@ -40,14 +42,30 @@ class StockTransferViewSet(
     audit_model_label = "StockTransfer"
     scope_field = "company_id"
 
+    def get_queryset(self):
+        qs = super().get_queryset()
+        user = self.request.user
+        if user.is_super_admin:
+            return qs
+        allowed = get_allowed_branch_ids(user)
+        return qs.filter(Q(source_branch_id__in=allowed) | Q(target_branch_id__in=allowed))
+
+    def _require_branch_side(self, transfer, branch_id):
+        user = self.request.user
+        if not user.is_super_admin and branch_id not in get_allowed_branch_ids(user):
+            raise PermissionDenied("Ce transfert concerne une autre branche : action hors de votre périmètre.")
+
     @action(detail=True, methods=["post"], url_path="dispatch")
     def do_dispatch(self, request, pk=None):
-        transfer = services.dispatch_transfer(self.get_object(), request.user, request=request)
+        obj = self.get_object()
+        self._require_branch_side(obj, obj.source_branch_id)
+        transfer = services.dispatch_transfer(obj, request.user, request=request)
         return Response(self.get_serializer(transfer).data)
 
     @action(detail=True, methods=["post"])
     def receive(self, request, pk=None):
         transfer = self.get_object()
+        self._require_branch_side(transfer, transfer.target_branch_id)
         received_map, reasons_map = self._parse_received_map(request, transfer)
         transfer = services.receive_transfer(
             transfer, request.user, received_map, request=request, reasons_map=reasons_map
@@ -56,10 +74,13 @@ class StockTransferViewSet(
 
     @action(detail=True, methods=["post"])
     def cancel(self, request, pk=None):
-        transfer = services.cancel_transfer(self.get_object(), request.user, request=request)
+        obj = self.get_object()
+        self._require_branch_side(obj, obj.source_branch_id)
+        transfer = services.cancel_transfer(obj, request.user, request=request)
         return Response(self.get_serializer(transfer).data)
 
     def perform_destroy(self, instance):
+        self._require_branch_side(instance, instance.source_branch_id)
         services.cancel_transfer(instance, self.request.user, request=self.request)
 
     def _parse_received_map(self, request, transfer):

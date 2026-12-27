@@ -302,6 +302,18 @@ body {
   }
 }
 
+/* Zoom des listes piloté par les boutons + / − en bas à droite : ne touche que les tableaux
+   de données à l'écran (documents imprimables et impression exclus). */
+:root {
+  --list-zoom: 1;
+}
+@media screen {
+  #root table:not(.no-list-zoom),
+  #root [data-list-zoom] {
+    zoom: var(--list-zoom, 1);
+  }
+}
+
 /* Impression des factures : #root est masqué, seul le portail #print-root (monté sur <body>) est imprimé. */
 
 @media print {

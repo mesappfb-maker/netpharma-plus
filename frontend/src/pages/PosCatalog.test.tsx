@@ -67,7 +67,7 @@ describe('catalogue caisse · recherche et rendu', () => {
 
   it('filtre par nom et par SKU sans perdre la saisie, puis revient en effaçant', async () => {
     const { container } = renderCatalog()
-    const search = screen.getByPlaceholderText('Rechercher un produit, un SKU, un code-barres…')
+    const search = screen.getByPlaceholderText('Rechercher produit, SKU, code-barres…')
 
     fireEvent.change(search, { target: { value: 'amoxicilline' } })
     await waitFor(() => {
@@ -180,7 +180,7 @@ describe('catalogue caisse · recherche et rendu', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Équivalents' }))
     expect(onEquivalents).toHaveBeenCalledTimes(1)
 
-    fireEvent.change(screen.getByPlaceholderText('Rechercher un produit, un SKU, un code-barres…'), {
+    fireEvent.change(screen.getByPlaceholderText('Rechercher produit, SKU, code-barres…'), {
       target: { value: 'introuvable-xyz' },
     })
     await waitFor(() => expect(screen.getByText('Aucun produit trouvé')).toBeInTheDocument())

@@ -15,7 +15,10 @@ from .base import BASE_DIR, MIDDLEWARE, env
 DATA_DIR = local_paths.ensure_dirs()["root"]
 EDITION = "local"
 # Le poste du client n'ouvre son API qu'à un client portant un jeton de licence valide.
-LICENSE_GATE_ENABLED = env.bool("LICENSE_GATE_ENABLED", default=True)
+# Le verrou n'est désactivable que sur un poste de développement explicite : une variable
+# d'environnement posée par un attaquant local ne doit pas ouvrir l'API.
+_DEV_MODE = env.bool("NETPHARMA_DEV", default=False)
+LICENSE_GATE_ENABLED = env.bool("LICENSE_GATE_ENABLED", default=True) if _DEV_MODE else True
 
 DEBUG = False
 # Le poste écoute sur le réseau local : les caisses l'adressent en IP, pas en nom. On énumère
@@ -47,7 +50,17 @@ SECRET_KEY = env("DJANGO_SECRET_KEY", default=_key_file.read_text(encoding="utf-
 # la base et la clé. L'opération est idempotente et ne bloque jamais le démarrage.
 local_paths.harden_permissions()
 
-DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": str(local_paths.db_path())}}
+DATABASES = {
+    "default": {
+        "ENGINE": "django.db.backends.sqlite3",
+        "NAME": str(local_paths.db_path()),
+        "OPTIONS": {
+            "timeout": 30,
+            "transaction_mode": "IMMEDIATE",
+            "init_command": "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL",
+        },
+    }
+}
 
 MEDIA_ROOT = DATA_DIR / "media"
 # WhiteNoise sert l'admin Django depuis le dossier de données : collectstatic y écrit au
@@ -85,8 +98,13 @@ LOGGING = {
     "disable_existing_loggers": False,
     "handlers": {
         "file": {
-            "class": "logging.FileHandler",
+            # Rotation : un poste de caisse ouvert toute l'année ne doit pas remplir son disque
+            # avec un serveur.log qui grossit sans fin (5 Mo × 5 archives).
+            "class": "logging.handlers.RotatingFileHandler",
             "filename": str(DATA_DIR / "logs" / "serveur.log"),
+            "maxBytes": 5 * 1024 * 1024,
+            "backupCount": 5,
+            "encoding": "utf-8",
             "formatter": "simple",
         },
     },

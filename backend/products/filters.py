@@ -3,6 +3,7 @@ from django.db.models import F, Q
 
 from inventory.models import Stock
 from products.models import Category, Product, ProductAttribute, ProductVariant
+from products.services import margin_range_filter
 
 
 class CategoryFilter(filters.FilterSet):
@@ -26,6 +27,8 @@ class ProductFilter(filters.FilterSet):
     low_stock_branch = filters.NumberFilter(method="filter_low_stock")
     out_of_stock_branch = filters.NumberFilter(method="filter_out_of_stock")
     search = filters.CharFilter(method="filter_search")
+    margin_min = filters.NumberFilter(method="filter_margin_min")
+    margin_max = filters.NumberFilter(method="filter_margin_max")
 
     class Meta:
         model = Product
@@ -64,6 +67,12 @@ class ProductFilter(filters.FilterSet):
         return queryset.filter(
             Q(name__icontains=value) | Q(brand__icontains=value) | Q(variants__sku__icontains=value)
         ).distinct()
+
+    def filter_margin_min(self, queryset, name, value):
+        return margin_range_filter(queryset, margin_min=value)
+
+    def filter_margin_max(self, queryset, name, value):
+        return margin_range_filter(queryset, margin_max=value)
 
 
 class VariantFilter(filters.FilterSet):

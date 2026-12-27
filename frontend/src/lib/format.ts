@@ -7,21 +7,126 @@ export function setCurrency(symbol: string | null | undefined) {
   CURRENCY = (symbol || 'FC').trim() || 'FC'
 }
 
+// Milliers par point (« 177.787.616 ») et décimales par virgule : demandé au comptoir,
+// une espace fine se confond à l'écran et fait lire 177 787 au lieu de 177 millions.
+export function groupThousands(formattedFr: string) {
+  return formattedFr.replace(/[\u202f\u00a0 ]/g, '.')
+}
+
 export function money(value: Money, opts: { decimals?: number; symbol?: boolean } = {}) {
   const { decimals = 0, symbol = true } = opts
-  const formatted = value
-    .toLocaleString('fr-FR', {
+  const formatted = groupThousands(
+    value.toLocaleString('fr-FR', {
       minimumFractionDigits: decimals,
       maximumFractionDigits: decimals,
-    })
-    // L'espace fine insécable de fr-FR disparaît à fort corps (tuiles de synthèse) ;
-    // l'espace insécable classique garde des milliers lisibles partout, sans coupure de ligne.
-    .replace(/[\u202f\u00a0]/g, '\u00a0')
+    }),
+  )
   return symbol ? `${formatted} ${CURRENCY}`.trim() : formatted
 }
 
 export function qty(value: number) {
-  return value.toLocaleString('fr-FR', { maximumFractionDigits: 3 })
+  return groupThousands(value.toLocaleString('fr-FR', { maximumFractionDigits: 3 }))
+}
+
+const GROUP_SEP_RE = /[ \u00a0\u202f'’]/
+const GROUP_SEP_RUN_RE = /[ \u00a0\u202f'’]{2}/
+
+/**
+ * Partie entière sans le séparateur décimal. Deux styles de milliers, jamais mélangés :
+ * - `thousandsChar` (`.` ou `,` quand l'autre est décimal) en groupes stricts de 3 ;
+ * - espaces (classique, insécable, fine insécable) ou apostrophes en groupes stricts de 3
+ *   après un premier groupe de 1 à 3 chiffres.
+ */
+function parseIntGroupDigits(intRaw: string, thousandsChar?: '.' | ','): string | null {
+  if (!intRaw) return null
+  if (thousandsChar === '.') {
+    return /^\d{1,3}(?:\.\d{3})*$/.test(intRaw) ? intRaw.split('.').join('') : null
+  }
+  if (thousandsChar === ',') {
+    return /^\d{1,3}(?:,\d{3})*$/.test(intRaw) ? intRaw.split(',').join('') : null
+  }
+  if (!GROUP_SEP_RE.test(intRaw)) return /^\d+$/.test(intRaw) ? intRaw : null
+  if (GROUP_SEP_RUN_RE.test(intRaw)) return null
+  if (GROUP_SEP_RE.test(intRaw[0]) || GROUP_SEP_RE.test(intRaw[intRaw.length - 1])) return null
+  const groups = intRaw.split(/[ \u00a0\u202f'’]/)
+  if (!/^\d{1,3}$/.test(groups[0])) return null
+  for (let index = 1; index < groups.length; index += 1) {
+    if (!/^\d{3}$/.test(groups[index])) return null
+  }
+  return groups.join('')
+}
+
+/**
+ * Normalise une saisie de montant ou de quantité en chaîne décimale canonique à point
+ * (`"1.500,50"` → `"1500.50"`), ou `null` si la saisie est vide, invalide ou ambiguë.
+ *
+ * Règles strictes choisies :
+ * - virgule unique ou point unique : toujours le séparateur décimal (`"1,234"` est donc `1.234`,
+ *   accepté à `maxDecimals = 3` et refusé à `maxDecimals = 2`), avec au moins un chiffre de part
+ *   et d'autre et au plus `maxDecimals` chiffres après la virgule/point ;
+ * - plusieurs points en groupes stricts de 3 : milliers à point comme à l'affichage
+ *   (`"177.787.616"` → `"177787616"`) ; plusieurs virgules sans point : refusé (`"12,3,4"`) ;
+ * - point ET virgule ensemble : le dernier est décimal, l'autre doit être un séparateur de milliers
+ *   régulier en groupes de 3 (`"1.500,50"`, `"1,500.50"`) ;
+ * - milliers par espaces insécables / classiques / apostrophes uniquement en groupes de 3 valides
+ *   (`"1 50,00"` est refusé), jamais dans la partie décimale ;
+ * - négatif refusé sauf `allowNegative = true` (préfixe `-` conservé) ; aucune notation `1e3`, lettre,
+ *   `NaN` ou `Infinity` acceptée.
+ */
+export function parseDecimalInput(raw: string, maxDecimals = 2, allowNegative = false): string | null {
+  if (typeof raw !== 'string') return null
+  const decimals = Number.isInteger(maxDecimals) && maxDecimals > 0 ? maxDecimals : 0
+  let text = raw.trim()
+  if (!text) return null
+
+  let negative = false
+  if (text.startsWith('-')) {
+    if (!allowNegative) return null
+    negative = true
+    text = text.slice(1)
+  }
+  if (!/^[0-9., \u00a0\u202f'’]+$/.test(text)) return null
+
+  const dotCount = text.split('.').length - 1
+  const commaCount = text.split(',').length - 1
+  let intRaw = text
+  let fracRaw: string | null = null
+  let thousandsChar: '.' | ',' | undefined
+
+  if (dotCount > 0 && commaCount > 0) {
+    const lastDot = text.lastIndexOf('.')
+    const lastComma = text.lastIndexOf(',')
+    if (lastDot > lastComma) {
+      intRaw = text.slice(0, lastDot)
+      fracRaw = text.slice(lastDot + 1)
+      thousandsChar = ','
+    } else {
+      intRaw = text.slice(0, lastComma)
+      fracRaw = text.slice(lastComma + 1)
+      thousandsChar = '.'
+    }
+  } else if (commaCount === 1) {
+    const at = text.indexOf(',')
+    intRaw = text.slice(0, at)
+    fracRaw = text.slice(at + 1)
+  } else if (dotCount === 1) {
+    const at = text.indexOf('.')
+    intRaw = text.slice(0, at)
+    fracRaw = text.slice(at + 1)
+  } else if (commaCount > 1) {
+    return null
+  } else if (dotCount > 1) {
+    thousandsChar = '.'
+  }
+
+  const intDigits = parseIntGroupDigits(intRaw, thousandsChar)
+  if (intDigits === null) return null
+  if (fracRaw !== null && (!/^\d+$/.test(fracRaw) || fracRaw.length > decimals)) return null
+
+  const intCanonical = intDigits.replace(/^0+(?=\d)/, '')
+  const canonical = fracRaw !== null ? `${intCanonical}.${fracRaw}` : intCanonical
+  if (!Number.isFinite(Number(canonical))) return null
+  return `${negative ? '-' : ''}${canonical}`
 }
 
 /** Les montants et quantités arrivent du backend en chaîne Decimal ("1200.00"). */
@@ -75,8 +180,8 @@ export function personLabel(name: string, roleSlugs?: string[]): string {
   return role === '' ? name : `${name} (${role})`
 }
 
-export function moneyOf(value: string | number | null | undefined): string {
-  return money(num(value))
+export function moneyOf(value: string | number | null | undefined, decimals = 0): string {
+  return money(num(value), { decimals })
 }
 
 export function qtyOf(value: string | number | null | undefined): string {

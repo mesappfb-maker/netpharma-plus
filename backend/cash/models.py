@@ -151,7 +151,7 @@ class Expense(TimeStampedModel):
     amount = models.DecimalField(max_digits=14, decimal_places=2)
     reason = models.CharField(max_length=255)
     payment_method = models.CharField(max_length=16, choices=Method.choices, default=Method.CASH)
-    receipt_url = models.URLField(blank=True)
+    receipt_url = models.CharField(max_length=500, blank=True)
     created_by = models.ForeignKey(
         "accounts.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="expenses_created"
     )

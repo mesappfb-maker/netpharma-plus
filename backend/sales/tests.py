@@ -451,7 +451,7 @@ def test_le_ticket_contient_le_numero_et_le_total(login, manager, branch, varian
     response = login(manager, branch).get(f"/api/v1/sales/{sale.id}/ticket/")
     assert response.status_code == 200
     assert sale.number in response.data["text"]
-    assert "1 200,00" in response.data["text"]
+    assert "1.200,00" in response.data["text"]
     assert response.data["payload"]["grand_total"] == "1200.00"
     assert len(response.data["escpos_base64"]) > 40
 

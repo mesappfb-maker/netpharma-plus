@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import {
   Badge,
@@ -22,11 +22,13 @@ import {
 import type { Column, PeriodValue } from '../components/ui'
 import { useApp } from '../components/AppShell'
 import { InvoicePrintOverlay } from '../components/Invoice'
-import { ApiError } from '../api/client'
+import { ApiError, apiFailure } from '../api/client'
 import { cash } from '../api/resources'
+import { session } from '../api/session'
 import type { CashMovement, CashRegister, CashReport, CashSession, Expense } from '../api/types'
 import { useAsync, useMutation } from '../api/useAsync'
 import { dateTimeLabel, money, moneyOf, num, plural } from '../lib/format'
+import { mediaUrl } from '../lib/media'
 
 type PendingAction = {
   title: string
@@ -164,7 +166,45 @@ const EXPENSE_COLUMNS: Column<Expense>[] = [
     cell: (e) => <Badge tone={e.session === null ? 'slate' : 'amber'}>{PAYMENT_LABELS[e.payment_method] ?? e.payment_method}</Badge>,
   },
   { key: 'amount', label: 'Montant', align: 'right', cell: (e) => <span className="font-bold text-rose-600">−{moneyOf(e.amount)}</span> },
+  {
+    key: 'receipt',
+    label: 'Justificatif',
+    align: 'center',
+    cell: (e) =>
+      e.receipt_url ? (
+        <a
+          href={mediaUrl(e.receipt_url)}
+          target="_blank"
+          rel="noopener noreferrer"
+          onClick={(ev) => ev.stopPropagation()}
+          className="font-semibold text-teal-700 hover:underline dark:text-teal-300"
+        >
+          Voir
+        </a>
+      ) : (
+        <span className="text-slate-400">—</span>
+      ),
+  },
 ]
+
+const RECEIPT_IMAGE_MAX_BYTES = 2 * 1024 * 1024
+const RECEIPT_PDF_MAX_BYTES = 5 * 1024 * 1024
+const RECEIPT_ACCEPT = '.png,.jpg,.jpeg,.pdf,image/png,image/jpeg,application/pdf'
+
+function receiptFileLabel(url: string, fallbackName: string): string {
+  if (fallbackName.trim()) return fallbackName
+  const clean = url.split('?')[0].split('#')[0]
+  const last = clean.slice(clean.lastIndexOf('/') + 1)
+  try {
+    return decodeURIComponent(last) || 'Justificatif'
+  } catch {
+    return last || 'Justificatif'
+  }
+}
+
+function isImageReceipt(url: string, fileName: string): boolean {
+  return /\.(png|jpe?g)$/i.test(fileName) || /\.(png|jpe?g)(?:\?|#|$)/i.test(url)
+}
 
 const SESSION_COLUMNS: Column<CashSession>[] = [
   {
@@ -226,6 +266,11 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
   const [physical, setPhysical] = useState('')
   const [closingReason, setClosingReason] = useState('')
   const [expense, setExpense] = useState({ label: '', category: '', amount: '', reason: '', method: 'cash', receipt: '' })
+  const [receiptFileName, setReceiptFileName] = useState('')
+  const [receiptError, setReceiptError] = useState('')
+  const [receiptSummary, setReceiptSummary] = useState('')
+  const [importingReceipt, setImportingReceipt] = useState(false)
+  const receiptInputRef = useRef<HTMLInputElement>(null)
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [action, setAction] = useState<PendingAction | null>(null)
   const [sessionPeriod, setSessionPeriod] = useState<PeriodValue>({ from: '', to: '' })
@@ -244,11 +289,13 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
   // `cash.shift` = la caisse du jour : le caissier ouvre et clôt SA séance, avec le fond du tiroir.
   const mayShift = can('cash.shift')
   const mayExpense = can('expense.manage')
+  // Liste des dépenses : réservée aux profils `cash.manage`, `cash.close` ou `report.financial`.
+  const mayListExpenses = mayManage || mayClose || can('report.financial')
   // Même règle que le serveur : sans `cash.manage` ni `cash.close`, la caisse est à l'aveugle —
   // ni fond attendu, ni ventes espèces de la séance, ni écart, ni rapport détaillé.
   const mayOversee = mayManage || mayClose
   const blind = !mayOversee
-  const live = mayView && branch !== null
+  const live = session.isAuthenticated && mayView && branch !== null
 
   const till = useAsync(async (): Promise<CashSession | null> => (await cash.current()).session ?? null, [branchId, version], live)
   const open = till.data ?? null
@@ -279,7 +326,7 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
         ordering: '-created_at',
       }),
     [branchId, version, expenseCategory, expenseMethod, expensePeriod],
-    live,
+    live && mayListExpenses,
   )
   const report = useAsync(
     async (): Promise<CashReport> => cash.report(requestedReportId),
@@ -354,6 +401,13 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
     setAction(null)
   }
 
+  function resetReceiptStates() {
+    setReceiptFileName('')
+    setReceiptError('')
+    setReceiptSummary('')
+    setImportingReceipt(false)
+  }
+
   function startTarget(next: 'open' | 'entry' | 'exit' | 'expense' | 'close') {
     openMut.reset()
     entryMut.reset()
@@ -361,6 +415,7 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
     closeMut.reset()
     expenseMut.reset()
     setFieldErrors({})
+    resetReceiptStates()
     if (next === 'open') {
       const first = freeRegisters.length > 0 ? freeRegisters[0] : null
       setRegisterId(first ? String(first.id) : '')
@@ -436,8 +491,48 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
     expense.reason.trim() === '' ||
     (expense.method === 'cash' && open === null)
 
+  function clearReceiptFieldError() {
+    setFieldErrors((prev) => ({ ...prev, receipt_url: '' }))
+  }
+
+  async function importReceiptFile(file: File) {
+    setReceiptError('')
+    setReceiptSummary('')
+    clearReceiptFieldError()
+    const ext = file.name.includes('.') ? file.name.slice(file.name.lastIndexOf('.') + 1).toLowerCase() : ''
+    const isImage =
+      (ext === 'png' || ext === 'jpg' || ext === 'jpeg') && (file.type === 'image/png' || file.type === 'image/jpeg')
+    const isPdf = ext === 'pdf' && file.type === 'application/pdf'
+    if (!isImage && !isPdf) {
+      setReceiptError('Format non pris en charge : choisissez une image PNG ou JPEG, ou un document PDF.')
+      return
+    }
+    if (file.size <= 0) {
+      setReceiptError('Le justificatif choisi est vide.')
+      return
+    }
+    if (isImage && file.size > RECEIPT_IMAGE_MAX_BYTES) {
+      setReceiptError('Image trop volumineuse : 2 Mo maximum pour une image (5 Mo pour un PDF).')
+      return
+    }
+    if (isPdf && file.size > RECEIPT_PDF_MAX_BYTES) {
+      setReceiptError('Document trop volumineux : 5 Mo maximum pour un PDF.')
+      return
+    }
+    setImportingReceipt(true)
+    try {
+      const uploaded = await cash.uploadReceipt(file)
+      setExpense((prev) => ({ ...prev, receipt: uploaded.receipt_url }))
+      setReceiptFileName(uploaded.name || file.name)
+    } catch (err) {
+      setReceiptSummary(apiFailure(err))
+    } finally {
+      setImportingReceipt(false)
+    }
+  }
+
   function submitExpense() {
-    if (branch === null || expenseInvalid) return
+    if (branch === null || expenseInvalid || importingReceipt) return
     ask({
       title: 'Enregistrer la dépense',
       message: `« ${expense.label.trim()} » de ${money(expenseAmount)} payée par ${
@@ -455,7 +550,10 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
           payment_method: expense.method,
           ...(expense.receipt.trim() ? { receipt_url: expense.receipt.trim() } : {}),
         }),
-      done: () => setTarget(null),
+      done: () => {
+        resetReceiptStates()
+        setTarget(null)
+      },
     })
   }
 
@@ -821,36 +919,46 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
               </Button>
             }
           >
-            <div className="flex flex-wrap items-center gap-2 px-5 pt-4">
-              <PeriodFilter value={expensePeriod} onChange={setExpensePeriod} />
-              <div className="w-44">
-                <Input
-                  value={expenseCategory}
-                  onChange={(e) => setExpenseCategory(e.target.value)}
-                  placeholder="Catégorie (ex. transport)"
-                />
-              </div>
-              <div className="w-40">
-                <Select value={expenseMethod} onChange={(e) => setExpenseMethod(e.target.value)}>
-                  <option value="all">Tous les modes</option>
-                  <option value="cash">Espèces</option>
-                  <option value="mobile_money">Mobile Money</option>
-                  <option value="card">Carte</option>
-                  <option value="bank">Virement</option>
-                </Select>
-              </div>
-            </div>
-            {expenses.loading ? (
-              <Skeleton rows={3} />
-            ) : expenses.error ? (
-              <ErrorState message={expenses.error} onRetry={expenses.refetch} />
+            {!mayListExpenses ? (
+              <p className="px-5 py-4 text-xs text-slate-500">
+                {mayExpense
+                  ? 'Vous pouvez enregistrer une dépense avec le bouton « Dépense », mais la consultation de la liste est réservée aux profils autorisés à gérer ou clôturer la caisse, ou à consulter les rapports financiers.'
+                  : 'La consultation des dépenses est réservée aux profils autorisés à gérer ou clôturer la caisse, ou à consulter les rapports financiers.'}
+              </p>
             ) : (
-              <Table
-                columns={EXPENSE_COLUMNS}
-                rows={expenseRows}
-                rowKey={(e) => e.id}
-                empty={<Empty title="Aucune dépense" hint="Les dépenses journalisées apparaîtront ici." />}
-              />
+              <>
+                <div className="flex flex-wrap items-center gap-2 px-5 pt-4">
+                  <PeriodFilter value={expensePeriod} onChange={setExpensePeriod} />
+                  <div className="w-44">
+                    <Input
+                      value={expenseCategory}
+                      onChange={(e) => setExpenseCategory(e.target.value)}
+                      placeholder="Catégorie (ex. transport)"
+                    />
+                  </div>
+                  <div className="w-40">
+                    <Select value={expenseMethod} onChange={(e) => setExpenseMethod(e.target.value)}>
+                      <option value="all">Tous les modes</option>
+                      <option value="cash">Espèces</option>
+                      <option value="mobile_money">Mobile Money</option>
+                      <option value="card">Carte</option>
+                      <option value="bank">Virement</option>
+                    </Select>
+                  </div>
+                </div>
+                {expenses.loading ? (
+                  <Skeleton rows={3} />
+                ) : expenses.error ? (
+                  <ErrorState message={expenses.error} onRetry={expenses.refetch} />
+                ) : (
+                  <Table
+                    columns={EXPENSE_COLUMNS}
+                    rows={expenseRows}
+                    rowKey={(e) => e.id}
+                    empty={<Empty title="Aucune dépense" hint="Les dépenses journalisées apparaîtront ici." />}
+                  />
+                )}
+              </>
             )}
           </Card>
         </div>
@@ -1067,13 +1175,25 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
       <Modal
         open={target === 'expense'}
         title="Nouvelle dépense"
-        onClose={() => setTarget(null)}
+        onClose={() => {
+          if (!importingReceipt) {
+            resetReceiptStates()
+            setTarget(null)
+          }
+        }}
         footer={
           <>
-            <Button variant="ghost" onClick={() => setTarget(null)}>
+            <Button
+              variant="ghost"
+              disabled={importingReceipt}
+              onClick={() => {
+                resetReceiptStates()
+                setTarget(null)
+              }}
+            >
               Annuler
             </Button>
-            <Button variant="danger" onClick={submitExpense} disabled={expenseInvalid || busy}>
+            <Button variant="danger" onClick={submitExpense} disabled={expenseInvalid || busy || importingReceipt}>
               Débiter la caisse
             </Button>
           </>
@@ -1104,9 +1224,93 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
             </Field>
           </div>
           <div className="sm:col-span-2">
-            <Field label="Justificatif" error={fieldErrors.receipt_url} hint="Adresse d’une photo ou d’un document déjà en ligne. Joindre un fichier depuis ce poste arrive dans la prochaine version.">
-              <Input value={expense.receipt} onChange={(e) => setExpense({ ...expense, receipt: e.target.value })} placeholder="https://…" />
+            <Field
+              label="Justificatif"
+              error={receiptError || fieldErrors.receipt_url}
+              hint="Importez une image PNG ou JPEG (2 Mo max) ou un PDF (5 Mo max), ou collez l’adresse d’un document déjà en ligne."
+            >
+              <div className="space-y-2" onClick={(e) => e.stopPropagation()}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={importingReceipt}
+                    onClick={() => receiptInputRef.current?.click()}
+                  >
+                    {importingReceipt ? 'Import en cours…' : 'Importer un justificatif'}
+                  </Button>
+                </div>
+                <Input
+                  value={expense.receipt}
+                  disabled={importingReceipt}
+                  onChange={(e) => {
+                    setExpense((prev) => ({ ...prev, receipt: e.target.value }))
+                    setReceiptFileName('')
+                    setReceiptError('')
+                    setReceiptSummary('')
+                    clearReceiptFieldError()
+                  }}
+                  placeholder="https://…"
+                />
+              </div>
             </Field>
+            <input
+              ref={receiptInputRef}
+              type="file"
+              accept={RECEIPT_ACCEPT}
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0]
+                e.target.value = ''
+                if (file) void importReceiptFile(file)
+              }}
+            />
+            {/^(https?:\/\/|\/media\/)/i.test(expense.receipt.trim()) && (
+              <div className="mt-2 space-y-2">
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-white px-2.5 py-1.5 text-xs dark:border-white/10 dark:bg-white/5">
+                  <span
+                    className="max-w-[220px] truncate font-medium text-slate-700 dark:text-slate-200"
+                    title={receiptFileName || expense.receipt}
+                  >
+                    {receiptFileLabel(expense.receipt, receiptFileName)}
+                  </span>
+                  <a
+                    href={mediaUrl(expense.receipt.trim())}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-semibold text-teal-700 hover:underline dark:text-teal-300"
+                  >
+                    Voir
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExpense((prev) => ({ ...prev, receipt: '' }))
+                      setReceiptFileName('')
+                      setReceiptError('')
+                      setReceiptSummary('')
+                      clearReceiptFieldError()
+                    }}
+                    className="text-[11px] text-slate-500 hover:text-rose-600 dark:text-slate-400 dark:hover:text-rose-400"
+                  >
+                    Retirer
+                  </button>
+                </div>
+                {isImageReceipt(expense.receipt.trim(), receiptFileName) && (
+                  <img
+                    src={mediaUrl(expense.receipt.trim())}
+                    alt="Aperçu du justificatif"
+                    className="h-16 w-auto border border-stone-200 bg-white object-contain p-0.5"
+                  />
+                )}
+              </div>
+            )}
+            {receiptSummary && (
+              <p className="mt-2 whitespace-pre-line rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+                {receiptSummary}
+              </p>
+            )}
           </div>
           {categories.length > 0 && (
             <div className="sm:col-span-2 flex flex-wrap gap-1.5">
@@ -1127,7 +1331,9 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
               dépense en espèces »). Choisissez un autre mode.
             </p>
           )}
-          {expenseMut.error && <p className="sm:col-span-2 text-xs font-semibold text-rose-600 dark:text-rose-400">{expenseMut.error}</p>}
+          {expenseMut.error && (
+            <p className="sm:col-span-2 whitespace-pre-line text-xs font-semibold text-rose-600 dark:text-rose-400">{expenseMut.error}</p>
+          )}
         </div>
       </Modal>
 

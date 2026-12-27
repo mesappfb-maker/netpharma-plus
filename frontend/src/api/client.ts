@@ -17,7 +17,11 @@ export class ApiError extends Error {
 
   get fieldErrors(): Record<string, string> {
     const map: Record<string, string> = {}
-    for (const item of this.details) if (item.field) map[item.field] = item.message
+    for (const item of this.details) {
+      if (item.field && item.field !== 'non_field_errors' && item.field !== 'detail') {
+        map[item.field] = item.message
+      }
+    }
     return map
   }
 }
@@ -360,6 +364,7 @@ export const network = {
 if (typeof window !== 'undefined') {
   window.addEventListener('offline', () => setStatus('offline'))
   window.addEventListener('online', () => {
+    if (!session.isAuthenticated) return
     setStatus('online')
     void sync()
   })
@@ -430,49 +435,176 @@ function collectFieldErrors(value: unknown, field: string, out: ApiError['detail
   }
   if (value && typeof value === 'object') {
     for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-      // « non_field_errors » et les clés technique ne sont pas un nom de champ de formulaire.
-      const label = key === 'non_field_errors' ? '' : field ? `${field}.${key}` : key.replace(/_/g, ' ')
-      collectFieldErrors(item, label, out)
+      // Clés brutes conservées (`min_stock` reste `min_stock`) ; les messages globaux
+      // (`non_field_errors`, `detail`) remontent sur le champ parent (vide à la racine).
+      const nextField =
+        key === 'non_field_errors' || key === 'detail' ? field : field ? `${field}.${key}` : key
+      collectFieldErrors(item, nextField, out)
     }
   }
+}
+
+/** Nettoie `error.details` de l'enveloppe (issu de `_flatten`) sans toucher aux clés métier. */
+function normalizeEnvelopeDetails(raw: unknown): ApiError['details'] {
+  const out: ApiError['details'] = []
+  if (!Array.isArray(raw)) return out
+  for (const entry of raw) {
+    if (entry && typeof entry === 'object') {
+      const row = entry as { field?: unknown; message?: unknown }
+      const message = row.message === undefined || row.message === null ? '' : String(row.message)
+      if (!message) continue
+      let field = typeof row.field === 'string' ? row.field : ''
+      if (field === 'non_field_errors' || field === 'detail') field = ''
+      else if (field.endsWith('.non_field_errors')) field = field.slice(0, -'.non_field_errors'.length)
+      out.push({ field, message })
+    } else if (typeof entry === 'string' && entry) {
+      out.push({ field: '', message: entry })
+    }
+  }
+  return out
 }
 
 async function toError(response: Response): Promise<ApiError> {
   const body = (await parse(response)) as Record<string, unknown> | null
   const fallback = 'L’opération n’a pas abouti.'
-  const envelope = body?.error as { code?: string; message?: string; details?: ApiError['details'] } | undefined
-  if (envelope) {
+  const envelope = body?.error as { code?: string; message?: string; details?: unknown } | undefined
+  if (envelope && typeof envelope === 'object') {
+    const details: ApiError['details'] = []
+    if (Array.isArray(envelope.details)) details.push(...normalizeEnvelopeDetails(envelope.details))
+    else if (envelope.details !== undefined && envelope.details !== null) {
+      collectFieldErrors(envelope.details, '', details)
+    }
     return new ApiError(
       response.status,
       envelope.code ?? 'api_error',
-      envelope.message ?? fallback,
-      envelope.details ?? [],
+      typeof envelope.message === 'string' && envelope.message ? envelope.message : fallback,
+      details,
     )
   }
   const details: ApiError['details'] = []
   if (body && typeof body === 'object') collectFieldErrors(body, '', details)
+  // `detail` reste dans `details` (field '') et dans `message` : `describeFailure` ne le dira qu'une fois.
   const detail = typeof body?.detail === 'string' ? body.detail : ''
-  const message =
-    detail ||
-    details.map((item) => (item.field ? `${item.field} : ${item.message}` : item.message)).join(' · ') ||
-    fallback
+  const message = detail || (details.length ? 'Données invalides.' : fallback)
   return new ApiError(response.status, response.status === 404 ? 'not_found' : 'invalid_data', message, details)
 }
 
-/** « Données invalides. » seul ne dit rien au gérant : les détails par champ du serveur sont la cause utile. */
-function describeFailure(failure: ApiError): string {
-  const base = failure.message ?? 'Échec'
-  const fields = failure.details.map((d) => (d.field ? `${d.field}: ${d.message}` : d.message)).join(' · ')
-  return fields ? `${base} — ${fields}` : base
+/** Libellés français des champs rencontrés dans les formulaires (clés backend brutes). */
+const FIELD_LABELS: Record<string, string> = {
+  name: 'Désignation',
+  sku: 'Code article (SKU)',
+  sale_price: 'Prix de vente',
+  price: 'Prix',
+  cost_price: 'Coût d’achat',
+  cost: 'Coût d’achat',
+  min_stock: 'Stock minimum',
+  category: 'Catégorie',
+  base_unit: 'Unité de base',
+  unit: 'Unité',
+  tax: 'TVA',
+  tax_rate: 'Taux de TVA',
+  phone: 'Téléphone',
+  credit_limit: 'Plafond de crédit',
+  receipt_url: 'Justificatif',
+  barcode: 'Code-barres',
+  lines: 'Lignes',
+  items: 'Articles',
+  matrix_variants: 'Variantes',
+  amount: 'Montant',
+  quantity: 'Quantité',
+  password: 'Mot de passe',
+  new_password: 'Nouveau mot de passe',
+  old_password: 'Mot de passe actuel',
+  current_password: 'Mot de passe actuel',
+  confirm_password: 'Confirmation du mot de passe',
+  email: 'Adresse e-mail',
+  username: 'Identifiant',
+  login_identifier: 'Identifiant de connexion',
+  opening_fund: 'Fond de caisse',
+  counted_cash: 'Espèces comptées',
+  reason: 'Motif',
+  variant: 'Article / variante',
+  branch: 'Branche',
+  customer: 'Client',
+  image: 'Photo',
+  code: 'Code',
+  parent: 'Rayon parent',
+  payment_method: 'Mode de paiement',
+  payment_terms: 'Conditions de paiement',
+  supplier: 'Fournisseur',
+  supplier_invoice_number: 'N° facture fournisseur',
+  expected_date: 'Date prévue de réception',
+  notes: 'Notes internes',
+  contact: 'Interlocuteur',
+  address: 'Adresse',
+  device_label: 'Écran de caisse',
+  label: 'Libellé',
+  register: 'Tiroir-caisse',
+  refund_method: 'Mode de remboursement',
+  pin: 'Code PIN',
+  company: 'Société',
+  currency: 'Devise',
+  rate: 'Taux',
 }
 
-/** Message lisible d'une erreur d'API, détails par champ compris, pour les formulaires de gestion. */
+function humanizeFieldKey(key: string): string {
+  const words = key.replace(/_/g, ' ').replace(/\s+/g, ' ').trim()
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : ''
+}
+
+/** Libellé affiché uniquement : ne modifie jamais `details[i].field` (clé brute utilisée par `fieldErrors`). */
+function fieldLabel(field: string): string {
+  if (FIELD_LABELS[field]) return FIELD_LABELS[field]
+  const parts = field
+    .split('.')
+    .filter((part) => part && !/^\d+$/.test(part))
+  if (parts.length === 0) return ''
+  const leaf = parts[parts.length - 1]
+  if (FIELD_LABELS[leaf]) return FIELD_LABELS[leaf]
+  return parts.map(humanizeFieldKey).join(' · ')
+}
+
+/**
+ * Construit le texte complet pour l'écran : en-tête court puis une ligne par erreur (`\n`),
+ * dédupliqué, sans jamais répéter `message`/`detail` une seconde fois dans la liste.
+ */
+function describeFailure(failure: ApiError): string {
+  const rawBase = (failure.message || '').trim()
+  const genericBase =
+    rawBase === '' || rawBase === 'Données invalides.' || rawBase === 'L’opération n’a pas abouti.'
+  const seen = new Set<string>()
+  const lines: string[] = []
+
+  for (const item of failure.details ?? []) {
+    const text = String(item.message ?? '').trim()
+    if (!text) continue
+    // Le message de base non générique (ou déjà placé en en-tête) n'est jamais répété tel quel.
+    if (rawBase && text === rawBase) continue
+    const field =
+      item.field && item.field !== 'non_field_errors' && item.field !== 'detail' ? item.field : ''
+    const line = field ? `${fieldLabel(field) || field} : ${text}` : text
+    if (seen.has(line)) continue
+    seen.add(line)
+    lines.push(line)
+  }
+
+  if (lines.length === 0) return rawBase || 'L’opération n’a pas abouti.'
+  const header = rawBase === 'Données invalides.' ? 'Données invalides :' : genericBase ? '' : rawBase
+  return header ? [header, ...lines].join('\n') : lines.join('\n')
+}
+
+/** Message lisible d'une erreur, détails par champ en français et séparés par `\n`, sans le mot « API ». */
 export function apiFailure(error: unknown): string {
   if (error instanceof ApiError) return describeFailure(error)
   return error instanceof Error ? error.message : 'L’opération n’a pas abouti.'
 }
 
 let refreshFlight: Promise<RefreshOutcome> | null = null
+let refreshCooldownUntil = 0
+let refreshCooldownToken: string | null = null
+
+/** Délai avant de retenter un rafraîchissement injoignable (évite les rafales de 401 pendant une panne). */
+const REFRESH_RETRY_COOLDOWN_MS = 20_000
 
 /**
  * Un rafraîchissement qui n'aboutit pas ne dit pas la même chose selon le motif : « dead », le
@@ -482,32 +614,49 @@ let refreshFlight: Promise<RefreshOutcome> | null = null
 type RefreshOutcome = 'ok' | 'dead' | 'unreachable'
 
 async function refreshAccessToken(): Promise<RefreshOutcome> {
-  if (!session.refresh) return 'dead'
-  if (!refreshFlight) {
-    refreshFlight = (async () => {
-      try {
-        const response = await fetch(`${apiBase()}/auth/refresh/`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', ...licenseHeaders() },
-          body: JSON.stringify({ refresh: session.refresh }),
-        })
-        if (unreachable(response)) return 'unreachable'
-        if (!response.ok) return 'dead'
-        const body = (await response.json()) as { access?: string; refresh?: string }
-        if (!body.access) return 'dead'
-        // Le serveur fait tourner le refresh token et met l'ancien sur liste noire : sans memorisation
-        // du nouveau, le deuxieme rafraichissement du poste echoue et deconnecte le caissier en plein ticket.
-        session.setTokens({ access: body.access, refresh: body.refresh ?? '' })
-        return 'ok'
-      } catch {
+  const token = session.refresh
+  if (!token) return 'dead'
+  if (refreshFlight) return refreshFlight
+  // Pendant le délai de grâce après une panne, on répond « injoignable » sans rappeler le réseau.
+  if (refreshCooldownToken === token && Date.now() < refreshCooldownUntil) return 'unreachable'
+  refreshFlight = (async () => {
+    try {
+      const response = await fetch(`${apiBase()}/auth/refresh/`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...licenseHeaders() },
+        body: JSON.stringify({ refresh: token }),
+      })
+      if (unreachable(response)) {
+        refreshCooldownToken = token
+        refreshCooldownUntil = Date.now() + REFRESH_RETRY_COOLDOWN_MS
         return 'unreachable'
-      } finally {
-        setTimeout(() => {
-          refreshFlight = null
-        }, 0)
       }
-    })()
-  }
+      if (!response.ok) {
+        refreshCooldownUntil = 0
+        refreshCooldownToken = null
+        return 'dead'
+      }
+      const body = (await response.json()) as { access?: string; refresh?: string }
+      if (!body.access) {
+        refreshCooldownUntil = 0
+        refreshCooldownToken = null
+        return 'dead'
+      }
+      // Le serveur fait tourner le refresh token et met l'ancien sur liste noire : sans memorisation
+      // du nouveau, le deuxieme rafraichissement du poste echoue et deconnecte le caissier en plein ticket.
+      session.setTokens({ access: body.access, refresh: body.refresh ?? '' })
+      refreshCooldownUntil = 0
+      refreshCooldownToken = null
+      return 'ok'
+    } catch {
+      refreshCooldownToken = token
+      refreshCooldownUntil = Date.now() + REFRESH_RETRY_COOLDOWN_MS
+      return 'unreachable'
+    } finally {
+      // Libère immédiatement la promesse en vol ; seul le cooldown horodaté freine les rafales.
+      refreshFlight = null
+    }
+  })()
   return refreshFlight
 }
 
@@ -541,7 +690,41 @@ function unreachable(response: Response): boolean {
   return response.status === 502 || response.status === 503 || response.status === 504
 }
 
+function isAbortError(cause: unknown): boolean {
+  return Boolean(cause && typeof cause === 'object' && (cause as { name?: unknown }).name === 'AbortError')
+}
+
+/**
+ * Endpoints joignables sans jeton d'accès (connexion, rafraîchissement, code oublié, initialisation,
+ * état de la caisse, activation licence, vérification publique d'un ticket).
+ * Jamais `/auth/me/`, `/auth/password/change/` ni `/auth/confirm-password/`, qui exigent la session.
+ */
+function isPublicEndpoint(path: string): boolean {
+  const raw = path.split('?')[0]
+  const clean = raw.replace(/\/+$/, '') || '/'
+  return (
+    clean === '/auth/refresh' ||
+    clean === '/auth/logout' ||
+    clean === '/auth/pin-operators' ||
+    clean === '/health' ||
+    clean === '/setup' ||
+    clean === '/licensing/activate' ||
+    clean === '/licensing/resume' ||
+    clean === '/licensing/heartbeat' ||
+    clean.startsWith('/auth/login') ||
+    clean.startsWith('/auth/password/forgot') ||
+    clean.startsWith('/auth/password/reset') ||
+    raw.startsWith('/sales/verify/')
+  )
+}
+
 async function send<T>(method: string, path: string, body: unknown, options: SendOptions, retry = true): Promise<T> {
+  // Sans jeton d'accès, inutile d'appeler un endpoint protégé : il répondrait 401/403 en boucle.
+  // On laisse passer les endpoints publics et tout appel explicitement non authentifié (`auth: false`).
+  if (options.auth !== false && !session.access && !isPublicEndpoint(path)) {
+    throw new ApiError(401, 'auth_required', 'Votre session a expiré. Reconnectez-vous pour continuer.')
+  }
+
   // FormData (import de fichiers) : ne pas forcer Content-Type, le navigateur pose la boundary multipart.
   const isForm = body instanceof FormData
   const headers: Record<string, string> = { Accept: 'application/json', ...licenseHeaders() }
@@ -550,7 +733,9 @@ async function send<T>(method: string, path: string, body: unknown, options: Sen
   const branchId = options.branchId === undefined ? session.branchId : options.branchId
   if (branchId) headers['X-Branch-Id'] = String(branchId)
   const url = `${path}${qs(options.query ?? {})}`
-  const cacheKey = `${branchId ?? '-'} ${url}`
+  // La clé inclut le compte connecté : sans cela, un caissier qui se connecte après un gérant
+  // relisait le catalogue ou les réglages mis en cache pour l'autre compte hors-ligne.
+  const cacheKey = `${session.user?.id ?? 'anon'}:${branchId ?? '-'} ${url}`
 
   let response: Response | null = null
   try {
@@ -561,7 +746,9 @@ async function send<T>(method: string, path: string, body: unknown, options: Sen
       signal: options.signal,
     })
     if (unreachable(response)) response = null
-  } catch {
+  } catch (cause) {
+    // Une requête annulée par l'écran (changement de saisie, démontage) n'est pas une panne réseau.
+    if (isAbortError(cause)) throw cause
     response = null
   }
 
@@ -614,22 +801,20 @@ async function finish<T>(
   retry: boolean,
   cacheKey: string,
 ): Promise<T> {
-  if (response.status === 401 && retry && session.refresh) {
-    const outcome = await refreshAccessToken()
-    if (outcome === 'ok') {
-      try {
+  if (response.status === 401 && options.auth !== false && !isPublicEndpoint(path)) {
+    if (retry && session.refresh) {
+      const outcome = await refreshAccessToken()
+      if (outcome === 'ok') {
+        // Si le second essai reçoit encore 401, `finish` (retry=false) purge la session plus bas.
         return await send<T>(method, path, body, options, false)
-      } catch (cause) {
-        // Le rafraîchissement a répondu mais l'accès est toujours refusé (mot de passe changé,
-        // compte désactivé) : sans purge, l'écran restait figé sur des erreurs en boucle.
-        if (cause instanceof ApiError && cause.status === 401) session.clear()
-        throw cause
       }
+      // « unreachable » : le poste principal ne répond pas, on garde la session (mode hors-ligne).
+      // « dead » : le refresh est mort, la reconnexion est réelle.
+      if (outcome === 'dead') session.clear()
+    } else {
+      // Pas de refresh ou second 401 après rafraîchissement : déconnexion propre vers /login.
+      session.clear()
     }
-    // Un 401 avec le serveur dans le décor : le refresh est mort, la reconnexion est réelle.
-    // S'il ne répond pas, on garde le refresh en poche — effacer ici condamnerait la file à attendre
-    // que quelqu'un ressaisisse le mot de passe du poste.
-    if (outcome === 'dead') session.clear()
   }
   if (!response.ok) throw await toError(response)
   // Une lecture qui réussit ne innocente pas la file : sans ce garde-fou, le premier GET du tableau
@@ -649,6 +834,15 @@ export const api = {
 }
 
 export type Paged<T> = { count: number; next: string | null; previous: string | null; results: T[] }
+
+/** Une seule page serveur : pour les listes longues ou les sélecteurs, sans télécharger tout le catalogue. */
+export function listPage<T>(
+  path: string,
+  query: Query = {},
+  options: { signal?: AbortSignal } = {},
+): Promise<Paged<T>> {
+  return api.get<Paged<T>>(path, { query, signal: options.signal })
+}
 
 export async function list<T>(path: string, query: Query = {}): Promise<T[]> {
   const first = await api.get<Paged<T>>(path, { query: { ...query, page: 1, page_size: 500 } })
@@ -790,8 +984,11 @@ export async function recoverJournal(): Promise<number> {
  * suivantes. Après MAX_ATTEMPTS essais l'entrée est mise en quarantaine et relève du gérant.
  */
 export function sync(): Promise<number> {
+  // Déconnecté : ni sonde `/health/` ni passage « online » (qui relancerait tous les écrans).
+  if (!session.isAuthenticated) return Promise.resolve(0)
   if (syncFlight) return syncFlight
   syncFlight = (async () => {
+    if (!session.isAuthenticated) return 0
     if (serverBlocked()) {
       // La file reste en attente : l'envoyer à un logiciel tiers la marquerait comme partie alors
       // qu'aucun ticket ne serait enregistré. Le bandeau rouge du haut explique comment corriger.
@@ -799,12 +996,15 @@ export function sync(): Promise<number> {
       return 0
     }
     const rows = await outbox.all()
+    if (!session.isAuthenticated) return 0
     if (rows.length === 0) {
       // File vide : le réveil périodique ne fait que vérifier que le serveur répond. Afficher
       // « Envoi au serveur en cours » toutes les 45 secondes alors que rien n'est en attente
       // ferait croire à une activité qui n'existe pas.
       needsRelogin = false
-      setStatus((await probe()) ? 'online' : navigator.onLine ? 'error' : 'offline')
+      const alive = await probe()
+      if (!session.isAuthenticated) return 0
+      setStatus(alive ? 'online' : navigator.onLine ? 'error' : 'offline')
       return 0
     }
     setStatus('syncing')
@@ -847,8 +1047,10 @@ export function sync(): Promise<number> {
           setStatus('error')
           break
         }
-        if (failure.status === 0) {
-          // Le réseau est retombé en pleine synchro : rien d'utile d'insister sur les suivantes.
+        if (failure.status === 0 || failure.status === 408 || failure.status === 425 || failure.status === 429 || failure.status >= 500) {
+          // Réseau tombé, serveur surchargé (429) ou momentanément indisponible (5xx) : la vente
+          // n'est pas fautive. Brûler un essai la pousserait vers la quarantaine pour une panne
+          // passagère ; on laisse la file intacte et le réveil périodique réessaiera.
           setStatus(navigator.onLine ? 'error' : 'offline')
           break
         }
@@ -860,6 +1062,7 @@ export function sync(): Promise<number> {
       }
     }
     const remaining = await outbox.all()
+    if (!session.isAuthenticated) return sent
     if (remaining.length === 0) {
       needsRelogin = false
       setStatus('online')
@@ -867,7 +1070,11 @@ export function sync(): Promise<number> {
       // Le serveur répond mais refuse cette écriture : afficher « En ligne » laisserait le poste
       // croire que tout est rentré, alors que la vente attend l'intervention du gérant.
       setStatus('error')
-    } else if (status === 'syncing') setStatus((await probe()) ? 'online' : 'error')
+    } else if (status === 'syncing') {
+      const alive = await probe()
+      if (!session.isAuthenticated) return sent
+      setStatus(alive ? 'online' : 'error')
+    }
     recordSync(sent, rejected)
     return sent
   })().finally(() => {
@@ -916,7 +1123,7 @@ export function startSyncWatchdog(): void {
   if (watchdogStarted || typeof window === 'undefined') return
   watchdogStarted = true
   const pump = () => {
-    if (status === 'syncing') return
+    if (!session.isAuthenticated || status === 'syncing') return
     // File vide aussi : sans ecriture en attente, le seul moyen de savoir que le serveur local est
     // retombe (navigator.onLine ne bouge pas) reste ce sondage periodique.
     void sync()
@@ -925,6 +1132,13 @@ export function startSyncWatchdog(): void {
   window.addEventListener('focus', pump)
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') pump()
+  })
+  // Reprise immédiate à la connexion (sans attendre les 45 s du prochain battement).
+  let wasAuthenticated = session.isAuthenticated
+  session.subscribe(() => {
+    const nowAuthenticated = session.isAuthenticated
+    if (nowAuthenticated && !wasAuthenticated) pump()
+    wasAuthenticated = nowAuthenticated
   })
 }
 

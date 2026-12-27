@@ -377,14 +377,14 @@ export default function Reports() {
           ) : valuation.data ? (
             <div className="space-y-3 p-5">
               {[
-                ['Valeur au coût', moneyOf(valuation.data.cost_value), 'text-amber-600'],
-                ['Valeur au détail', moneyOf(valuation.data.retail_value), 'text-emerald-600'],
-                ['Marge potentielle', money(num(valuation.data.retail_value) - num(valuation.data.cost_value)), 'text-brand-700 dark:text-brand-300'],
+                ['Valeur au coût', moneyOf(valuation.data.cost_value, 2), 'text-amber-600'],
+                ['Valeur au détail', moneyOf(valuation.data.retail_value, 2), 'text-emerald-600'],
+                ['Marge potentielle', money(num(valuation.data.retail_value) - num(valuation.data.cost_value), { decimals: 2 }), 'text-brand-700 dark:text-brand-300'],
                 ['Unités en stock', qtyOf(valuation.data.total_units), 'text-violet-600'],
               ].map(([label, value, tone]) => (
                 <div key={label} className="flex items-center justify-between rounded-xl bg-slate-50 px-4 py-3 dark:bg-white/5">
                   <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">{label}</span>
-                  <span className={cx('text-lg font-extrabold', tone)}>{value}</span>
+                  <span className={cx('text-lg font-extrabold tabular-nums whitespace-nowrap', tone)}>{value}</span>
                 </div>
               ))}
             </div>

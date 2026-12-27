@@ -39,6 +39,7 @@ from core.branch_scope import get_allowed_branch_ids, get_allowed_company_ids, r
 from core.exceptions import BusinessRuleViolation
 from core.mixins import AuditedModelMixin, FichierBinaireMixin, ScopedQuerysetMixin
 from core.models import Currency, ExchangeRate, Notification, NotificationRead, SystemSetting, quantize_money
+from core.net_guard import is_loopback_host
 from core.pagination import DefaultPagination
 from core.permissions import IsActiveUser, IsSuperAdmin, RolePermission, ScopedDataAccess, has_permission_code
 from core.serializers import (
@@ -198,12 +199,64 @@ class SetupView(APIView):
     permission_classes = [AllowAny]
     authentication_classes: list = []
 
+    # Derrière Tailscale Serve ou un reverse proxy local, REMOTE_ADDR vaut 127.0.0.1 pour
+    # tout le monde : ces en-têtes trahissent un appel distant et interdisent l'initialisation.
+    _PROXY_HEADERS = ("HTTP_X_FORWARDED_FOR", "HTTP_X_REAL_IP", "HTTP_FORWARDED", "HTTP_X_FORWARDED_HOST")
+
+    def _local_caller(self, request) -> bool:
+        return is_loopback_host(request.META.get("REMOTE_ADDR", "")) and not any(
+            request.META.get(header) for header in self._PROXY_HEADERS
+        )
+
+    def _browser_origin_allowed(self, request) -> bool:
+        """Refuse une page tierce qui posterait un formulaire vers le poste (prise de contrôle).
+
+        - ``Origin`` absent : client natif (curl, lanceur, tests) déjà filtré par la boucle locale.
+        - ``Origin`` présent : doit être le serveur lui-même ou une origine déclarée (webview Tauri).
+        Le couple requête JSON + contrôle d'origine bloque aussi le CSRF « simple ».
+        """
+        origin = (request.headers.get("Origin") or "").strip().rstrip("/")
+        if not origin:
+            return True
+        if origin == "null":
+            return False
+        host = request.get_host()
+        allowed = {
+            f"http://{host}",
+            f"https://{host}",
+            *[str(value).rstrip("/") for value in getattr(settings, "CORS_ALLOWED_ORIGINS", [])],
+        }
+        return origin in allowed
+
     def get(self, request):
         return Response({"configured": bootstrap.is_configured()})
 
     def post(self, request):
         if getattr(settings, "EDITION", "") != "local":
-            return Response({"detail": "L'initialisation par l'interface est réservée au serveur local."}, status=404)
+            return Response({"detail": "L'initialisation par l'interface est réservée au poste principal."}, status=404)
+        if not self._local_caller(request):
+            return Response(
+                {"detail": "L'initialisation se fait uniquement depuis le poste principal."},
+                status=http_status.HTTP_403_FORBIDDEN,
+            )
+        # Un formulaire HTML tiers envoie du form-urlencoded sans préflight CORS : on exige
+        # explicitement du JSON, ce qui force un contrôle CORS et bloque la prise de contrôle
+        # à distance depuis un simple site web visité par le gérant.
+        if request.content_type != "application/json":
+            return Response(
+                {"detail": "L'initialisation exige une requête JSON."},
+                status=http_status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            )
+        # Le WebView Tauri charge l'interface depuis http://tauri.localhost et appelle l'API sur
+        # http://127.0.0.1:<port> : Chromium qualifie cet appel de « cross-site » alors que
+        # l'origine est explicitement autorisée. Seule une requête sans origine reste suspecte.
+        origin = (request.headers.get("Origin") or "").strip()
+        cross_site = request.headers.get("Sec-Fetch-Site", "").lower() == "cross-site"
+        if (cross_site and not origin) or not self._browser_origin_allowed(request):
+            return Response(
+                {"detail": "Origine refusée pour l'initialisation."},
+                status=http_status.HTTP_403_FORBIDDEN,
+            )
         serializer = SetupSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         fields = serializer.validated_data
@@ -227,10 +280,15 @@ class SetupView(APIView):
                 months=fields["months"],
                 devices=fields["devices"],
             )
-        except RuntimeError as exc:
-            return Response({"detail": str(exc)}, status=409)
-        except Exception as exc:  # noqa: BLE001 - la devise inconnue doit rester un message lisible
-            return Response({"detail": f"Initialisation impossible : {exc}"}, status=400)
+        except RuntimeError:
+            # Seul cas attendu : l'installation vient d'être configurée (course ou double clic).
+            return Response({"detail": "Cette installation est déjà configurée."}, status=409)
+        except Exception:  # noqa: BLE001 - l'exception reste dans les journaux, pas sur le réseau
+            logging.getLogger(__name__).exception("Initialisation de l'installation impossible")
+            return Response(
+                {"detail": "Initialisation impossible : vérifiez les informations saisies et réessayez."},
+                status=400,
+            )
         return Response(result.as_dict(), status=201)
 
 
@@ -252,23 +310,23 @@ class ModuleCatalogView(APIView):
 
 
 class CurrencyViewSet(AuditedModelMixin, viewsets.ModelViewSet):
+    """Référentiel global des devises : hors périmètre entreprise, gardé par RolePermission."""
+
     serializer_class = CurrencySerializer
-    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission, ScopedDataAccess]
+    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission]
     required_permissions = {"*": pc.SETTINGS_MANAGE}
     queryset = Currency.objects.order_by("code")
     pagination_class = DefaultPagination
     audit_model_label = "Currency"
-    scope_by = "none"
 
 
 class ExchangeRateViewSet(AuditedModelMixin, viewsets.ModelViewSet):
     serializer_class = ExchangeRateSerializer
-    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission, ScopedDataAccess]
+    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission]
     required_permissions = {"GET": None, "*": pc.SETTINGS_MANAGE}
     queryset = ExchangeRate.objects.select_related("from_currency", "to_currency").order_by("-effective_at")
     pagination_class = DefaultPagination
     audit_model_label = "ExchangeRate"
-    scope_by = "none"
 
     @action(detail=False, methods=["get"], url_path="current")
     def current(self, request):
@@ -354,13 +412,14 @@ class ExchangeRateViewSet(AuditedModelMixin, viewsets.ModelViewSet):
 
 
 class SystemSettingViewSet(AuditedModelMixin, viewsets.ModelViewSet):
+    """Réglages : le queryset et le sérialiseur bornent lecture et écriture au périmètre."""
+
     serializer_class = SystemSettingSerializer
-    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission, ScopedDataAccess]
+    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission]
     required_permissions = {"*": pc.SETTINGS_MANAGE}
     queryset = SystemSetting.objects.select_related("company", "branch").order_by("key")
     pagination_class = DefaultPagination
     audit_model_label = "SystemSetting"
-    scope_by = "none"
 
     def get_queryset(self):
         qs = super().get_queryset()
@@ -546,7 +605,13 @@ class OutboxJournalView(APIView):
     rejoue les ventes d'une autre pharmacie du groupe.
     """
 
-    permission_classes = [IsAuthenticated, IsActiveUser]
+    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission]
+    # La file porte des ventes et des mouvements de stock : un compte sans droit de caisse ni de
+    # stock (simple lecteur catalogue, rôle personnalisé bridé) ne doit ni la lire ni y écrire.
+    required_permissions = {
+        "GET": [pc.SALE_VIEW, pc.STOCK_VIEW],
+        "POST": [pc.SALE_CREATE, pc.STOCK_ADJUST, pc.STOCK_COUNT, pc.TRANSFER_MANAGE],
+    }
 
     def _branch_id(self, request):
         """Branche de l'écriture : celle du périmètre, jamais une branche choisie par le client."""
@@ -593,7 +658,10 @@ class OutboxJournalView(APIView):
 
 
 class OutboxJournalItemView(APIView):
-    permission_classes = [IsAuthenticated, IsActiveUser]
+    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission]
+    required_permissions = {
+        "DELETE": [pc.SALE_CREATE, pc.SALE_VIEW, pc.STOCK_ADJUST, pc.STOCK_COUNT, pc.TRANSFER_MANAGE],
+    }
 
     def delete(self, request, key):
         try:
@@ -646,7 +714,9 @@ class BackupDetailView(FichierBinaireMixin, APIView):
             path = backup.archive_path(name)
         except ValueError as exc:
             return Response({"detail": str(exc)}, status=404)
-        return FileResponse(path, as_attachment=True, filename=path.name, content_type="application/zip")
+        # Django 6 ne sait plus ouvrir un ``Path`` tout seul : FileResponse attend un flux
+        # déjà ouvert (ou un itérable). Le flux est refermé par Django en fin de réponse.
+        return FileResponse(path.open("rb"), as_attachment=True, filename=path.name, content_type="application/zip")
 
 
 class BackupRestoreView(APIView):
@@ -698,12 +768,12 @@ class LocalNetworkView(APIView):
 
     def get(self, request):
         if getattr(settings, "EDITION", "") != "local":
-            return Response({"detail": "Le partage réseau ne concerne que le serveur local."}, status=404)
+            return Response({"detail": "Le partage réseau ne concerne que le poste principal."}, status=404)
         return Response(self._state())
 
     def post(self, request):
         if getattr(settings, "EDITION", "") != "local":
-            return Response({"detail": "Le partage réseau ne concerne que le serveur local."}, status=404)
+            return Response({"detail": "Le partage réseau ne concerne que le poste principal."}, status=404)
         wanted = bool(request.data.get("lan"))
         netshare.set_enabled(wanted)
         record_audit(
@@ -731,7 +801,7 @@ class RemoteAccessView(APIView):
 
     def _guard(self):
         if getattr(settings, "EDITION", "") != "local":
-            return Response({"detail": "L'accès distant ne concerne que le serveur local."}, status=404)
+            return Response({"detail": "L'accès distant ne concerne que le poste principal."}, status=404)
         return None
 
     def get(self, request):
@@ -827,6 +897,12 @@ class RemoteAccessView(APIView):
         return Response({**remote_access.state(), "message": result["message"]})
 
 
+def _account_password_matches(request) -> bool:
+    """Vrai si la requête porte le mot de passe du compte connecté (réglages sensibles)."""
+    password = request.data.get("password")
+    return isinstance(password, str) and bool(password) and request.user.check_password(password)
+
+
 class UpdateView(APIView):
     """Mise à jour silencieuse depuis l'application (bouton MAJ du Pilotage).
 
@@ -854,6 +930,11 @@ class UpdateView(APIView):
             if not has_permission_code(request.user, pc.SETTINGS_MANAGE):
                 raise PermissionDenied(
                     "Modifier la source de mise à jour demande la permission « settings.manage »."
+                )
+            if not _account_password_matches(request):
+                return Response(
+                    {"detail": "Mot de passe du compte incorrect : l'adresse du manifeste n'a pas été modifiée."},
+                    status=403,
                 )
             previous = updates.source()
             try:
@@ -948,6 +1029,11 @@ class EcommerceView(APIView):
             return Response({"detail": "Aucune entreprise configurée sur ce poste."}, status=400)
         action = str(request.data.get("action") or "configure").strip().lower()
         if action == "configure":
+            if not _account_password_matches(request):
+                return Response(
+                    {"detail": "Mot de passe du compte incorrect : la synchronisation e-commerce n'a pas été modifiée."},
+                    status=403,
+                )
             secret = request.data.get("secret") if "secret" in request.data else None
             url = request.data.get("url") if "url" in request.data else None
             try:
@@ -1051,6 +1137,7 @@ class NotificationViewSet(AuditedModelMixin, ScopedQuerysetMixin, viewsets.Model
     serializer_class = NotificationSerializer
     permission_classes = [IsAuthenticated, IsActiveUser, RolePermission, ScopedDataAccess]
     required_permissions = {
+        "GET": None,
         "POST": pc.NOTIFICATION_MANAGE,
         "PUT": pc.NOTIFICATION_MANAGE,
         "PATCH": pc.NOTIFICATION_MANAGE,

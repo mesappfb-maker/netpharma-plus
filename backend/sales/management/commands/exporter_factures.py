@@ -34,8 +34,8 @@ CARACTERES_INTERDITS = re.compile(r"[^0-9A-Za-z._-]+")
 
 
 def montant(value):
-    """Même écriture que l'interface : milliers séparés, devise en suffixe, pas de décimales."""
-    return f"{Decimal(value or 0):,.0f}".replace(",", " ") + " FC"
+    """Même écriture que l'interface : milliers séparés par un point, devise en suffixe, pas de décimales."""
+    return f"{Decimal(value or 0):,.0f}".replace(",", ".") + " FC"
 
 
 def quantite(value):
@@ -430,6 +430,8 @@ class FacturesPDF:
     def _paiements(self, payload):
         rangs = []
         for reglement in payload["payments"]:
+            if reglement["method"] == "credit":
+                continue
             libelle = PAYMENT_LABELS.get(reglement["method"], reglement["method"])
             if reglement["reference"]:
                 libelle += f" · réf. {reglement['reference']}"

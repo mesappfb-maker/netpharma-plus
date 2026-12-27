@@ -8,7 +8,7 @@ from django.utils import timezone
 
 from audit.models import AuditLog
 from licensing.models import Activation, License
-from licensing.services import OFFLINE_GRACE_DAYS, TOKEN_SALT
+from licensing.services import LEGACY_TOKEN_SALTS, OFFLINE_GRACE_DAYS, TOKEN_SALT
 
 pytestmark = pytest.mark.django_db
 
@@ -120,14 +120,41 @@ def test_desactiver_un_navigateur_libere_un_siege(api, license_obj):
 
 
 def test_le_heartbeat_renouvelle_le_jeton(api, license_obj):
-    token = activate(api, license_obj.key).data["token"]
+    activated = activate(api, license_obj.key)
+    assert activated.data["license"]["key"] == license_obj.key
+    token_payload = signing.loads(activated.data["token"], salt=TOKEN_SALT)
+    assert set(token_payload) == {"activation", "offline_until"}
+    assert license_obj.key not in activated.data["token"]
+    assert "POSTE-CAISSE-0001" not in activated.data["token"]
+
     activation = Activation.objects.get()
-    response = heartbeat(api, token)
+    response = heartbeat(api, activated.data["token"])
     assert response.status_code == 200, response.data
     assert response.data["token"]
     assert response.data["offline_until"]
+    # Le heartbeat renouvelle le jeton sans réexposer la clé complète ni l'empreinte dans le jeton.
+    assert response.data["license"]["key"] != license_obj.key
+    assert response.data["license"]["key"].endswith(license_obj.key[-4:])
+    assert license_obj.key not in str(response.data)
+    assert set(signing.loads(response.data["token"], salt=TOKEN_SALT)) == {"activation", "offline_until"}
     activation.refresh_from_db()
     assert activation.last_seen_at is not None
+
+
+def test_un_jeton_historique_reste_accepte(api, license_obj):
+    activation = Activation.objects.create(license=license_obj, fingerprint="POSTE-CAISSE-0001")
+    token = signing.dumps(
+        {
+            "activation": activation.pk,
+            "license": license_obj.key,
+            "fingerprint": activation.fingerprint,
+            "offline_until": (timezone.now() + timedelta(days=1)).isoformat(),
+        },
+        salt=LEGACY_TOKEN_SALTS[0],
+        compress=True,
+    )
+    response = heartbeat(api, token)
+    assert response.status_code == 200, response.data
 
 
 def test_un_jeton_falsifie_est_refuse(api):
@@ -203,7 +230,10 @@ def test_la_reprise_rend_un_jeton_sans_redemander_la_cle(api, license_obj):
     activate(api, license_obj.key)
     response = resume(api)
     assert response.status_code == 200, response.data
-    assert response.data["license"]["key"] == license_obj.key
+    # L'empreinte seule ne doit pas rendre la clé complète, réutilisable sur un autre poste.
+    assert response.data["license"]["key"] != license_obj.key
+    assert response.data["license"]["key"].endswith(license_obj.key[-4:])
+    assert license_obj.key not in str(response.data)
     assert response.data["device"]["fingerprint"] == "POSTE-CAISSE-0001"
     assert response.data["token"]
     assert heartbeat(api, response.data["token"]).status_code == 200

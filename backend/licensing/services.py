@@ -138,7 +138,7 @@ def _read_token(token):
         try:
             return signing.loads(token, salt=salt, max_age=timedelta(days=OFFLINE_GRACE_DAYS))
         except signing.SignatureExpired:
-            raise LicenseRefused("Jeton d'activation expiré : reconnectez ce poste au serveur.")
+            raise LicenseRefused("Code d'activation expiré : reconnectez ce poste à Internet.")
         except signing.BadSignature:
             continue
     raise LicenseRefused("Jeton d'activation invalide.")
@@ -153,18 +153,21 @@ def check_token(token):
     payload = _read_token(token)
 
     activation = (
-        Activation.objects.filter(
-            pk=payload.get("activation"),
-            license__key=payload.get("license"),
-            fingerprint=payload.get("fingerprint"),
-        )
+        Activation.objects.filter(pk=payload.get("activation"))
         .select_related("license", "license__company")
         .first()
     )
     if activation is None:
         raise LicenseRefused("Activation introuvable : réactivez ce poste.")
+    # Les jetons historiques portaient aussi la clé et l'empreinte en clair. On les accepte
+    # encore, mais seulement s'ils désignent bien la même activation ; les nouveaux jetons ne
+    # contiennent plus que l'identifiant d'activation et l'échéance hors-ligne.
+    if payload.get("license") and payload["license"] != activation.license.key:
+        raise LicenseRefused("Jeton d'activation invalide.")
+    if payload.get("fingerprint") and payload["fingerprint"] != activation.fingerprint:
+        raise LicenseRefused("Jeton d'activation invalide.")
     if activation.deactivated_at is not None:
-        raise LicenseRefused("Ce poste a été désactivé côté serveur.")
+        raise LicenseRefused("Ce poste a été désactivé par l'éditeur.")
     _ensure_usable(activation.license)
     return activation
 
@@ -179,10 +182,10 @@ def heartbeat(*, token, ip=None):
 
 def _issue_token(activation):
     offline_until = timezone.now() + timedelta(days=OFFLINE_GRACE_DAYS)
+    # Ni la clé de licence ni l'empreinte en clair dans le jeton : même intercepté ou recopié
+    # depuis le stockage du navigateur, il ne révèle pas un secret réutilisable ailleurs.
     payload = {
         "activation": activation.pk,
-        "license": activation.license.key,
-        "fingerprint": activation.fingerprint,
         "offline_until": offline_until.isoformat(),
     }
     return {
@@ -191,11 +194,14 @@ def _issue_token(activation):
     }
 
 
-def activation_payload(activation):
+def activation_payload(activation, *, reveal_key=False):
+    """Réponse d'activation. Seule l'activation explicite avec la clé complète la renvoie ;
+    reprise, heartbeat et renouvellement ne rendent qu'une clé masquée."""
     license_obj = activation.license
+    key = license_obj.key if reveal_key else f"{license_obj.key[:5]}••••-••••-{license_obj.key[-4:]}"
     return {
         "license": {
-            "key": license_obj.key,
+            "key": key,
             "company": license_obj.company.name,
             "label": license_obj.label,
             "expires_at": license_obj.expires_at.isoformat(),

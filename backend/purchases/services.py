@@ -63,12 +63,18 @@ def receive_purchase_order(order, user, received_lines=None, request=None, note=
     fournisseur déduite), la fiche produit reprend ce coût et — si une marge a été choisie — le prix
     de vente que le gérant a décidé, et le lot portant la date de péremption est créé.
     """
-    order = PurchaseOrder.objects.select_for_update().get(pk=order.pk)
+    order = (
+        PurchaseOrder.objects.select_for_update()
+        .select_related("company", "branch", "supplier")
+        .get(pk=order.pk)
+    )
     if order.status in (PurchaseOrder.Status.RECEIVED, PurchaseOrder.Status.CANCELLED):
         raise BusinessRuleViolation("Cette commande ne peut plus être réceptionnée.")
 
     wanted = _normalize_lines(received_lines)
-    lines = list(order.lines.select_related("variant__product__tax"))
+    # Les lignes sont verrouillées elles aussi : deux réceptions simultanées de la même commande
+    # (deux postes, double clic) ne doivent pas comptabiliser deux fois la même quantité restante.
+    lines = list(order.lines.select_for_update().select_related("variant__product__tax"))
     supplier_reference = (order.supplier_invoice_number or order.reference)[:64]
     receipt = None
     repriced = []

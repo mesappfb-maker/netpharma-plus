@@ -899,7 +899,7 @@ function SupplierModal({
           </Field>
         </div>
         <p className="rounded-xl border border-slate-200 px-3 py-2 text-[11px] leading-relaxed text-slate-500 sm:col-span-2 dark:border-white/10">
-          L’entreprise est prise de la branche active : le serveur refuse toute entreprise hors de votre
+          L’entreprise est prise de la branche active : l’application refuse toute entreprise hors de votre
           périmètre. Le statut (actif / inactif / archivé) n’est pas modifiable depuis ce formulaire, il passe par l’archivage.
         </p>
         {(localError !== '' || save.error) && (

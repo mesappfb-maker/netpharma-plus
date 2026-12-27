@@ -209,10 +209,25 @@ fn stop_sidecar(app: &AppHandle) {
     let Some(sidecar) = app.try_state::<Sidecar>() else {
         return;
     };
-    let Ok(mut guard) = sidecar.0.lock() else { return };
-    if let Some(mut child) = guard.take() {
-        let _ = child.kill();
-        let _ = child.wait();
+    if let Ok(mut guard) = sidecar.0.lock() {
+        if let Some(mut child) = guard.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+    // Un serveur lancé par Windows ou une caisse précédente est « réutilisé » (aucun handle enfant
+    // dans Sidecar) : sans cet arrêt par nom, il survivait à la caisse et bloquait l'installateur
+    // de mise à jour pendant 30 minutes.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = Command::new("taskkill")
+            .args(["/IM", SERVER_EXE, "/T", "/F"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
     }
 }
 

@@ -1,4 +1,3 @@
-from django.db.models import Q
 from rest_framework import viewsets
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -18,7 +17,9 @@ class AuditLogViewSet(CSVExportMixin, viewsets.ReadOnlyModelViewSet):
 
     serializer_class = AuditLogSerializer
     permission_classes = [IsAuthenticated, IsActiveUser, RolePermission]
-    required_permissions = {"GET": pc.AUDIT_VIEW}
+    # Toute méthode exige la lecture du journal ; les écritures n'existent pas dans ce
+    # viewset en lecture seule et répondent donc 405 (et non 403) au gérant habilité.
+    required_permissions = {"*": pc.AUDIT_VIEW}
     filterset_class = AuditLogFilter
     ordering_fields = ["created_at"]
     pagination_class = DefaultPagination
@@ -43,9 +44,12 @@ class AuditLogViewSet(CSVExportMixin, viewsets.ReadOnlyModelViewSet):
             return qs
         companies = set(get_allowed_company_ids(user))
         branches = set(get_allowed_branch_ids(user))
-        return qs.filter(
-            Q(company_id__in=companies) | Q(branch_id__in=branches) | Q(company__isnull=True, branch__isnull=True)
-        )
+        # Les lignes sans entreprise ni branche (échecs de licence, réglages globaux) ne
+        # concernent pas un utilisateur d'entreprise : les lui montrer fuiterait des
+        # identifiants ou des empreintes d'autres installations.
+        from django.db.models import Q
+
+        return qs.filter(Q(company_id__in=companies) | Q(branch_id__in=branches))
 
 
 class AuditActionListView(APIView):

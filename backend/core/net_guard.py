@@ -4,12 +4,20 @@ Deux règles simples : le trafic sortant passe en HTTPS (HTTP toléré uniquemen
 locale pour les tests et un service installé sur le même poste), et une adresse qui pointe vers
 le réseau interne ou les métadonnées cloud est refusée. Les redirections sont revalidées une à
 une pour empêcher un serveur de renvoyer la requête vers une cible interdite.
+
+La résolution DNS qui a été validée est celle réellement utilisée pour la connexion TCP : la
+connexion est épinglée sur l'adresse IP vérifiée (en gardant le nom d'hôte pour l'en-tête Host
+et le SNI TLS). Un attaquant qui change l'enregistrement DNS entre la vérification et la
+connexion (DNS rebinding) retombe donc sur l'adresse refusée, jamais sur 127.0.0.1 ou
+169.254.169.254.
 """
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import socket
+import ssl
 import urllib.parse
 import urllib.request
 
@@ -70,21 +78,73 @@ def _resolve(hostname: str, port: int) -> list[str]:
     return list(dict.fromkeys(addresses))
 
 
-def ensure_safe_destination(url: str, *, label: str = "L'adresse") -> str:
-    """Vérifie que l'hôte résolu est public (ou la boucle locale explicitement demandée)."""
-    cleaned = validate_outbound_url(url, label=label)
+def _validated_target(
+    url: str, *, label: str = "L'adresse", allow_loopback_http: bool = True
+) -> tuple[str, urllib.parse.SplitResult, int, str]:
+    """Valide l'URL, résout une seule fois et renvoie l'adresse IP à utiliser pour la connexion."""
+    cleaned = validate_outbound_url(url, label=label, allow_loopback_http=allow_loopback_http)
     parsed = urllib.parse.urlsplit(cleaned)
     hostname = parsed.hostname or ""
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     loopback = is_loopback_host(hostname)
-    for address in _resolve(hostname, port):
+    addresses = _resolve(hostname, port)
+    for address in addresses:
         ip = ipaddress.ip_address(address)
         if loopback:
             if not ip.is_loopback:
                 raise UnsafeUrl(f"{label} ne pointe pas vers la boucle locale.")
         elif not ip.is_global:
             raise UnsafeUrl(f"{label} pointe vers une adresse interne non autorisée.")
+    return cleaned, parsed, port, addresses[0]
+
+
+def ensure_safe_destination(url: str, *, label: str = "L'adresse") -> str:
+    """Vérifie que l'hôte résolu est public (ou la boucle locale explicitement demandée)."""
+    cleaned, _parsed, _port, _address = _validated_target(url, label=label)
     return cleaned
+
+
+def _pinned_factory(connection_class, address: str):
+    """Fabrique de connexion HTTP(S) dont le socket TCP vise l'IP validée, pas une re-résolution."""
+
+    def factory(host, **kwargs):
+        conn = connection_class(host, **kwargs)
+        create = conn._create_connection
+
+        def pinned(target, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None):
+            return create((address, target[1]), timeout, source_address)
+
+        conn._create_connection = pinned
+        return conn
+
+    return factory
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def __init__(self, *, label: str, allow_loopback_http: bool = True):
+        super().__init__()
+        self.label = label
+        self.allow_loopback_http = allow_loopback_http
+
+    def http_open(self, req):
+        _cleaned, _parsed, _port, address = _validated_target(
+            req.full_url, label=self.label, allow_loopback_http=self.allow_loopback_http
+        )
+        return self.do_open(_pinned_factory(http.client.HTTPConnection, address), req)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, *, label: str, allow_loopback_http: bool = True, context=None):
+        super().__init__(context=context)
+        self.label = label
+        self.allow_loopback_http = allow_loopback_http
+
+    def https_open(self, req):
+        _cleaned, _parsed, _port, address = _validated_target(
+            req.full_url, label=self.label, allow_loopback_http=self.allow_loopback_http
+        )
+        context = self._context if self._context is not None else ssl.create_default_context()
+        return self.do_open(_pinned_factory(http.client.HTTPSConnection, address), req, context=context)
 
 
 class SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -115,9 +175,17 @@ def open_outbound(
     label: str = "L'adresse",
     follow_redirects: bool = True,
 ):
-    """Ouvre une requête sortante après contrôle de la destination et des redirections."""
+    """Ouvre une requête sortante après contrôle de la destination et des redirections.
+
+    Les gestionnaires épinglés remplacent ceux d'urllib : aucun mandataire d'environnement
+    (HTTP_PROXY) ne peut détourner l'appel, et chaque connexion (y compris après redirection)
+    vise l'adresse IP issue de la résolution qui vient d'être validée.
+    """
     ensure_safe_destination(request.full_url, label=label)
     opener = urllib.request.build_opener(
-        SafeRedirectHandler(label=label, follow_redirects=follow_redirects)
+        urllib.request.ProxyHandler({}),
+        _PinnedHTTPHandler(label=label),
+        _PinnedHTTPSHandler(label=label),
+        SafeRedirectHandler(label=label, follow_redirects=follow_redirects),
     )
     return opener.open(request, timeout=timeout)

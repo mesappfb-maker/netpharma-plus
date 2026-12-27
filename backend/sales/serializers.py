@@ -1,11 +1,12 @@
 """Sérialiseurs de l'encaissement : le client envoie des identifiants, jamais des prix."""
 
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from rest_framework import serializers
 
 from branches.models import Branch
 from core.branch_scope import get_allowed_branch_ids, resolve_active_branch
+from core.fields import LocalDecimalField
 from customers.serializers import CustomerBriefSerializer
 from sales.models import (
     DiscountApproval,
@@ -176,8 +177,8 @@ class PromotionSerializer(serializers.ModelSerializer):
 
 class SaleLineInputSerializer(serializers.Serializer):
     variant = serializers.IntegerField(min_value=1)
-    quantity = serializers.DecimalField(max_digits=14, decimal_places=3)
-    discount_total = serializers.DecimalField(
+    quantity = LocalDecimalField(max_digits=14, decimal_places=3)
+    discount_total = LocalDecimalField(
         max_digits=14, decimal_places=2, required=False, default=Decimal("0"), min_value=Decimal("0")
     )
 
@@ -189,8 +190,8 @@ class SaleLineInputSerializer(serializers.Serializer):
 
 class PaymentInputSerializer(serializers.Serializer):
     method = serializers.ChoiceField(choices=PaymentMethod.choices)
-    amount = serializers.DecimalField(max_digits=14, decimal_places=2)
-    tendered = serializers.DecimalField(max_digits=14, decimal_places=2, required=False)
+    amount = LocalDecimalField(max_digits=14, decimal_places=2)
+    tendered = LocalDecimalField(max_digits=14, decimal_places=2, required=False)
     operator = serializers.CharField(required=False, allow_blank=True, max_length=16)
     reference = serializers.CharField(required=False, allow_blank=True, max_length=64)
     card_last4 = serializers.CharField(required=False, allow_blank=True, max_length=4)
@@ -259,10 +260,10 @@ class DiscountApprovalInputSerializer(serializers.Serializer):
 
     branch = serializers.IntegerField(required=False)
     pin = serializers.CharField(write_only=True, max_length=8)
-    percent = serializers.DecimalField(
+    percent = LocalDecimalField(
         max_digits=5, decimal_places=2, min_value=Decimal("0.01"), max_value=Decimal("100")
     )
-    amount = serializers.DecimalField(
+    amount = LocalDecimalField(
         max_digits=14, decimal_places=2, required=False, default=Decimal("0"), min_value=Decimal("0")
     )
 
@@ -286,7 +287,7 @@ class PosRulesInputSerializer(serializers.Serializer):
     """Seuil de remise configurable, en pourcentage du montant de la ligne ou du ticket."""
 
     branch = serializers.IntegerField(required=False)
-    discount_max_percent_without_approval = serializers.DecimalField(
+    discount_max_percent_without_approval = LocalDecimalField(
         max_digits=5,
         decimal_places=2,
         min_value=Decimal("0"),
@@ -297,7 +298,7 @@ class PosRulesInputSerializer(serializers.Serializer):
 
 class ReturnLineInputSerializer(serializers.Serializer):
     sale_line = serializers.IntegerField(min_value=1)
-    quantity = serializers.DecimalField(max_digits=14, decimal_places=3)
+    quantity = LocalDecimalField(max_digits=14, decimal_places=3)
 
     def validate_quantity(self, value):
         if value <= 0:
@@ -334,7 +335,9 @@ class ReturnCreateSerializer(serializers.Serializer):
     reason = serializers.CharField(max_length=255)
     restock = serializers.BooleanField(default=True)
     refund = serializers.BooleanField(default=False)
-    refund_method = serializers.ChoiceField(choices=PaymentMethod.choices, default=PaymentMethod.CASH)
+    refund_method = serializers.ChoiceField(
+        choices=PaymentMethod.choices, required=False, allow_null=True, default=None
+    )
     idempotency_key = serializers.CharField(required=False, allow_blank=True, max_length=64)
 
     def validate_lines(self, value):
@@ -376,8 +379,15 @@ class PendingBasketSerializer(serializers.ModelSerializer):
 
     def validate_branch(self, value):
         request = self.context.get("request")
-        if request is not None and value.id not in get_allowed_branch_ids(request.user):
-            raise serializers.ValidationError("Branche hors de votre périmètre.")
+        if value is not None:
+            if request is not None and value.id not in get_allowed_branch_ids(request.user):
+                raise serializers.ValidationError("Branche hors de votre périmètre.")
+            if (
+                self.instance is not None
+                and getattr(self.instance, "company_id", None) is not None
+                and value.company_id != self.instance.company_id
+            ):
+                raise serializers.ValidationError("Un panier ne peut pas changer d'entreprise.")
         return value
 
     def validate_lines(self, value):
@@ -390,10 +400,12 @@ class PendingBasketSerializer(serializers.ModelSerializer):
             try:
                 variant_id = int(row["variant"])
                 quantity = Decimal(str(row["quantity"]))
-            except (KeyError, TypeError, ValueError):
+            except (KeyError, TypeError, ValueError, InvalidOperation):
                 raise serializers.ValidationError("Chaque ligne exige « variant » et « quantity ».")
-            if quantity <= 0:
+            if not quantity.is_finite() or quantity <= 0:
                 raise serializers.ValidationError("La quantité doit être strictement positive.")
+            if quantity > Decimal("99999999999.999"):
+                raise serializers.ValidationError("La quantité est trop grande.")
             cleaned.append({"variant": variant_id, "quantity": str(quantity)})
         return cleaned
 
@@ -448,6 +460,19 @@ class ProformaSerializer(serializers.ModelSerializer):
         ]
         validators = []
 
+    def validate_branch(self, value):
+        request = self.context.get("request")
+        if value is not None:
+            if request is not None and value.id not in get_allowed_branch_ids(request.user):
+                raise serializers.ValidationError("Branche hors de votre périmètre.")
+            if (
+                self.instance is not None
+                and getattr(self.instance, "company_id", None) is not None
+                and value.company_id != self.instance.company_id
+            ):
+                raise serializers.ValidationError("Un proforma ne peut pas changer d'entreprise.")
+        return value
+
     def validate_lines(self, value):
         if not isinstance(value, list) or not value:
             raise serializers.ValidationError("Le proforma doit contenir au moins une ligne.")
@@ -458,10 +483,12 @@ class ProformaSerializer(serializers.ModelSerializer):
             try:
                 variant_id = int(row["variant"])
                 quantity = Decimal(str(row["quantity"]))
-            except (KeyError, TypeError, ValueError):
+            except (KeyError, TypeError, ValueError, InvalidOperation):
                 raise serializers.ValidationError("Chaque ligne exige « variant » et « quantity ».")
-            if quantity <= 0:
+            if not quantity.is_finite() or quantity <= 0:
                 raise serializers.ValidationError("La quantité doit être strictement positive.")
+            if quantity > Decimal("99999999999.999"):
+                raise serializers.ValidationError("La quantité est trop grande.")
             cleaned.append({"variant": variant_id, "quantity": str(quantity)})
         return cleaned
 
@@ -484,7 +511,10 @@ class ProformaSerializer(serializers.ModelSerializer):
         if branch is None:
             raise serializers.ValidationError({"branch": "Aucune branche active : envoyez l'en-tête X-Branch-Id."})
         attrs["branch"] = branch
-        if not attrs.get("lines"):
+        if "lines" in attrs:
+            if not attrs["lines"]:
+                raise serializers.ValidationError({"lines": "Le proforma doit contenir au moins une ligne."})
+        elif self.instance is None:
             raise serializers.ValidationError({"lines": "Le proforma doit contenir au moins une ligne."})
         return attrs
 

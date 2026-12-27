@@ -72,9 +72,18 @@ export async function machineFingerprint(): Promise<string> {
   return invoke<string>('machine_id')
 }
 
+/** Jeton signé du poste, joint en en-tête des appels API et en `?t=` des URL de médias. */
+export function licenseToken(): string | null {
+  try {
+    return localStorage.getItem(TOKEN_KEY)
+  } catch {
+    return null
+  }
+}
+
 export const licenseStore = {
   get token(): string | null {
-    return localStorage.getItem(TOKEN_KEY)
+    return licenseToken()
   },
   get meta(): LicenseMeta | null {
     try {
@@ -108,7 +117,7 @@ async function call<T>(path: string, body: unknown): Promise<T> {
       body: JSON.stringify(body),
     })
   } catch {
-    throw new LicenseError(0, 'network_error', 'Le serveur d’activation ne répond pas depuis ce poste. Vérifiez le réseau de l’atelier, puis réessayez.')
+    throw new LicenseError(0, 'network_error', 'Le service d’activation ne répond pas depuis ce poste. Vérifiez le réseau de l’atelier, puis réessayez.')
   }
   const payload = (await response.json().catch(() => null)) as
     | (T & { error?: { code?: string; message?: string } })

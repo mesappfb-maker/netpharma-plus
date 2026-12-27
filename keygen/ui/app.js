@@ -22,6 +22,7 @@ async function api(path, options = {}) {
     if (renewed.ok) {
       const data = await renewed.json();
       accessToken = data.access;
+      if (data.refresh) refreshToken = data.refresh;
       headers["Authorization"] = "Bearer " + accessToken;
       return fetch(serverBase() + path, { ...options, headers });
     }
@@ -33,12 +34,12 @@ async function api(path, options = {}) {
 async function login() {
   const btn = $("loginBtn");
   btn.disabled = true;
-  show($("loginMsg"), true, "Connexion…");
+  show($("loginMsg"), true, "Connexion...");
   try {
     const response = await fetch(serverBase() + "/api/v1/auth/login/", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email: $("email").value.trim(), password: $("password").value }),
+      body: JSON.stringify({ identifier: $("email").value.trim(), password: $("password").value }),
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data?.error?.message || "Connexion refusée.");
@@ -46,7 +47,8 @@ async function login() {
     refreshToken = data.refresh;
     localStorage.setItem("mcg.server", serverBase());
     localStorage.setItem("mcg.email", $("email").value.trim());
-    show($("loginMsg"), true, "Connecté en tant que " + data.user.full_name + ".");
+    // textContent : le nom du compte vient du serveur et ne doit jamais être interprété comme du HTML.
+    show($("loginMsg"), true, "Connecté en tant que " + String(data.user?.full_name || ""));
     $("genCard").classList.remove("hidden");
     $("listCard").classList.remove("hidden");
     await loadCompanies();
@@ -58,39 +60,61 @@ async function login() {
   }
 }
 
+/** Remplit le sélecteur avec des nœuds DOM (jamais innerHTML : les noms viennent de la base client). */
+function fillCompanies(companies) {
+  const select = $("company");
+  select.replaceChildren(
+    ...companies.map((company) => {
+      const option = document.createElement("option");
+      option.value = String(company.id);
+      option.textContent = company.name + (company.city ? " — " + company.city : "");
+      return option;
+    }),
+  );
+}
+
+/** Construit une ligne de tableau sans passer par du HTML interpolé (protection XSS stockée). */
+function row(cells) {
+  const tr = document.createElement("tr");
+  for (const cell of cells) {
+    const td = document.createElement("td");
+    if (cell.className) td.className = cell.className;
+    td.textContent = String(cell.text ?? "");
+    tr.appendChild(td);
+  }
+  return tr;
+}
+
 async function loadCompanies() {
   const response = await api("/api/v1/licensing/admin/companies/");
   if (!response.ok) throw new Error("Liste des sociétés indisponible.");
   const data = await response.json();
-  $("company").innerHTML = data.results
-    .map((c) => `<option value="${c.id}">${c.name}${c.city ? " — " + c.city : ""}</option>`)
-    .join("");
+  fillCompanies(Array.isArray(data.results) ? data.results : []);
 }
 
 async function loadLicenses() {
   const response = await api("/api/v1/licensing/admin/licenses/");
   if (!response.ok) return;
   const data = await response.json();
-  $("licenseRows").innerHTML = data.results
-    .map((l) => {
-      const exp = new Date(l.expires_at);
-      const date = exp.toLocaleDateString("fr-FR");
-      const past = exp < new Date();
-      return `<tr>
-        <td class="key">${l.key}</td>
-        <td>${l.company_name}</td>
-        <td>${l.seats_used}/${l.max_devices}</td>
-        <td>${date}${past ? " (expirée)" : ""}</td>
-        <td>${l.status}</td>
-      </tr>`;
-    })
-    .join("");
+  const rows = (Array.isArray(data.results) ? data.results : []).map((license) => {
+    const exp = new Date(license.expires_at);
+    const date = exp.toLocaleDateString("fr-FR");
+    const past = exp < new Date();
+    return row([
+      { text: license.key, className: "key" },
+      { text: license.company_name },
+      { text: `${license.seats_used}/${license.max_devices}` },
+      { text: date + (past ? " (expirée)" : "") },
+      { text: license.status },
+    ]);
+  });
+  $("licenseRows").replaceChildren(...rows);
 }
 
 async function generate() {
   const btn = $("genBtn");
   btn.disabled = true;
-  show($("genMsg"), true, "Génération…");
+  show($("genMsg"), true, "Génération...");
   $("keyBox").style.display = "none";
   try {
     const response = await api("/api/v1/licensing/admin/licenses/", {
@@ -109,7 +133,7 @@ async function generate() {
     $("keyValue").textContent = data.key;
     $("keyMeta").textContent = `${data.company_name} · ${data.max_devices} poste(s) · valable jusqu'au ${exp}`;
     $("keyBox").style.display = "block";
-    show($("genMsg"), true, "Licence créée — communiquez cette clé au client.");
+    show($("genMsg"), true, "Licence créée : communiquez cette clé au client.");
     await loadLicenses();
   } catch (error) {
     show($("genMsg"), false, error.message);

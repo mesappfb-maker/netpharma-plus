@@ -1,4 +1,4 @@
-import { api, downloadFile, list, type Paged, type Query } from './client'
+import { api, downloadFile, list, listPage, type Paged, type Query } from './client'
 import type {
   AuditEntry,
   Branch,
@@ -15,6 +15,7 @@ import type {
   DashboardSummary,
   EcommerceState,
   EquivalentsResponse,
+  BulkMarginResult,
   Expense,
   ImportReport,
   Lot,
@@ -174,6 +175,7 @@ export const auth = {
   logout: (refresh: string | null) => api.post<{ status: string }>('/auth/logout/', { refresh }, { auth: false }),
   changePassword: (current: string, next: string) =>
     api.post<{ status: string }>('/auth/password/change/', { old_password: current, new_password: next }),
+  confirmPassword: (password: string) => api.post<{ ok: boolean }>('/auth/confirm-password/', { password }),
   forgotPassword: (identifier: string) =>
     api.post<{ sent: boolean }>('/auth/password/forgot/', { identifier }, { auth: false }),
   resetPassword: (token: string, newPassword: string) =>
@@ -250,10 +252,22 @@ export const products = {
   posSelect: () => api.get<PosSelectResponse>('/products/pos/', { query: { light: 1 } }),
   /** Produits en relation : équivalents par formule (DCI) et associations manuelles de l'équipe. */
   equivalents: (id: number) => api.get<EquivalentsResponse>(`/products/${id}/equivalents/`),
-  linkEquivalent: (id: number, related: number) =>
-    api.post<EquivalentsResponse>(`/products/${id}/equivalents/`, { related }),
-  unlinkEquivalent: (id: number, related: number) =>
-    api.del<EquivalentsResponse>(`/products/${id}/equivalents/`, { query: { related } }),
+  linkEquivalent: (id: number, related: number, password: string) =>
+    api.post<EquivalentsResponse>(`/products/${id}/equivalents/`, { related, password }),
+  unlinkEquivalent: (id: number, related: number, password: string) =>
+    api.del<EquivalentsResponse>(`/products/${id}/equivalents/`, { query: { related, password } }),
+  /** Marge en % du coût : `set` fixe la marge, `add` ajoute des points à la marge actuelle. */
+  bulkMargin: (
+    body: {
+      mode: 'set' | 'add'
+      value: string
+      ids?: number[]
+      dry_run?: boolean
+      confirm_scope?: boolean
+    },
+    query: Query = {},
+    options: { signal?: AbortSignal } = {},
+  ) => api.post<BulkMarginResult>('/products/bulk-margin/', body, { query, signal: options.signal }),
   get: (id: number) => api.get<Product>(`/products/${id}/`),
   create: (body: Record<string, unknown>) => api.post<Product>('/products/', body),
   update: (id: number, body: Record<string, unknown>) => api.patch<Product>(`/products/${id}/`, body),
@@ -266,6 +280,9 @@ export const products = {
   remove: (id: number) => api.del(`/products/${id}/`),
   history: (id: number, query: Query = {}) => api.get<ProductHistory>(`/products/${id}/history/`, { query }),
   variants: (query: Query = {}) => list<ProductVariant>('/variants/', query),
+  /** Une page de variantes : le sélecteur d’entrée ne télécharge que les premiers résultats. */
+  variantsPage: (query: Query = {}, options: { signal?: AbortSignal } = {}) =>
+    listPage<ProductVariant>('/variants/', query, options),
   createVariant: (body: Record<string, unknown>) => api.post<ProductVariant>('/variants/', body),
   updateVariant: (id: number, body: Record<string, unknown>) => api.patch<ProductVariant>(`/variants/${id}/`, body),
   categories: (query: Query = {}) => list<Category>('/categories/', query),
@@ -310,6 +327,8 @@ export type ReferenceCatalogQuery = {
   source_doc?: string
   imported?: string
   has_amm?: boolean
+  letter?: string
+  sort?: string
   page?: number
   page_size?: number
 }
@@ -380,6 +399,8 @@ export const transfers = {
 
 export const purchases = {
   suppliers: (query: Query = {}) => list<Supplier>('/suppliers/', query),
+  suppliersPage: (query: Query = {}, options: { signal?: AbortSignal } = {}) =>
+    listPage<Supplier>('/suppliers/', query, options),
   createSupplier: (body: Record<string, unknown>) => api.post<Supplier>('/suppliers/', body),
   updateSupplier: (id: number, body: Record<string, unknown>) => api.patch<Supplier>(`/suppliers/${id}/`, body),
   /** DELETE = archivage logique côté serveur (AuditedModelMixin.archive) ; « status » est en lecture seule. */
@@ -388,6 +409,8 @@ export const purchases = {
   importSuppliersCsv: (file: File, { dryRun = true }: { dryRun?: boolean } = {}) =>
     api.post<ImportReport>('/suppliers/import-csv/', csvImportForm(file, dryRun)),
   orders: (query: Query = {}) => list<PurchaseOrder>('/purchase-orders/', query),
+  ordersPage: (query: Query = {}, options: { signal?: AbortSignal } = {}) =>
+    listPage<PurchaseOrder>('/purchase-orders/', query, options),
   /**
    * Ligne de l'écran « Nouvelle entrée » : le prix d'achat, la remise consentie, la marge choisie
    * (pourcentage ou montant) et, si l'article périme, la date et le numéro de lot.
@@ -429,6 +452,12 @@ export const cash = {
   movements: (query: Query = {}) => list<CashMovement>('/cash-movements/', query),
   expenses: (query: Query = {}) => list<Expense>('/expenses/', query),
   createExpense: (body: Record<string, unknown>) => api.post<Expense>('/expenses/', body),
+  /** Justificatif de dépense : PNG/JPEG (2 Mo max) ou PDF (5 Mo max), renvoie l'adresse à poser sur `receipt_url`. */
+  uploadReceipt: (file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    return api.post<{ receipt_url: string; name: string; size: number }>('/expenses/upload-receipt/', form)
+  },
 }
 
 export const customers = {
@@ -687,6 +716,7 @@ export type UpdateAvailable = {
 export type UpdateState = {
   current_version: string
   source: string
+  default_source?: string
   source_configured: boolean
   status: 'idle' | 'available' | 'downloading' | 'ready' | 'error' | 'uptodate'
   available: UpdateAvailable | null
@@ -715,7 +745,7 @@ export const maintenance = {
   updateState: () => api.get<UpdateState>('/updates/'),
   updateAction: (
     body:
-      | { action: 'source'; source: string }
+      | { action: 'source'; source: string; password: string }
       | { action: 'check' }
       | { action: 'download' }
       | { action: 'restart' },
@@ -723,7 +753,7 @@ export const maintenance = {
   ecommerce: () => api.get<EcommerceState>('/ecommerce/'),
   ecommerceAction: (
     body:
-      | { action: 'configure'; enabled: boolean; url?: string; secret?: string }
+      | { action: 'configure'; enabled: boolean; url?: string; secret?: string; password: string }
       | { action: 'test' }
       | { action: 'flush' }
       | { action: 'retry-failed' }

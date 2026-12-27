@@ -15,8 +15,8 @@ Le gérant n'a plus à recevoir ni à installer un fichier .exe à chaque versio
 Le manifeste attendu est un JSON ::
 
     {
-      "version": "1.1.0",
-      "installer_url": "https://exemple.tld/NetPharmaPlus-Setup-1.1.0.exe",
+      "version": "1.1.1",
+      "installer_url": "https://exemple.tld/NetPharmaPlus-Setup-1.1.1.exe",
       "sha256": "…64 caractères hexadécimaux…",
       "size": 261332512,
       "notes": "Ce qui change dans cette version.",
@@ -57,6 +57,7 @@ MAX_MANIFEST_BYTES = 128 * 1024
 CHUNK = 1024 * 1024
 USER_AGENT = f"NetPharmaPlus/{product.VERSION} (mise-a-jour)"
 ENV_SOURCE = "NETPHARMA_UPDATE_MANIFEST_URL"
+DEFAULT_SOURCE = "https://github.com/mesappfb-maker/netpharma-plus/releases/latest/download/manifest.json"
 
 _VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.-]+)?$")
 _SHA_RE = re.compile(r"^[0-9a-fA-F]{64}$")
@@ -170,16 +171,23 @@ def _reconcile_applied(state: dict) -> bool:
 
 
 def source() -> str:
-    """Adresse du manifeste : variable d'environnement prioritaire, sinon réglage enregistré."""
+    """Adresse du manifeste : variable d'environnement prioritaire, sinon réglage enregistré.
+
+    Sans réglage enregistré (installation neuve), la caisse lit le manifeste publié par
+    l'éditeur sur GitHub. Un réglage enregistré avec une adresse vide (« Retirer ») désactive
+    volontairement la mise à jour.
+    """
     forced = (os.environ.get(ENV_SOURCE) or "").strip()
     if forced:
         return forced
     try:
         config = json.loads((updates_dir() / CONFIG_FILE).read_text(encoding="utf-8"))
     except (OSError, ValueError, TypeError):
-        return ""
-    value = config.get("source") if isinstance(config, dict) else ""
-    return value.strip() if isinstance(value, str) else ""
+        return DEFAULT_SOURCE
+    if not isinstance(config, dict):
+        return DEFAULT_SOURCE
+    value = config.get("source")
+    return value.strip() if isinstance(value, str) else DEFAULT_SOURCE
 
 
 def _validate_source(value: str) -> str:
@@ -187,7 +195,7 @@ def _validate_source(value: str) -> str:
     if not clean:
         return ""
     try:
-        return validate_outbound_url(clean, label="L'adresse du manifeste de mise à jour")
+        return validate_outbound_url(clean, label="L'adresse de mise à jour")
     except UnsafeUrl as exc:
         raise UpdateError(str(exc)) from exc
 
@@ -210,7 +218,7 @@ def configure_source(value: str) -> dict:
 
 def _fetch_manifest(url: str) -> dict:
     try:
-        safe_url = validate_outbound_url(url, label="L'adresse du manifeste de mise à jour")
+        safe_url = validate_outbound_url(url, label="L'adresse de mise à jour")
     except UnsafeUrl as exc:
         raise UpdateError(str(exc)) from exc
     request = urllib.request.Request(
@@ -218,10 +226,10 @@ def _fetch_manifest(url: str) -> dict:
         headers={"User-Agent": USER_AGENT, "Accept": "application/json", "Cache-Control": "no-cache"},
     )
     try:
-        with open_outbound(request, timeout=20, label="L'adresse du manifeste de mise à jour") as response:
+        with open_outbound(request, timeout=20, label="L'adresse de mise à jour") as response:
             code = getattr(response, "status", 200)
             if code != 200:
-                raise UpdateError(f"Le serveur de mise à jour a répondu {code}.")
+                raise UpdateError(f"Le service de mise à jour a répondu {code}.")
             raw = response.read(MAX_MANIFEST_BYTES + 1)
     except UpdateError:
         raise
@@ -229,19 +237,19 @@ def _fetch_manifest(url: str) -> dict:
         raise UpdateError(str(exc)) from exc
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         raise UpdateError(
-            "Impossible de joindre le serveur de mise à jour. Vérifiez la connexion Internet puis réessayez."
+            "Impossible de joindre le service de mise à jour. Vérifiez la connexion Internet puis réessayez."
         )
     if len(raw) > MAX_MANIFEST_BYTES:
-        raise UpdateError("Le manifeste de mise à jour est anormalement volumineux.")
+        raise UpdateError("Les informations de mise à jour sont anormalement volumineuses.")
     try:
         payload = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
-        raise UpdateError("Le manifeste de mise à jour est illisible (JSON attendu).")
+        raise UpdateError("Les informations de mise à jour sont illisibles (JSON attendu).")
     if not isinstance(payload, dict):
-        raise UpdateError("Le manifeste de mise à jour est illisible.")
+        raise UpdateError("Les informations de mise à jour sont illisibles.")
     version = str(payload.get("version") or "").strip()
     if version_tuple(version) is None:
-        raise UpdateError("Le manifeste de mise à jour ne porte pas de numéro de version valide.")
+        raise UpdateError("Les informations de mise à jour ne portent pas de numéro de version valide.")
     installer_url = urllib.parse.urljoin(url, str(payload.get("installer_url") or "").strip())
     try:
         installer_url = validate_outbound_url(installer_url, label="L'adresse de l'installeur")
@@ -249,22 +257,22 @@ def _fetch_manifest(url: str) -> dict:
         raise UpdateError(str(exc)) from exc
     sha256 = str(payload.get("sha256") or "").strip().lower()
     if not _SHA_RE.match(sha256):
-        raise UpdateError("Le manifeste de mise à jour ne donne pas d'empreinte SHA-256 valide.")
+        raise UpdateError("L'empreinte de sécurité du fichier de mise à jour est absente ou invalide.")
     raw_size = payload.get("size")
     if raw_size is None:
-        raise UpdateError("Le manifeste de mise à jour ne précise pas la taille de l'installeur.")
+        raise UpdateError("Les informations de mise à jour ne précisent pas la taille de l'installeur.")
     try:
         size = int(raw_size)
     except (TypeError, ValueError):
-        raise UpdateError("La taille de l'installeur dans le manifeste est invalide.")
+        raise UpdateError("La taille annoncée pour l'installeur est invalide.")
     if size <= 0 or size > MAX_INSTALLER_BYTES:
-        raise UpdateError("La taille de l'installeur dans le manifeste est invalide.")
+        raise UpdateError("La taille annoncée pour l'installeur est invalide.")
     signature = payload.get("signature")
     if not isinstance(signature, str) or not signature.strip():
-        raise UpdateError("Le manifeste de mise à jour n'est pas signé par l'éditeur : mise à jour refusée.")
+        raise UpdateError("Le fichier de mise à jour n'est pas signé par l'éditeur : mise à jour refusée.")
     signature = signature.strip()
     if not update_signing.verify_signature(version, sha256, size, signature):
-        raise UpdateError("La signature du manifeste de mise à jour est invalide : mise à jour refusée.")
+        raise UpdateError("La signature de sécurité de la mise à jour est invalide : mise à jour refusée.")
     notes = payload.get("notes") or ""
     if not isinstance(notes, str):
         notes = ""
@@ -283,7 +291,7 @@ def check_for_update() -> dict:
     url = source()
     if not url:
         raise UpdateError(
-            "Aucune source de mise à jour n'est configurée. Renseignez l'adresse du manifeste dans "
+            "Aucune source de mise à jour n'est configurée. Renseignez l'adresse de mise à jour dans "
             "Paramètres → Réseau & sauvegardes."
         )
     try:
@@ -354,6 +362,7 @@ def status() -> dict:
     return {
         "current_version": current_version(),
         "source": source_url,
+        "default_source": DEFAULT_SOURCE,
         "source_configured": bool(source_url),
         "status": clean["status"],
         "available": clean["available"],
@@ -401,7 +410,7 @@ def _download_worker(available: dict) -> None:
             expected_size,
             str(available.get("signature") or ""),
         ):
-            raise UpdateError("La signature du manifeste de mise à jour est invalide : mise à jour refusée.")
+            raise UpdateError("La signature de sécurité de la mise à jour est invalide : mise à jour refusée.")
         request = urllib.request.Request(
             available["installer_url"],
             headers={"User-Agent": USER_AGENT, "Accept": "application/octet-stream"},
@@ -412,7 +421,7 @@ def _download_worker(available: dict) -> None:
             header_size = int(response.headers.get("Content-Length") or 0)
             total = expected_size or header_size
             if expected_size and header_size and header_size != expected_size:
-                raise UpdateError("La taille annoncée par le serveur ne correspond pas au manifeste.")
+                raise UpdateError("La taille annoncée ne correspond pas au fichier de mise à jour attendu.")
             if total > MAX_INSTALLER_BYTES:
                 raise UpdateError("Le fichier de mise à jour est anormalement volumineux.")
             while True:
@@ -429,10 +438,10 @@ def _download_worker(available: dict) -> None:
                     last_report = now
                     _update_progress(received, total)
         if expected_size and received != expected_size:
-            raise UpdateError("Téléchargement incomplet : la taille du fichier ne correspond pas au manifeste.")
+            raise UpdateError("Téléchargement incomplet : la taille du fichier ne correspond pas à celle annoncée.")
         if hasher.hexdigest().lower() != expected_sha:
             raise UpdateError(
-                "Le fichier téléchargé ne correspond pas à l'empreinte SHA-256 du manifeste. "
+                "Le fichier téléchargé est altéré ou incomplet (empreinte de sécurité différente). "
                 "La mise à jour est abandonnée."
             )
         os.replace(partial, final)
@@ -527,6 +536,11 @@ def _helper_script(installer: Path, version: str) -> str:
         "goto :install",
         ":still",
         "set /a COUNT+=1",
+        "rem Caisse deja fermee mais serveur local encore vivant : apres 30 s on le libere.",
+        "if %COUNT% LSS 15 goto :attente_suite",
+        'tasklist /FI "IMAGENAME eq NetPharmaPlus.exe" /NH 2>nul | find /I "NetPharmaPlus.exe" >nul',
+        "if errorlevel 1 taskkill /F /IM netpharma-serveur.exe >nul 2>nul",
+        ":attente_suite",
         "rem 900 x 2 s = 30 minutes : le temps de fermer la caisse depuis le telephone.",
         "if %COUNT% GEQ 900 goto :timeout",
         "ping -n 2 127.0.0.1 >nul",
@@ -599,7 +613,7 @@ def prepare_restart() -> dict:
     installer = resolved
     expected = str(available.get("sha256") or "").lower()
     if not expected or _sha256_file(resolved) != expected:
-        raise UpdateError("Le fichier d'installation ne correspond plus au manifeste. Relancez la mise à jour.")
+        raise UpdateError("Le fichier d'installation n'est plus conforme. Relancez la mise à jour.")
     version = str(available.get("version") or "")
     folder = _ensure_dir()
     script = folder / HELPER_FILE

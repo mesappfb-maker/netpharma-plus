@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { apiBase } from '../api/client'
+import { money } from '../lib/format'
 
 type Verification = {
   valid: boolean
@@ -39,7 +40,7 @@ export default function VerifyTicket() {
       .then(async (response) => {
         const body = (await response.json().catch(() => ({}))) as Partial<Verification> & { detail?: string }
         if (!response.ok) {
-          throw new Error(body.detail || 'Ticket introuvable ou jeton invalide.')
+          throw new Error(body.detail || 'Ticket introuvable ou code invalide.')
         }
         if (!cancelled) setData(body as Verification)
       })
@@ -71,7 +72,7 @@ export default function VerifyTicket() {
             <p className="text-base font-black">Ticket non reconnu</p>
             <p className="mt-1 font-normal">{error}</p>
             <p className="mt-3 text-xs font-normal text-rose-600/80 dark:text-rose-200/80">
-              Ce ticket n’a pas été émis par une caisse NetPharma+ ou son jeton est incomplet.
+              Ce ticket n’a pas été émis par une caisse NetPharma+ ou son code est incomplet.
             </p>
           </div>
         )}
@@ -113,7 +114,7 @@ export default function VerifyTicket() {
               <div className="flex justify-between gap-4">
                 <dt className="text-slate-500">Montant</dt>
                 <dd className="font-black text-slate-900 dark:text-white">
-                  {Number(data.total).toLocaleString('fr-FR', { minimumFractionDigits: 2 })} {data.currency || data.currency_symbol}
+                  {money(Number(data.total), { decimals: 2, symbol: false })} {data.currency || data.currency_symbol}
                 </dd>
               </div>
               <div className="flex justify-between gap-4">

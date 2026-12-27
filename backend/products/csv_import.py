@@ -95,8 +95,32 @@ COLUMN_ALIASES = {
     "seuil_d_alerte": "min_stock",
 }
 
-VALID_UNITS = {code.lower() for code, _ in UNIT_CHOICES}
-UNIT_LABELS = {label.lower(): code for code, label in UNIT_CHOICES}
+def _fold_label(value) -> str:
+    folded = unicodedata.normalize("NFKD", str(value or "")).encode("ascii", "ignore").decode("ascii")
+    return " ".join(folded.strip().lower().split())
+
+
+VALID_UNITS = {_fold_label(code) for code, _ in UNIT_CHOICES}
+UNIT_LABELS = {_fold_label(label): code for code, label in UNIT_CHOICES}
+UNIT_ALIASES = {
+    "boites": "boite",
+    "comprimes": "comprime",
+    "gelules": "gelule",
+    "capsule": "gelule",
+    "capsules": "gelule",
+    "plaquettes": "plaquette",
+    "plaquette thermoformee": "plaquette",
+    "ampoules": "ampoule",
+    "flacons": "flacon",
+    "sachets": "sachet",
+    "tubes": "tube",
+    "suppositoires": "suppositoire",
+    "gouttes": "goutte",
+    "seringues": "seringue",
+    "colis": "colis",
+    "pieces": "pc",
+    "unites": "unit",
+}
 VALID_TYPES = {code.lower() for code, _ in Product.Type.choices}
 TYPE_LABELS = {label.lower(): code for code, label in Product.Type.choices}
 TYPE_ALIASES = {
@@ -122,19 +146,21 @@ def _to_decimal(value, field, row_number, errors):
 
 def _unit_code(raw, row_number, errors):
     """Le code interne, ou « unit » par défaut ; une unité inconnue est une erreur de ligne."""
-    value = (raw or "").strip().lower()
+    value = _fold_label(raw)
     if not value:
         return "unit"
     if value in VALID_UNITS:
         return value
     if value in UNIT_LABELS:
         return UNIT_LABELS[value]
-    known = ", ".join(sorted(VALID_UNITS))
+    if value in UNIT_ALIASES:
+        return UNIT_ALIASES[value]
+    known = ", ".join(sorted(set(VALID_UNITS) | set(UNIT_LABELS)))
     errors.append(
         {
             "row": row_number,
             "field": "unit",
-            "message": f"Unité inconnue « {value} ». Valeurs possibles : {known}. "
+            "message": f"Unité inconnue « {str(raw or '').strip()} ». Valeurs possibles : {known}. "
             "(Si un nom de produit contient une virgule, il doit être entre guillemets dans le CSV.)",
         }
     )

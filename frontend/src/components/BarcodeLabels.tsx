@@ -156,7 +156,7 @@ export function BarcodeLabelsModal({ open, onClose }: { open: boolean; onClose: 
             <Empty title="Aucune variante" hint="Aucun produit actif ne correspond à cette recherche." />
           ) : (
             <div className="max-h-[46vh] overflow-auto border border-slate-300 bg-white dark:border-white/10 dark:bg-slate-900">
-              <table className="w-full border-collapse text-left text-xs">
+              <table className="no-list-zoom w-full border-collapse text-left text-xs">
                 <thead>
                   <tr className="bg-teal-800 text-[10px] font-semibold uppercase tracking-[0.07em] text-teal-50 dark:bg-teal-900">
                     <th className="sticky top-0 z-10 w-8 border-b border-l border-teal-950/40 bg-teal-800 px-2 py-1.5 text-center dark:bg-teal-900">

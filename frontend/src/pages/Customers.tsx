@@ -21,11 +21,11 @@ import type { Column } from '../components/ui'
 import { ProgressRow } from '../components/Charts'
 import { CsvImport } from '../components/CsvImport'
 import { useApp } from '../components/AppShell'
-import { ApiError } from '../api/client'
+import { ApiError, apiFailure } from '../api/client'
 import { customers, sales } from '../api/resources'
 import type { CreditMovement, Customer, LoyaltyEntry, Sale, Status } from '../api/types'
 import { useAsync, useMutation } from '../api/useAsync'
-import { dateTimeLabel, money, moneyOf, num, plural } from '../lib/format'
+import { dateTimeLabel, money, moneyOf, num, parseDecimalInput, plural, qty } from '../lib/format'
 
 // Le statut arrive en anglais du serveur ; le gérant ne doit jamais lire « archived ».
 // La valeur brute reste en secours si le serveur un jour en envoie une autre.
@@ -152,7 +152,7 @@ const LOYALTY_COLUMNS: Column<LoyaltyEntry>[] = [
     cell: (e) => (
       <span className={cx('font-bold', e.points > 0 ? 'text-emerald-600' : 'text-rose-600')}>
         {e.points > 0 ? '+' : ''}
-        {e.points.toLocaleString('fr-FR')}
+        {qty(e.points)}
       </span>
     ),
   },
@@ -160,7 +160,7 @@ const LOYALTY_COLUMNS: Column<LoyaltyEntry>[] = [
     key: 'balance',
     label: 'Solde',
     align: 'right',
-    cell: (e) => <span className="font-semibold text-slate-800 dark:text-slate-100">{e.balance_after.toLocaleString('fr-FR')}</span>,
+    cell: (e) => <span className="font-semibold text-slate-800 dark:text-slate-100">{moneyOf(e.balance_after)}</span>,
   },
 ]
 
@@ -216,6 +216,7 @@ export default function Customers() {
   const [editing, setEditing] = useState<Customer | null>(null)
   const [form, setForm] = useState<FormValues>(EMPTY_FORM)
   const [formErrors, setFormErrors] = useState<Record<string, string>>({})
+  const [formSummary, setFormSummary] = useState('')
   const [credit, setCredit] = useState({ mode: 'debt' as 'debt' | 'adjust', amount: '', reason: '' })
   const [repay, setRepay] = useState({ amount: '', reason: '' })
   const [loyalty, setLoyalty] = useState({ points: '', reason: '' })
@@ -274,6 +275,7 @@ export default function Customers() {
       return input.id === null ? await customers.create(input.body) : await customers.update(input.id, input.body)
     } catch (cause) {
       setFormErrors(cause instanceof ApiError ? cause.fieldErrors : {})
+      setFormSummary(apiFailure(cause))
       throw cause
     }
   })
@@ -291,6 +293,7 @@ export default function Customers() {
 
   function ask(next: PendingAction) {
     setFormErrors({})
+    setFormSummary('')
     setAction(next)
   }
 
@@ -306,6 +309,7 @@ export default function Customers() {
     setEditing(null)
     setForm(EMPTY_FORM)
     setFormErrors({})
+    setFormSummary('')
     save.reset()
     setFormOpen(true)
   }
@@ -331,15 +335,26 @@ export default function Customers() {
       notes: target.notes,
     })
     setFormErrors({})
+    setFormSummary('')
     save.reset()
     setFormOpen(true)
   }
 
   function submitForm() {
     if (branch === null) return
+    setFormSummary('')
     const errors: Record<string, string> = {}
     if (!form.name.trim()) errors.name = 'Le nom du client est obligatoire.'
-    if (num(form.credit_limit) < 0) errors.credit_limit = 'Le plafond de crédit ne peut pas être négatif.'
+    let creditLimit = '0'
+    if (mayCredit) {
+      const rawLimit = form.credit_limit.trim()
+      const parsed = rawLimit === '' ? '0' : parseDecimalInput(rawLimit, 2, false)
+      if (parsed === null) {
+        errors.credit_limit = 'Plafond invalide : saisissez un montant positif ou nul avec au plus 2 décimales (ex. 50000 ou 50 000,50).'
+      } else {
+        creditLimit = parsed
+      }
+    }
     setFormErrors(errors)
     if (Object.keys(errors).length > 0) return
 
@@ -359,7 +374,7 @@ export default function Customers() {
       rccm: form.rccm.trim(),
       tax_id: form.tax_id.trim(),
       customer_type: form.customer_type,
-      credit_limit: decimal(form.credit_limit),
+      ...(mayCredit ? { credit_limit: creditLimit } : {}),
       notes: form.notes.trim(),
       company: branch.company,
     }
@@ -782,7 +797,7 @@ export default function Customers() {
               <Info label="Téléphone" value={customer.phone || '—'} />
               <Info label="Code client" value={customer.code || '—'} />
               <Info label="Créance en cours" value={moneyOf(customer.credit_balance)} />
-              <Info label="Fidélité" value={`${customer.loyalty_points.toLocaleString('fr-FR')} pts`} />
+              <Info label="Fidélité" value={`${qty(customer.loyalty_points)} pts`} />
             </div>
 
             <div className="border border-slate-200 p-3.5 dark:border-white/10">
@@ -1069,15 +1084,31 @@ export default function Customers() {
               </span>
             </label>
           </div>
-          <Field label="Plafond de crédit" error={formErrors.credit_limit} hint="0 = vente à crédit interdite.">
-            <Input value={form.credit_limit} onChange={(e) => setForm({ ...form, credit_limit: e.target.value })} inputMode="decimal" />
+          <Field
+            label="Plafond de crédit"
+            error={formErrors.credit_limit}
+            hint={mayCredit ? '0 = vente à crédit interdite.' : 'Modification réservée aux profils autorisés à gérer le crédit'}
+          >
+            <Input
+              value={form.credit_limit}
+              disabled={!mayCredit}
+              onChange={(e) => {
+                setForm({ ...form, credit_limit: e.target.value })
+                setFormErrors((prev) => ({ ...prev, credit_limit: '' }))
+              }}
+              inputMode="decimal"
+            />
           </Field>
           <div className="sm:col-span-2">
             <Field label="Notes" error={formErrors.notes}>
               <Input value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} placeholder="Habitudes, références…" />
             </Field>
           </div>
-          {save.error && <p className="sm:col-span-2 text-xs font-semibold text-rose-600 dark:text-rose-400">{save.error}</p>}
+          {(formSummary || save.error) && (
+            <p className="whitespace-pre-line rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 sm:col-span-2 dark:bg-rose-500/15 dark:text-rose-300">
+              {formSummary || save.error}
+            </p>
+          )}
         </div>
       </Modal>
 

@@ -89,4 +89,30 @@ describe('session', () => {
     expect(session.access).toBe('a2')
     expect(session.refresh).toBe('r1')
   })
+
+  it('notifie setTokens uniquement quand l’état d’authentification change', () => {
+    session.setUser(user())
+    expect(session.isAuthenticated).toBe(false)
+
+    let calls = 0
+    const unsubscribe = session.subscribe(() => {
+      calls += 1
+    })
+    try {
+      session.setTokens({ access: 'a1', refresh: 'r1' })
+      expect(session.isAuthenticated).toBe(true)
+      expect(calls).toBe(1)
+
+      // Rotation ordinaire pendant que l'utilisateur reste connecté : pas de notification.
+      session.setTokens({ access: 'a2', refresh: 'r2' })
+      expect(calls).toBe(1)
+
+      // Perte du jeton d'accès avec utilisateur encore présent : changement d'authentification.
+      session.setTokens({ access: '', refresh: 'r3' })
+      expect(session.isAuthenticated).toBe(false)
+      expect(calls).toBe(2)
+    } finally {
+      unsubscribe()
+    }
+  })
 })

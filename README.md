@@ -10,8 +10,8 @@ conditionnement **desktop Windows** (installateur unique, sans terminal).
 - Backend : **Django 6.1 · DRF 3.18 · PostgreSQL (prod) · Redis + Celery**
 - Frontend : **React 19 · TypeScript 6 · Vite 8 · Tailwind 4**, PWA installable
 - Desktop : **Tauri 2** — installateur NSIS compilé, installé et validé (activation par licence)
-- 13 apps métier, 45 modèles, 31 routers, 36 permissions, 22 modules activables
-- **439 tests backend** recensés
+- 14 apps métier Django, 67 modèles, 38 routeurs DRF, 47 permissions, 22 modules activables
+- **602 tests backend** (`pytest`) et suite frontend **Vitest / Testing Library**
 
 Documentation : [ARCHITECTURE.md](ARCHITECTURE.md) ·
 [CHANGELOG.md](CHANGELOG.md) · [mise en production](docs/PRODUCTION.md) ·
@@ -60,9 +60,10 @@ Régénérer le jeu : `python manage.py seed_demo --reset`.
 
 | Objectif | Commande |
 | --- | --- |
-| Tests backend (439) | `cd backend && PYTHONIOENCODING=utf-8 C:/Python314/python.exe -m pytest -p no:warnings -q` |
+| Tests backend (602) | `cd backend && PYTHONIOENCODING=utf-8 C:/Python314/python.exe -m pytest -p no:warnings -q` |
 | Vérification des types | `cd frontend && npx tsc -b` |
-| Build de production | `cd frontend && npm run build` |
+| Tests frontend (Vitest) | `cd frontend && npm test` |
+| Build de production | `cd frontend && npm run build` (types `tsc -b` + bundle Vite) et `npm run build:web` (interface servie par le serveur local) |
 | Lint | `cd frontend && npm run lint` |
 | Schéma OpenAPI | `cd backend && C:/Python314/python.exe manage.py spectacular --file ../docs/openapi.yaml` |
 | Smoke API de bout en bout | `cd backend && C:/Python314/python.exe manage.py smoke_api` |
@@ -70,6 +71,32 @@ Régénérer le jeu : `python manage.py seed_demo --reset`.
 | Application desktop (développement) | `cd frontend && npm run desktop:dev` |
 | Installateur client complet | `powershell -ExecutionPolicy Bypass -File packaging\construire-installeur.ps1` (voir `packaging/README.md`) |
 | Créer une licence client | `cd backend && C:/Python314/python.exe manage.py create_license --company 1 --months 12 --max-devices 3` |
+
+## Prérequis exacts et structure du projet
+
+Versions validées sur ce poste de construction (Windows 10/11 x64) :
+
+- **Python 3.14** (`C:/Python314/python.exe`, Django 6.1.2, DRF 3.18.3) — paquets dans `backend/requirements.txt` (`pytest` et `pytest-django` pour les tests).
+- **Node.js 24** (`v24.22.3` testé, npm 11) — dépendances dans `frontend/package.json`.
+- **Chaîne Rust stable + Cargo** et **Visual Studio Build Tools C++** (pour Tauri 2), **WebView2 Runtime** (présent sur Windows 11).
+- **PyInstaller** et **NSIS** (téléchargé automatiquement par Tauri dans `%LOCALAPPDATA%\tauri\NSIS\makensis.exe`).
+
+```text
+backend/                  Django + DRF : config/, 14 apps métier (core, accounts, products, inventory,
+                          customers, sales, cash, purchases, transfers, branches, companies, reports,
+                          audit, licensing), netpharma-serveur.spec (PyInstaller), manage.py
+frontend/                 React 19 + TypeScript + Vite 8 + Tailwind 4 : src/pages, src/api, src/components,
+                          src-tauri/ (Rust, tauri.conf.json, installeur NSIS)
+packaging/                construire-installeur.ps1 (build complet + nettoyage anti-données), installeur.nsi,
+                          publier-release.py (manifeste RSA signé + GitHub Releases)
+docs/                     Guides d'installation, production, hors-ligne/desktop, nouveautés
+```
+
+### Déploiement et mise à jour de production
+
+- **Poste commerçant Windows (standard)** : `powershell -ExecutionPolicy Bypass -File packaging\construire-installeur.ps1` produit `livraison/NetPharmaPlus-<version>/NetPharmaPlus-Setup-<version>.exe` (serveur local gelé sans aucune base de démonstration, interface desktop Tauri, interface web servie sur le réseau local, documentation). Installation par utilisateur sans droits administrateur ; les données vivent dans `%ProgramData%\NetPharmaPlus` (base SQLite, `secret.key`, `server.json`, sauvegardes) et ne sont jamais écrasées par une mise à jour.
+- **Publication GitHub Releases et mise à jour en un clic** : commit/push des sources sur `main`, puis `python packaging/publier-release.py --version <version> --notes "..."` avec `GITHUB_TOKEN` (ou le gestionnaire d'identifiants Git) et la clé privée RSA hors dépôt `~/.netpharma/update-signing-key.pem`. L'application télécharge en tâche de fond le manifeste signé et l'installateur, vérifie la signature RSA et l'empreinte SHA-256, et n'installe/redémarre **qu'au clic** sur « Installer et redémarrer ».
+- **Déploiement serveur conteneurisé (VPS)** : voir `docs/PRODUCTION.md` et la section « Déploiement conteneurisé » ci-dessous (`cp .env.example .env`, renseigner `DJANGO_SECRET_KEY`, `POSTGRES_PASSWORD`, `DJANGO_ALLOWED_HOSTS`, `DJANGO_CSRF_TRUSTED_ORIGINS`, puis `docker compose up --build` et `docker compose exec api python manage.py migrate`). La création de compte se fait par `createsuperuser` ou l'assistant de première configuration — jamais par `seed_demo` en production.
 
 ## Application desktop et licences
 
@@ -156,12 +183,11 @@ pharmaceutique de 8 094 fiches** (désignations en majuscules, import idempotent
 câblés sur l'API, plus le hors-ligne (PWA + file d'attente) et l'**application desktop `.exe`**
 (installateur NSIS, écran d'activation de licence).
 
-**Restant** : tests Vitest/RTL et Playwright, tâche Celery de sauvegarde planifiée (cron
-documenté en attendant, voir `docs/PRODUCTION.md`), mise à jour de `Customer.total_spent`,
-export CSV côté serveur, réception partielle de transfert dans l'UI, écrans promotions /
-notifications, impression directe ESC/POS sans boîte de dialogue Windows (l'impression
-58/80 mm passe aujourd'hui par le pilote d'impression), TVA éditable (détail dans
-`ARCHITECTURE.md` §11).
+**Restant** : tests Playwright de bout en bout navigateur et tâche Celery de sauvegarde
+planifiée (cron documenté en attendant, voir `docs/PRODUCTION.md`), impression directe
+ESC/POS sans boîte de dialogue Windows (l'impression 58/80 mm passe par le pilote
+Windows). Les tests Vitest/RTL, l'export CSV, les écrans promotions/notifications,
+le suivi `Customer.total_spent` et la TVA paramétrable sont livrés.
 
 ## Licence
 

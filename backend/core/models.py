@@ -161,6 +161,26 @@ class SystemSetting(TimeStampedModel):
         return None
 
 
+class NumberSequence(models.Model):
+    """Compteur atomique partagé entre caisses (numéros de facture, avoir, réception, code client).
+
+    L'incrément se fait par `UPDATE ... SET last_value = last_value + 1` dans la transaction
+    d'écriture appelante : la ligne verrouillée sérialise les caisses concurrentes sur Postgres
+    comme sur SQLite, et l'incrément est annulé avec la transaction si l'écriture échoue.
+    """
+
+    key = models.CharField(max_length=180, unique=True)
+    last_value = models.BigIntegerField(default=0)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "compteur de numérotation"
+        verbose_name_plural = "compteurs de numérotation"
+
+    def __str__(self):
+        return f"{self.key} = {self.last_value}"
+
+
 class AppProfile(models.Model):
     """Business profile driving which modules are enabled for a company/branch."""
 

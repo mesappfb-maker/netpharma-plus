@@ -9,7 +9,12 @@
 $ErrorActionPreference = "Stop"
 
 $Racine = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$Version = "1.1.0"
+# La version vient de backend\core\product.py : un seul endroit fait foi, aucun « 1.1.1 » oublié
+# dans ce script ne peut produire un installeur mal nommé.
+$Version = (
+    Select-String -Path (Join-Path $Racine "backend\core\product.py") -Pattern '^VERSION\s*=\s*"([^"]+)"'
+).Matches[0].Groups[1].Value.Trim()
+if (-not $Version) { throw "Version introuvable dans backend\core\product.py." }
 $Staging = Join-Path $Racine "packaging\staging"
 $Livraison = Join-Path $Racine "livraison\NetPharmaPlus-$Version"
 $Installeur = "NetPharmaPlus-Setup-$Version.exe"

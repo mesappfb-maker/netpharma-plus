@@ -1,15 +1,28 @@
 """Write-only helpers for the audit trail."""
 
+import ipaddress
 import uuid
 
 from django.db import transaction
 
 from audit.models import AuditLog
 
+SENSITIVE_KEY_PARTS = ("password", "passwd", "secret", "token", "pin_hash", "api_key", "private_key")
+
+
+def _is_sensitive_key(key) -> bool:
+    lowered = str(key).lower()
+    if lowered in {"pin", "pin_code", "pincode"}:
+        return True
+    return any(part in lowered for part in SENSITIVE_KEY_PARTS)
+
 
 def _json_safe(value):
     if isinstance(value, dict):
-        return {str(key): _json_safe(val) for key, val in value.items()}
+        return {
+            str(key): ("***" if _is_sensitive_key(key) else _json_safe(val))
+            for key, val in value.items()
+        }
     if isinstance(value, (list, tuple, set)):
         return [_json_safe(item) for item in value]
     if isinstance(value, (str, int, float, bool)) or value is None:
@@ -21,17 +34,35 @@ def _sanitize(changes):
     if changes is None:
         return {}
     if isinstance(changes, dict):
-        return {key: _json_safe(val) for key, val in changes.items()}
+        return {str(key): ("***" if _is_sensitive_key(key) else _json_safe(val)) for key, val in changes.items()}
     return {"value": _json_safe(changes)}
+
+
+def _is_loopback_ip(value) -> bool:
+    try:
+        ip = ipaddress.ip_address(str(value or "").strip().strip("[]").split("%", 1)[0])
+    except ValueError:
+        return False
+    if getattr(ip, "ipv4_mapped", None):
+        ip = ip.ipv4_mapped
+    return ip.is_loopback
 
 
 def client_ip(request):
     if request is None:
         return None
-    forwarded = request.META.get("HTTP_X_FORWARDED_FOR")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.META.get("REMOTE_ADDR")
+    remote = str(request.META.get("REMOTE_ADDR") or "").strip()
+    forwarded = str(request.META.get("HTTP_X_FORWARDED_FOR") or "").strip()
+    # Un en-tête X-Forwarded-For n'est digne de confiance que derrière un relais local
+    # (Tauri, Tailscale Serve). Depuis Internet, n'importe qui peut le forger pour salir
+    # le journal d'audit avec l'adresse d'un autre.
+    if forwarded and _is_loopback_ip(remote):
+        first = forwarded.split(",")[0].strip()
+        try:
+            return str(ipaddress.ip_address(first))
+        except ValueError:
+            return remote or None
+    return remote or None
 
 
 def record_audit(

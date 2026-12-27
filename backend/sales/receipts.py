@@ -44,7 +44,7 @@ def shop_tz(sale):
 
 
 def _money(value):
-    return f"{Decimal(value or 0):,.2f}".replace(",", " ").replace(".", ",")
+    return f"{Decimal(value or 0):,.2f}".replace(",", "|").replace(".", ",").replace("|", ".")
 
 
 def _quantity(value):
@@ -186,6 +186,8 @@ def build_ticket(sale, width=32, escpos=False, request=None):
         lines.append(_row("TVA", _money(sale.tax_total), width))
     lines.append(style(_row("TOTAL", _money(sale.grand_total), width), bold=True))
     for payment in sale.payments.all():
+        if payment.method == "credit":
+            continue
         label = payment.get_method_display()
         if payment.currency_id and sale.currency_id and payment.currency_id != sale.currency_id:
             label = f"{label} ({_money(payment.amount_original)} {payment.currency.code})"
@@ -216,6 +218,7 @@ def build_ticket(sale, width=32, escpos=False, request=None):
         else:
             lines.append(_row("Monnaie rendue", _money(sale.change_total), width))
     if sale.credit_amount:
+        lines.append(_row("Total payé", _money(sale.paid_total), width))
         lines.append(_row("Dû par le client", _money(sale.credit_amount), width))
     lines.append(style("-" * width))
     if sale.points_earned:

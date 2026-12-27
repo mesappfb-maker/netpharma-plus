@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Brand } from '../components/Brand'
 import { Button, Field, Icon, Input, Select, icons } from '../components/ui'
-import { ApiError, api, checkServerIdentity, type ServerIdentity } from '../api/client'
+import { ApiError, api, apiFailure, checkServerIdentity, type ServerIdentity } from '../api/client'
 import { activate, isDesktop, licenseStore, machineFingerprint } from '../desktop/licensing'
 import { plural } from '../lib/format'
 
@@ -102,17 +102,26 @@ export default function Setup() {
       // de fabriquer sous les yeux du gérant.
       try {
         licenseStore.save(
-          await activate(body.license_key, await machineFingerprint(), isDesktop() ? 'Poste serveur' : 'Navigateur'),
+          await activate(body.license_key, await machineFingerprint(), isDesktop() ? 'Poste principal' : 'Navigateur'),
         )
       } catch {
         /* la clé reste affichée à l'écran suivant : l'activation manuelle est possible */
       }
       setResult(body)
     } catch (error) {
-      const failure = error as ApiError
       const byField: Record<string, string> = {}
-      for (const detail of failure.details) if (detail.field) byField[detail.field] = detail.message
-      setErrors(Object.keys(byField).length ? byField : { global: failure.message })
+      if (error instanceof ApiError) {
+        for (const detail of error.details) if (detail.field) byField[detail.field] = detail.message
+      }
+      if (Object.keys(byField).length > 0) {
+        // Une erreur de mot de passe (règles Django) appartient à l'étape 1 : sans ce retour,
+        // le bouton semblerait ne rien faire puisque le message serait hors de l'écran courant.
+        setErrors(byField)
+        if (byField.password || byField.email || byField.confirm || byField.pin) setStep(1)
+        else if (byField.company) setStep(0)
+      } else {
+        setErrors({ global: apiFailure(error) })
+      }
     } finally {
       setBusy(false)
     }
@@ -234,8 +243,8 @@ export default function Setup() {
               </Field>
             </div>
             <p className="rounded-xl bg-slate-50 px-3 py-2 text-xs leading-relaxed text-slate-600 dark:bg-white/5 dark:text-slate-300">
-              Rien ne sort de votre machine : la base, les images et les journaux restent dans le dossier du serveur
-              local. La licence générée ici active les postes de votre établissement.
+              Rien ne sort de votre machine : la base, les images et les journaux restent dans le dossier de l’application
+              locale. La licence générée ici active les postes de votre établissement.
             </p>
             {errors.global && (
               <p className="flex items-start gap-2 rounded-xl bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-700 dark:text-rose-300">

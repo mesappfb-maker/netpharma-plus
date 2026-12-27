@@ -730,7 +730,7 @@ function SaleDetailModal({
             <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-slate-400">
               Lignes ({sale.lines.length})
             </p>
-            <div className="overflow-hidden rounded-2xl border border-slate-200 dark:border-white/10">
+            <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-white/10">
               <Table columns={lineColumns} rows={sale.lines} rowKey={(line) => line.id} empty={<Empty title="Aucune ligne" hint="Vente sans article consignée." />} />
             </div>
           </section>
@@ -783,7 +783,7 @@ function SaleDetailModal({
 
           <section>
             <p className="mb-2 text-[11px] font-bold uppercase tracking-wide text-slate-400">Détail des règlements</p>
-            <div className="overflow-hidden rounded-2xl border border-slate-200 dark:border-white/10">
+            <div className="overflow-x-auto rounded-2xl border border-slate-200 dark:border-white/10">
               <Table columns={paymentColumns} rows={sale.payments} rowKey={(p) => p.id} empty={<Empty title="Aucun règlement" hint="La vente n’a reçu aucun paiement." />} />
             </div>
           </section>
@@ -1088,13 +1088,19 @@ function ReturnModal({
   const view = useAsync(() => sales.get(sale.id), [sale.id])
   const current = view.data ?? sale
   const lines = current.lines
+  const refundMethods = [
+    { value: 'credit', label: 'Crédit client (réduit la dette sans sortir d’espèces)' },
+    ...REFUND_METHODS,
+  ]
 
   const [selected, setSelected] = useState<Record<number, boolean>>({})
   const [quantities, setQuantities] = useState<Record<number, string>>({})
   const [reason, setReason] = useState('')
   const [restock, setRestock] = useState(true)
   const [refund, setRefund] = useState(false)
-  const [method, setMethod] = useState('cash')
+  const [method, setMethod] = useState(() =>
+    Number(current.credit_amount || 0) > 0 && current.customer ? 'credit' : 'cash',
+  )
   const [localError, setLocalError] = useState('')
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [confirmOpen, setConfirmOpen] = useState(false)
@@ -1204,7 +1210,7 @@ function ReturnModal({
             <p className="mt-1 text-emerald-700 dark:text-emerald-300">
               {result.queued
                 ? 'Gardé sur ce poste : le numéro d’avoir et le montant remboursé s’afficheront dès que la caisse répondra.'
-                : `Remboursement : ${result.refund === null ? 'montant pas encore relu' : moneyOf(result.refund)}${refund ? ` par ${REFUND_METHODS.find((m) => m.value === method)?.label ?? method}` : ' (aucun remboursement demandé)'}.`}
+                : `Remboursement : ${result.refund === null ? 'montant pas encore relu' : moneyOf(result.refund)}${refund ? ` par ${refundMethods.find((m) => m.value === method)?.label ?? method}` : ' (aucun remboursement demandé)'}.`}
             </p>
           </div>
           <p className="text-[11px] leading-relaxed text-slate-500">
@@ -1296,9 +1302,9 @@ function ReturnModal({
           </div>
 
           {refund && (
-            <Field label="Mode de remboursement" required error={fieldErrors.refund_method} hint="Choisissez comment le client est remboursé.">
+            <Field label="Mode de remboursement" required error={fieldErrors.refund_method} hint="« Crédit client » réduit la dette du client sans toucher au tiroir ; les autres modes font sortir des fonds.">
               <Select value={method} onChange={(e) => setMethod(e.target.value)}>
-                {REFUND_METHODS.map((m) => (
+                {refundMethods.map((m) => (
                   <option key={m.value} value={m.value}>
                     {m.label}
                   </option>
@@ -1327,7 +1333,7 @@ function ReturnModal({
         danger
         title="Confirmer le retour client"
         confirmLabel={create.pending ? 'Envoi…' : 'Créer l’avoir'}
-        message={`Enregistrer un avoir de ${plural(selectedUnits, 'unité')} sur ${plural(selectedIds.length, 'ligne')} pour ${current.number} (${current.branch_name}) ? Motif : « ${reason.trim()} ».${restock ? ' Les produits réintégreront le stock.' : ' Aucune réintégration de stock.'}${refund ? ` Remboursement demandé par ${REFUND_METHODS.find((m) => m.value === method)?.label ?? method}.` : ' Aucun remboursement demandé.'} Montant de l’avoir et statut final recalculés par la caisse.`}
+        message={`Enregistrer un avoir de ${plural(selectedUnits, 'unité')} sur ${plural(selectedIds.length, 'ligne')} pour ${current.number} (${current.branch_name}) ? Motif : « ${reason.trim()} ».${restock ? ' Les produits réintégreront le stock.' : ' Aucune réintégration de stock.'}${refund ? ` Remboursement demandé par ${refundMethods.find((m) => m.value === method)?.label ?? method}.` : ' Aucun remboursement demandé.'} Montant de l’avoir et statut final recalculés par la caisse.`}
         onCancel={() => setConfirmOpen(false)}
         onConfirm={() => {
           if (create.pending) return

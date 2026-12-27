@@ -149,8 +149,8 @@ MOIS_FRANCAIS = (
 
 
 def lisible(valeur) -> str:
-    """Un montant que le gérant peut lire à voix haute : 9 615 046,98 et non 9615046.98."""
-    return f"{Decimal(str(valeur)):,.2f}".replace(",", " ").replace(".", ",")
+    """Un montant que le gérant peut lire à voix haute : 9.615.046,98 et non 9615046.98."""
+    return f"{Decimal(str(valeur)):,.2f}".replace(",", "|").replace(".", ",").replace("|", ".")
 
 
 def jour_lisible(iso: str) -> str:
@@ -321,7 +321,7 @@ def _section_ventes(branch_ids, t0, t1, fuseau, conv: _Convertisseur):
     par_produit = sorted(produits.values(), key=lambda item: -item["total"])
 
     reglements: dict[str, dict] = {}
-    for row in Payment.objects.filter(sale_id__in=list(meta)).values("sale_id", "method", "amount"):
+    for row in Payment.objects.filter(sale_id__in=list(meta)).exclude(method="credit").values("sale_id", "method", "amount"):
         cid, moment = meta[row["sale_id"]]
         montant = Decimal(row["amount"] or 0) * conv.taux(cid, moment)
         bucket = reglements.setdefault(row["method"], {"total": Decimal("0"), "nombre": 0})

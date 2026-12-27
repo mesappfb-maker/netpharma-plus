@@ -7,7 +7,7 @@
  * de NetPharma+ — un port repris par un autre logiciel ne doit jamais être pris pour le bon serveur.
  */
 
-import { discoverLocalServer, ensureServer, serverPort, sidecarMessage } from '../api/client'
+import { discoverLocalServer, ensureServer, sidecarMessage } from '../api/client'
 import { isDesktop, startLocalServer } from '../desktop/bridge'
 
 export type RestartOutcome = {
@@ -37,8 +37,7 @@ export async function restartCaisseServer(): Promise<RestartOutcome> {
 
   const identity = await ensureServer()
   if (identity.ours) {
-    const port = serverPort()
-    return { ok: true, message: port ? `Caisse prête — port ${port}.` : 'Caisse prête.' }
+    return { ok: true, message: 'Caisse prête.' }
   }
   if (identity.reachable) {
     return {

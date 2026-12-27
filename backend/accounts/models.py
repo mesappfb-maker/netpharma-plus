@@ -3,6 +3,8 @@
 import hashlib
 import re
 import secrets
+import threading
+import weakref
 from datetime import timedelta
 
 from django.conf import settings
@@ -25,6 +27,38 @@ PIN_MAX_LENGTH = 8
 PIN_MAX_ATTEMPTS = 5
 PIN_LOCK_BASE_MINUTES = 5
 PIN_LOCK_MAX_MINUTES = 240
+
+# Les droits d'un utilisateur sont lus des dizaines de fois par requête (une fois par ligne
+# de ticket ou de commande). On les mémorise sur l'instance Python et on invalide toutes les
+# instances vivantes dès qu'un rôle ou une affectation change — aucun droit périmé ne survit.
+_PERMISSION_CACHE_LOCK = threading.RLock()
+# Clé = id(instance Python), jamais WeakSet : Django compare les modèles par clé primaire, ce qui
+# regrouperait plusieurs instances distinctes du même utilisateur et priverait les autres d'invalidation.
+_PERMISSION_CACHE_USERS: dict = {}
+
+
+def _register_permission_cache_user(user):
+    key = id(user)
+    with _PERMISSION_CACHE_LOCK:
+        if key in _PERMISSION_CACHE_USERS:
+            return
+
+        def _forget(ref, _key=key):
+            with _PERMISSION_CACHE_LOCK:
+                entry = _PERMISSION_CACHE_USERS.get(_key)
+                if entry is ref:
+                    _PERMISSION_CACHE_USERS.pop(_key, None)
+
+        _PERMISSION_CACHE_USERS[key] = weakref.ref(user, _forget)
+
+
+def _invalidate_permission_caches():
+    with _PERMISSION_CACHE_LOCK:
+        refs = list(_PERMISSION_CACHE_USERS.values())
+    for ref in refs:
+        cached_user = ref()
+        if cached_user is not None:
+            cached_user.invalidate_permission_cache()
 
 
 def pin_lock_duration(lockouts: int) -> int:
@@ -258,6 +292,27 @@ class UserManager(BaseUserManager):
         return user
 
 
+class RoleQuerySet(models.QuerySet):
+    def delete(self):
+        result = super().delete()
+        _invalidate_permission_caches()
+        return result
+
+    def _raw_delete(self, using):
+        result = super()._raw_delete(using)
+        _invalidate_permission_caches()
+        return result
+
+    def update(self, **kwargs):
+        result = super().update(**kwargs)
+        _invalidate_permission_caches()
+        return result
+
+
+class RoleManager(models.Manager.from_queryset(RoleQuerySet)):
+    pass
+
+
 class Role(TimeStampedModel):
     """A named set of permission codes, global or scoped to one company."""
 
@@ -270,6 +325,8 @@ class Role(TimeStampedModel):
     permissions = models.JSONField(default=list, help_text="Liste de codes de permission.")
     is_system = models.BooleanField(default=False, help_text="Rôle livré avec la plateforme, non supprimable.")
     is_active = models.BooleanField(default=True)
+
+    objects = RoleManager()
 
     class Meta:
         verbose_name = "rôle"
@@ -288,6 +345,12 @@ class Role(TimeStampedModel):
         if self.is_system:
             self.permissions = role_permissions(self.slug, self.permissions)
         super().save(*args, **kwargs)
+        _invalidate_permission_caches()
+
+    def delete(self, *args, **kwargs):
+        result = super().delete(*args, **kwargs)
+        _invalidate_permission_caches()
+        return result
 
     def effective_permissions(self):
         return role_permissions(self.slug, self.permissions) if self.is_system else list(self.permissions or [])
@@ -360,6 +423,19 @@ class User(AbstractUser):
         if not self.username:
             self.username = (self.email or f"tel{self.phone}" or f"user{self.pk or ''}")[:150]
         super().save(**kwargs)
+        self.invalidate_permission_cache()
+
+    def refresh_from_db(self, *args, **kwargs):
+        super().refresh_from_db(*args, **kwargs)
+        self.invalidate_permission_cache()
+
+    def delete(self, *args, **kwargs):
+        result = super().delete(*args, **kwargs)
+        _invalidate_permission_caches()
+        return result
+
+    def invalidate_permission_cache(self):
+        self.__dict__.pop("_permission_codes_cache", None)
 
     def clean(self):
         super().clean()
@@ -380,14 +456,20 @@ class User(AbstractUser):
         return Role.objects.filter(user_assignments__user=self, is_active=True).distinct()
 
     def permission_codes(self):
-        if self.is_super_admin:
-            return set(pc.ALL_PERMISSIONS)
-        codes = set()
-        for role in self.active_roles:
-            # effective_permissions et non role.permissions : les installations déjà en place
-            # retrouvent le socle sans migration de données.
-            codes.update(role.effective_permissions())
-        return codes
+        cached = self.__dict__.get("_permission_codes_cache")
+        if cached is None:
+            if self.is_super_admin:
+                cached = set(pc.ALL_PERMISSIONS)
+            else:
+                codes = set()
+                for role in self.active_roles:
+                    # effective_permissions et non role.permissions : les installations déjà en place
+                    # retrouvent le socle sans migration de données.
+                    codes.update(role.effective_permissions())
+                cached = codes
+            self.__dict__["_permission_codes_cache"] = cached
+            _register_permission_cache_user(self)
+        return set(cached)
 
     def has_permission_code(self, code):
         return self.is_super_admin or code in self.permission_codes()
@@ -485,14 +567,47 @@ def generate_temporary_password():
     return secrets.token_urlsafe(12) + "Aa1"
 
 
+class UserRoleQuerySet(models.QuerySet):
+    def delete(self):
+        result = super().delete()
+        _invalidate_permission_caches()
+        return result
+
+    def _raw_delete(self, using):
+        result = super()._raw_delete(using)
+        _invalidate_permission_caches()
+        return result
+
+    def update(self, **kwargs):
+        result = super().update(**kwargs)
+        _invalidate_permission_caches()
+        return result
+
+
+class UserRoleManager(models.Manager.from_queryset(UserRoleQuerySet)):
+    pass
+
+
 class UserRole(TimeStampedModel):
     user = models.ForeignKey(User, on_delete=models.CASCADE, related_name="role_assignments")
     role = models.ForeignKey(Role, on_delete=models.CASCADE, related_name="user_assignments")
+
+    objects = UserRoleManager()
 
     class Meta:
         verbose_name = "affectation de rôle"
         verbose_name_plural = "affectations de rôles"
         constraints = [models.UniqueConstraint(fields=["user", "role"], name="uniq_user_role")]
+
+    def save(self, *args, **kwargs):
+        result = super().save(*args, **kwargs)
+        _invalidate_permission_caches()
+        return result
+
+    def delete(self, *args, **kwargs):
+        result = super().delete(*args, **kwargs)
+        _invalidate_permission_caches()
+        return result
 
     def __str__(self):
         return f"{self.user} → {self.role}"

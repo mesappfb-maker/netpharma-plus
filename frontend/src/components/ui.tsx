@@ -155,7 +155,7 @@ export function Field({
 }
 
 const control =
-  'w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-brand-600 focus:ring-2 focus:ring-brand-600/20 dark:border-white/12 dark:bg-white/5 dark:text-slate-100'
+  'w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-brand-600 focus:ring-2 focus:ring-brand-600/20 disabled:cursor-not-allowed disabled:bg-slate-50 disabled:text-slate-500 dark:border-white/12 dark:bg-white/5 dark:text-slate-100 dark:disabled:bg-white/[0.03] dark:disabled:text-slate-400'
 
 export function Input({ className, ...rest }: React.ComponentProps<'input'>) {
   return <input {...rest} className={cx(control, className)} />
@@ -248,6 +248,7 @@ export function Stat({
   caption,
   tone = 'blue',
   icon,
+  valueClassName,
 }: {
   label: string
   value: ReactNode
@@ -256,6 +257,7 @@ export function Stat({
   caption?: ReactNode
   tone?: 'blue' | 'green' | 'amber' | 'violet' | 'rose'
   icon?: ReactNode
+  valueClassName?: string
 }) {
   const tones = {
     blue: 'text-brand-600 dark:text-brand-300',
@@ -272,7 +274,7 @@ export function Stat({
         </span>
         {icon && <span className={cx('shrink-0', tones[tone])}>{icon}</span>}
       </div>
-      <div className="mt-1.5 text-[26px] font-semibold leading-tight tracking-tight tabular-nums text-slate-900 dark:text-white">
+      <div className={cx('mt-1.5 text-[26px] font-semibold leading-tight tracking-tight tabular-nums text-slate-900 dark:text-white', valueClassName)}>
         {value}
       </div>
       {delta && (
@@ -389,23 +391,26 @@ export function Table<T>({
   rowKey,
   empty,
   onRowClick,
+  rowClassName,
 }: {
   columns: Column<T>[]
   rows: T[]
   rowKey: (row: T) => string | number
   empty?: ReactNode
   onRowClick?: (row: T) => void
+  rowClassName?: (row: T) => string | undefined
 }) {
   return (
     <div className="overflow-x-auto">
-      <table className="w-full min-w-[640px] border-collapse text-sm">
+      <table className="w-full min-w-[560px] border-collapse text-left text-xs">
         <thead>
-          <tr className="border-b border-slate-200 text-left dark:border-white/10">
+          <tr className="bg-teal-800 text-[10px] font-semibold uppercase tracking-[0.07em] text-teal-50 dark:bg-teal-900">
             {columns.map((column) => (
               <th
                 key={column.key}
+                scope="col"
                 className={cx(
-                  'px-4 py-3 text-[11px] font-bold uppercase tracking-wide text-slate-500',
+                  'whitespace-nowrap border-b border-l border-teal-950/40 bg-teal-800 px-2 py-1.5 dark:bg-teal-900',
                   column.align === 'right' && 'text-right',
                   column.align === 'center' && 'text-center',
                 )}
@@ -416,29 +421,34 @@ export function Table<T>({
           </tr>
         </thead>
         <tbody>
-          {rows.map((row) => (
-            <tr
-              key={rowKey(row)}
-              onClick={onRowClick ? () => onRowClick(row) : undefined}
-              className={cx(
-                'border-b border-slate-100 last:border-0 dark:border-white/5',
-                onRowClick && 'cursor-pointer hover:bg-slate-50 dark:hover:bg-white/5',
-              )}
-            >
-              {columns.map((column) => (
-                <td
-                  key={column.key}
-                  className={cx(
-                    'px-4 py-3 text-slate-700 dark:text-slate-200',
-                    column.align === 'right' && 'text-right tabular-nums',
-                    column.align === 'center' && 'text-center',
-                  )}
-                >
-                  {column.cell(row)}
-                </td>
-              ))}
-            </tr>
-          ))}
+          {rows.map((row) => {
+            const extra = rowClassName?.(row)
+            return (
+              <tr
+                key={rowKey(row)}
+                onClick={onRowClick ? () => onRowClick(row) : undefined}
+                className={cx(
+                  'border-b border-slate-200 odd:bg-white even:bg-slate-50/70 dark:border-white/5 dark:odd:bg-slate-900 dark:even:bg-slate-900/60',
+                  onRowClick && 'cursor-pointer',
+                  'hover:bg-teal-50 dark:hover:bg-teal-950/40',
+                  extra,
+                )}
+              >
+                {columns.map((column) => (
+                  <td
+                    key={column.key}
+                    className={cx(
+                      'border-l border-slate-100 px-2 py-1 align-middle text-slate-700 dark:border-white/5 dark:text-slate-200',
+                      column.align === 'right' && 'text-right font-mono tabular-nums',
+                      column.align === 'center' && 'text-center',
+                    )}
+                  >
+                    {column.cell(row)}
+                  </td>
+                ))}
+              </tr>
+            )
+          })}
         </tbody>
       </table>
       {rows.length === 0 && empty}
@@ -495,7 +505,9 @@ export function Modal({
         </header>
         <div className="max-h-[70vh] overflow-y-auto px-5 py-4">{children}</div>
         {footer && (
-          <footer className="flex justify-end gap-2 border-t border-slate-100 px-5 py-4 dark:border-white/10">{footer}</footer>
+          <footer className="flex flex-wrap justify-end gap-2 border-t border-slate-100 px-5 py-4 dark:border-white/10">
+            {footer}
+          </footer>
         )}
       </div>
     </div>
@@ -618,4 +630,5 @@ export const icons = {
   /** Téléphone : l'écran Pilotage et l'accès mobile. */
   phone: 'M7 2h10a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1Zm3 17h4',
   image: 'M4 5h16v14H4V5Zm0 9 4-4 5 5m2-2 2-2 3 3M9 9h.01',
+  lock: 'M6 11h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1Zm2 0V7a4 4 0 0 1 8 0v4',
 }

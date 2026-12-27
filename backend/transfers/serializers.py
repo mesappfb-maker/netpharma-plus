@@ -2,11 +2,14 @@
 
 from decimal import Decimal
 
+from django.db import transaction
 from rest_framework import serializers
 
 from branches.models import Branch
 from core.branch_scope import get_allowed_branch_ids
 from core.exceptions import BusinessRuleViolation
+from core.fields import LocalDecimalField
+from core.sequences import next_formatted
 from products.models import ProductVariant
 from transfers.models import StockTransfer, StockTransferLine
 
@@ -15,7 +18,7 @@ class StockTransferLineSerializer(serializers.ModelSerializer):
     variant_sku = serializers.CharField(source="variant.sku", read_only=True)
     variant_name = serializers.CharField(source="variant.name", read_only=True)
     product_name = serializers.CharField(source="variant.product.name", read_only=True)
-    quantity = serializers.DecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.001"))
+    quantity = LocalDecimalField(max_digits=14, decimal_places=3, min_value=Decimal("0.001"))
 
     class Meta:
         model = StockTransferLine
@@ -169,6 +172,7 @@ class StockTransferSerializer(serializers.ModelSerializer):
                 raise serializers.ValidationError({"lines": "Chaque variante ne peut apparaître qu'une fois."})
             seen.add(variant.id)
 
+    @transaction.atomic
     def create(self, validated_data):
         lines = validated_data.pop("lines", [])
         company = validated_data["company"]
@@ -180,6 +184,7 @@ class StockTransferSerializer(serializers.ModelSerializer):
             StockTransferLine.objects.create(transfer=transfer, **line)
         return transfer
 
+    @transaction.atomic
     def update(self, instance, validated_data):
         lines = validated_data.pop("lines", None)
         for field, value in validated_data.items():
@@ -192,9 +197,12 @@ class StockTransferSerializer(serializers.ModelSerializer):
         return instance
 
     def _generate_reference(self, company):
-        base = StockTransfer.objects.filter(company=company).count() + 1
-        candidate = f"TRF-{company.id:05d}-{base:05d}"
-        while StockTransfer.objects.filter(company=company, reference=candidate).exists():
-            base += 1
-            candidate = f"TRF-{company.id:05d}-{base:05d}"
-        return candidate
+        prefix = f"TRF-{company.id:05d}-"
+        return next_formatted(
+            f"stock-transfer:{company.id}",
+            prefix,
+            5,
+            lambda: StockTransfer.objects.filter(
+                company=company, reference__startswith=prefix
+            ).values_list("reference", flat=True),
+        )

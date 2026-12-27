@@ -137,12 +137,16 @@ class AuthSession {
   }
 
   setTokens(tokens: Tokens): void {
+    // Parcimonie : une simple rotation du jeton d'accès ne re-rend pas l'application,
+    // mais le passage déconnecté ↔ authentifié doit prévenir les abonnés immédiatement.
+    const wasAuthenticated = this.isAuthenticated
     this.access = tokens.access
     localStorage.setItem(ACCESS_KEY, JSON.stringify(tokens.access))
     if (tokens.refresh) {
       this.refresh = tokens.refresh
       localStorage.setItem(REFRESH_KEY, JSON.stringify(tokens.refresh))
     }
+    if (this.isAuthenticated !== wasAuthenticated) this.emit()
   }
 
   clear(): void {

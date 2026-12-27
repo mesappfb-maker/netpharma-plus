@@ -1,11 +1,13 @@
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import uuid
 
 from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
+from django.db import transaction
 from django.db.models import Count, DecimalField, F, IntegerField, OuterRef, Prefetch, Q, Subquery, Sum, Value
 from django.db.models.functions import Coalesce
 from django.http import FileResponse, Http404, HttpResponse
+from django.utils import timezone
 from rest_framework import mixins, serializers, status, viewsets
 from rest_framework.decorators import action, throttle_scope
 from rest_framework.permissions import IsAuthenticated
@@ -17,7 +19,7 @@ from core import permission_codes as pc
 from core import uploads
 from core.branch_scope import get_allowed_company_ids, resolve_active_branch
 from core.csv_views import CompanyCsvImportView
-from core.exceptions import InsufficientPermissions
+from core.exceptions import BusinessRuleViolation, InsufficientPermissions
 from core.mixins import AuditedModelMixin, CSVExportMixin, FichierBinaireMixin, ScopedQuerysetMixin
 from core.models import quantize_money
 from core.pagination import DefaultPagination
@@ -39,8 +41,11 @@ from products.models import (
     ProductVariant,
 )
 from products.reference_catalog import (
+    CATALOG_LETTERS,
+    VALID_CATALOG_LETTERS,
     ExistingIndex,
     cached_existing_index,
+    catalog_letter_key,
     catalog_meta,
     catalog_products,
     filter_catalog,
@@ -320,6 +325,15 @@ class ProductViewSet(
         if request.method == "GET":
             return self._equivalents_response(request, target)
 
+        # Autorisation du pharmacien : associer ou retirer un produit en relation exige le mot de
+        # passe du compte connecté, en plus de la permission « product.manage ».
+        password = request.data.get("password") if request.method == "POST" else request.query_params.get("password")
+        if not isinstance(password, str) or not password or not request.user.check_password(password):
+            return Response(
+                {"detail": "Autorisation du pharmacien requise : mot de passe du compte incorrect."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         other_id = request.data.get("related") if request.method == "POST" else request.query_params.get("related")
         try:
             other_id = int(other_id)
@@ -339,6 +353,178 @@ class ProductViewSet(
             return payload
         unlink_products(target, other)
         return self._equivalents_response(request, target)
+
+    @action(detail=False, methods=["post"], url_path="bulk-margin", required_permissions=pc.PRODUCT_MANAGE)
+    def bulk_margin(self, request):
+        """Applique une marge à une sélection de produits ou à un filtre (dont plage de marge actuelle).
+
+        Le prix de vente est recalculé sur le coût de référence (variante active par défaut, sinon fiche)
+        et sur celui de chaque variante active : ``mode=set`` fixe la marge (en % du coût), ``mode=add``
+        ajoute ou retire des points de marge. ``dry_run=True`` calcule l'aperçu sans rien écrire ;
+        l'écriture exige ``confirm_scope=True`` après cet aperçu. Les produits sans coût sont ignorés
+        et signalés dans ``skipped``.
+        """
+        if not has_permission_code(request.user, pc.PRODUCT_PRICE):
+            raise InsufficientPermissions(
+                "Modifier les prix de vente demande la permission « product.price »."
+            )
+        mode = str(request.data.get("mode") or "set").strip().lower()
+        if mode not in {"set", "add"}:
+            raise serializers.ValidationError({"mode": "Mode attendu : « set » ou « add »."})
+        try:
+            value = Decimal(str(request.data.get("value")))
+        except (InvalidOperation, TypeError, ValueError):
+            raise serializers.ValidationError({"value": "Pourcentage de marge invalide."})
+        if not value.is_finite():
+            raise serializers.ValidationError({"value": "Pourcentage de marge invalide."})
+        if mode == "set" and (value < 0 or value > Decimal("10000")):
+            raise serializers.ValidationError({"value": "La marge doit être comprise entre 0 et 10 000 %."})
+        if mode == "add" and value == 0:
+            raise serializers.ValidationError(
+                {"value": "Indiquez le nombre de points à ajouter, ou à retirer avec un signe moins."}
+            )
+        if mode == "add" and (value < Decimal("-10000") or value > Decimal("10000")):
+            raise serializers.ValidationError({"value": "Les points doivent rester entre −10 000 et +10 000."})
+
+        dry_run = request.data.get("dry_run") in (True, "true", "1", 1)
+        if not dry_run and request.data.get("confirm_scope") is not True:
+            raise serializers.ValidationError(
+                {"confirm_scope": "Confirmez l’aperçu avant d’appliquer la marge."}
+            )
+
+        base = Product.objects.all()
+        values_scope = self.scope_values()
+        if values_scope is not None:
+            base = base.filter(company_id__in=values_scope)
+        has_ids = "ids" in request.data
+        if has_ids:
+            raw_ids = request.data.get("ids")
+            clean_ids = [int(raw) for raw in raw_ids if str(raw).isdigit()] if isinstance(raw_ids, list) else []
+            if not clean_ids:
+                raise serializers.ValidationError({"ids": "Sélection vide : choisissez au moins un produit."})
+            queryset = base.filter(pk__in=clean_ids).order_by("name")
+        else:
+            queryset = self.filter_queryset(base.order_by("name")).order_by("name")
+
+        products_list = list(
+            queryset.prefetch_related(
+                Prefetch(
+                    "variants",
+                    queryset=ProductVariant.objects.filter(status=ProductVariant.Status.ACTIVE),
+                    to_attr="_active_variants",
+                )
+            )
+        )
+        can_see_cost = has_permission_code(request.user, pc.PRODUCT_COST)
+        now = timezone.now()
+        product_updates, variant_updates = [], []
+        skipped = []
+        sample = []
+        matched = len(products_list)
+        updated = unchanged = 0
+
+        for product in products_list:
+            variants = getattr(product, "_active_variants", [])
+            cost, current_price = services.reference_pricing(product, variants)
+            if cost <= 0:
+                skipped.append({"id": product.pk, "name": product.name, "reason": "Coût absent"})
+                continue
+            current_margin = services.margin_percent(cost, current_price)
+            if mode == "add" and (current_price <= 0 or current_margin is None):
+                skipped.append({"id": product.pk, "name": product.name, "reason": "Prix de vente absent"})
+                continue
+            target_margin = value if mode == "set" else max(Decimal("0"), current_margin + value)
+            computed_price = quantize_money(cost * (Decimal("100") + target_margin) / Decimal("100"))
+
+            touched = False
+            default_new_price = None
+            for variant in variants:
+                variant_cost = variant.cost if (variant.cost and variant.cost > 0) else cost
+                variant_price = variant.price or Decimal("0")
+                if variant_cost <= 0:
+                    continue
+                v_current = services.margin_percent(variant_cost, variant_price)
+                if v_current is None:
+                    v_current = current_margin
+                v_margin = value if mode == "set" else max(Decimal("0"), v_current + value)
+                v_new_price = quantize_money(variant_cost * (Decimal("100") + v_margin) / Decimal("100"))
+                if variant.is_default and default_new_price is None:
+                    default_new_price = v_new_price
+                if v_new_price != variant.price:
+                    variant.price = v_new_price
+                    variant.updated_at = now
+                    variant_updates.append(variant)
+                    touched = True
+
+            product_new_price = default_new_price if default_new_price is not None else computed_price
+            if product_new_price != product.sale_price:
+                product.sale_price = product_new_price
+                product.updated_at = now
+                product_updates.append(product)
+                touched = True
+
+            if touched:
+                updated += 1
+                if len(sample) < 50:
+                    sample.append(
+                        {
+                            "id": product.pk,
+                            "name": product.name,
+                            "cost": str(cost) if can_see_cost else None,
+                            "old_price": str(current_price),
+                            "new_price": str(product_new_price),
+                            "old_margin": services.format_margin(current_margin),
+                            "new_margin": services.format_margin(
+                                services.margin_percent(cost, product_new_price)
+                            ),
+                        }
+                    )
+            else:
+                unchanged += 1
+
+        if not dry_run:
+            with transaction.atomic():
+                if product_updates:
+                    Product.objects.bulk_update(product_updates, ["sale_price", "updated_at"], batch_size=200)
+                if variant_updates:
+                    ProductVariant.objects.bulk_update(variant_updates, ["price", "updated_at"], batch_size=200)
+                if updated:
+                    changes = {
+                        "mode": mode,
+                        "value": str(value),
+                        "updated": updated,
+                        "unchanged": unchanged,
+                        "skipped": len(skipped),
+                    }
+                    if has_ids:
+                        changes["selection_count"] = len(products_list)
+                    for key in ("margin_min", "margin_max"):
+                        raw_bound = request.query_params.get(key)
+                        if raw_bound not in (None, ""):
+                            changes[key] = str(raw_bound)
+                    record_audit(
+                        action="update",
+                        request=request,
+                        model_name="Product",
+                        object_id="bulk-margin",
+                        reason="Marge appliquée en lot",
+                        changes=changes,
+                    )
+        response = Response(
+            {
+                "dry_run": dry_run,
+                "matched": matched,
+                "updated": updated,
+                "unchanged": unchanged,
+                "skipped": len(skipped),
+                "skipped_details": skipped[:20],
+                "sample": sample,
+                "mode": mode,
+                "value": str(value),
+            }
+        )
+        response["Cache-Control"] = "private, no-store"
+        return response
 
     @action(detail=True, methods=["post"], url_path="image", required_permissions=pc.PRODUCT_MANAGE)
     def upload_image(self, request, pk=None):
@@ -534,7 +720,7 @@ class ProductDocumentViewSet(
             handle = document.file.open("rb")
         except (FileNotFoundError, OSError):
             return Response(
-                {"error": {"code": "not_found", "message": "Fichier introuvable sur le serveur.", "details": []}},
+                {"error": {"code": "not_found", "message": "Fichier introuvable sur ce poste.", "details": []}},
                 status=status.HTTP_404_NOT_FOUND,
             )
         response = FileResponse(handle, as_attachment=True, filename=filename, content_type="application/octet-stream")
@@ -576,6 +762,12 @@ class ReferenceCatalogView(APIView):
         source_doc = (request.query_params.get("source_doc") or "").strip()
         imported = (request.query_params.get("imported") or "").strip()
         has_amm = (request.query_params.get("has_amm") or "").strip().lower() in {"1", "true", "yes"}
+        letter = (request.query_params.get("letter") or "").strip().upper()
+        sort = (request.query_params.get("sort") or "name").strip()
+        if letter and letter not in VALID_CATALOG_LETTERS:
+            raise BusinessRuleViolation("Filtre alphabétique invalide (choisissez une lettre de A à Z, ou 0-9).")
+        if sort not in {"name", "-name", "ref"}:
+            raise BusinessRuleViolation("Tri invalide (choisissez A à Z, Z à A ou l’ordre d’origine).")
 
         base_rows = filter_catalog(
             catalog,
@@ -587,9 +779,13 @@ class ReferenceCatalogView(APIView):
         )
         imported_count = sum(1 for item in base_rows if index.match(item) is not None)
         missing_count = len(base_rows) - imported_count
-        rows = base_rows
+        pre_letter_rows = base_rows
         if imported in {"yes", "no"}:
-            rows = filter_catalog(base_rows, imported=imported, index=index)
+            pre_letter_rows = filter_catalog(base_rows, imported=imported, index=index)
+        letter_counts = dict.fromkeys(CATALOG_LETTERS, 0)
+        for item in pre_letter_rows:
+            letter_counts[catalog_letter_key(item)] += 1
+        rows = filter_catalog(pre_letter_rows, letter=letter, sort=sort)
 
         try:
             page_size = int(request.query_params.get("page_size") or 25)
@@ -617,6 +813,8 @@ class ReferenceCatalogView(APIView):
                     "source_doc": source_doc,
                     "imported": imported,
                     "has_amm": has_amm,
+                    "letter": letter,
+                    "sort": sort,
                 },
                 "counts": {
                     "all": len(catalog),
@@ -624,6 +822,7 @@ class ReferenceCatalogView(APIView):
                     "base_filtered": len(base_rows),
                     "imported": imported_count,
                     "missing": missing_count,
+                    "letters": letter_counts,
                 },
                 "pagination": {"page": page, "pages": pages, "page_size": page_size, "total": len(rows)},
                 "results": results,
@@ -642,6 +841,9 @@ class ReferenceCatalogView(APIView):
             raw_ids = []
         dry_raw = data.get("dry_run", True)
         dry_run = not (dry_raw is False or str(dry_raw).strip().lower() in {"false", "0", "no"})
+        letter = str(data.get("letter") or "").strip().upper()
+        if letter and letter not in VALID_CATALOG_LETTERS:
+            raise BusinessRuleViolation("Filtre alphabétique invalide (choisissez une lettre de A à Z, ou 0-9).")
         try:
             report = import_reference_catalog(
                 company=company,
@@ -654,6 +856,7 @@ class ReferenceCatalogView(APIView):
                 source_doc=str(data.get("source_doc") or "").strip(),
                 imported=str(data.get("imported") or "").strip(),
                 has_amm=bool(data.get("has_amm")),
+                letter=letter,
                 dry_run=dry_run,
                 request=request,
             )
@@ -679,6 +882,32 @@ class VariantViewSet(
     export_filename = "variantes"
     pagination_class = DefaultPagination
     audit_model_label = "ProductVariant"
+
+    def get_base_queryset(self):
+        """Stock de la branche active préchargé et total agrégé : pas une requête par variante.
+
+        Le sélecteur des entrées ne lit que 8 variantes à la fois, mais chacune appelait encore
+        ``stocks.filter`` puis un agrégat séparé pour son stock et son total.
+        """
+        branch = self.get_active_branch()
+        stocks = Stock.objects.filter(branch=branch) if branch is not None else Stock.objects.none()
+        total_stock = Coalesce(
+            Subquery(
+                Stock.objects.filter(variant=OuterRef("pk"))
+                .values("variant")
+                .annotate(total=Sum("quantity"))
+                .values("total")[:1],
+                output_field=_QUANTITY,
+            ),
+            Decimal("0"),
+            output_field=_QUANTITY,
+        )
+        return (
+            super().get_base_queryset()
+            .select_related("product", "company", "currency")
+            .prefetch_related(Prefetch("stocks", queryset=stocks, to_attr="branch_stock_rows"))
+            .annotate(total_stock_value=total_stock)
+        )
 
     @action(detail=False, methods=["get"], url_path="export")
     def export(self, request, *args, **kwargs):

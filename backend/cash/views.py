@@ -1,7 +1,13 @@
 """API de la caisse : registres, séances, mouvements et dépenses."""
 
+import uuid
+from pathlib import Path
+
+from django.core.files.base import ContentFile
+from django.core.files.storage import default_storage
+from django.db import transaction
 from django.db.models import Sum
-from rest_framework import status, viewsets
+from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -23,7 +29,7 @@ from cash.serializers import (
 )
 from core import permission_codes as pc
 from core.branch_scope import resolve_active_branch
-from core.exceptions import InsufficientPermissions
+from core.exceptions import BusinessRuleViolation, InsufficientPermissions
 from core.mixins import AuditedModelMixin, CSVExportMixin, ScopedQuerysetMixin
 from core.pagination import DefaultPagination
 from core.permissions import IsActiveUser, RolePermission, ScopedDataAccess, has_permission_code
@@ -43,12 +49,18 @@ class CashRegisterViewSet(
     export_filename = "registres"
     pagination_class = DefaultPagination
     audit_model_label = "CashRegister"
-    scope_field = "company_id"
+    scope_field = "branch_id"
 
     def perform_create(self, serializer):
-        serializer.save(company=self.request.user.branches.first().company)
+        branch = serializer.validated_data.get("branch")
+        if branch is None:
+            raise BusinessRuleViolation("Une branche est requise pour créer un tiroir.")
+        with transaction.atomic():
+            serializer.save(company=branch.company)
 
     def perform_destroy(self, instance):
+        if instance.open_session is not None:
+            raise BusinessRuleViolation("Clôturez la séance ouverte avant d'archiver ce tiroir.")
         instance.archive()
         instance.save(update_fields=["status", "archived_at", "updated_at"])
 
@@ -243,8 +255,32 @@ class ExpenseViewSet(AuditedModelMixin, CSVExportMixin, ScopedQuerysetMixin, vie
     export_filename = "depenses"
     pagination_class = DefaultPagination
     audit_model_label = "Expense"
-    scope_field = "company_id"
+    scope_field = "branch_id"
+    # Une dépense est une pièce comptable : une fois imputée à la caisse, elle ne se
+    # modifie ni ne se supprime (on corrige par une écriture inverse).
+    http_method_names = ["get", "post", "head", "options"]
 
     def perform_create(self, serializer):
-        expense = serializer.save(created_by=self.request.user)
-        services.register_expense(expense, request=self.request)
+        with transaction.atomic():
+            expense = serializer.save(created_by=self.request.user)
+            services.register_expense(expense, request=self.request)
+
+    @action(
+        detail=False,
+        methods=["post"],
+        url_path="upload-receipt",
+        required_permissions=pc.EXPENSE_MANAGE,
+    )
+    def upload_receipt(self, request):
+        from core.uploads import read_receipt
+
+        upload = request.FILES.get("file") or request.FILES.get("receipt")
+        extension, error, content = read_receipt(upload, field="file")
+        if error is not None:
+            raise serializers.ValidationError({"receipt_url": error[1]})
+        stored = default_storage.save(f"depenses/{uuid.uuid4().hex}{extension}", ContentFile(content))
+        original = Path(upload.name or "").name.strip()[:120] or f"justificatif{extension}"
+        return Response(
+            {"receipt_url": default_storage.url(stored), "name": original, "size": len(content)},
+            status=status.HTTP_201_CREATED,
+        )

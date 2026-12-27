@@ -1,8 +1,11 @@
+import { useState, type FormEvent } from 'react'
 import { Navigate, useNavigate } from 'react-router-dom'
 import { Brand } from '../components/Brand'
-import { Badge, Icon, icons, cx } from '../components/ui'
+import { Badge, Button, Field, Icon, Input, Modal, Select, icons, cx } from '../components/ui'
 import { useApp } from '../components/AppShell'
-import type { BranchBrief } from '../api/session'
+import { apiFailure } from '../api/client'
+import { auth, branches } from '../api/resources'
+import { session, type BranchBrief, type SessionUser } from '../api/session'
 
 const TYPE_LABEL: Record<string, string> = {
   supermarket: 'Supermarché',
@@ -15,14 +18,23 @@ const TYPE_LABEL: Record<string, string> = {
 
 export default function BranchSelect() {
   const navigate = useNavigate()
-  const { user, setBranch, can } = useApp()
+  const { user, setBranch, can, logout } = useApp()
+  const [creating, setCreating] = useState(false)
   const list = user?.branches ?? []
 
   if (!user) return <Navigate to="/login" replace />
 
+  const companies = user.available_companies ?? []
+  const canCreate = can('branch.manage') && companies.length > 0 && (user.is_super_admin || list.length > 0)
+
   const pick = (branch: BranchBrief) => {
     setBranch(branch)
     navigate(window.matchMedia('(max-width: 1023px)').matches ? '/app/pilotage' : '/app/dashboard')
+  }
+
+  const changeUser = () => {
+    logout()
+    navigate('/login', { replace: true })
   }
 
   return (
@@ -40,7 +52,7 @@ export default function BranchSelect() {
             </p>
           </div>
           <button
-            onClick={() => navigate('/login')}
+            onClick={changeUser}
             className="text-xs font-semibold text-slate-500 hover:text-brand-700 dark:text-slate-400"
           >
             ← Changer d’utilisateur
@@ -54,7 +66,9 @@ export default function BranchSelect() {
               Aucune branche n’est rattachée à votre compte.
             </p>
             <p className="mt-1 text-xs text-slate-500">
-              Demandez à un administrateur de vous affecter une branche, puis reconnectez-vous.
+              {user.is_super_admin && canCreate
+                ? 'Créez votre première branche ci-dessous pour ouvrir votre espace.'
+                : 'Demandez à un administrateur de vous affecter une branche, puis reconnectez-vous.'}
             </p>
           </div>
         )}
@@ -100,9 +114,10 @@ export default function BranchSelect() {
             </button>
           ))}
 
-          {can('branch.manage') && (
+          {canCreate && (
             <button
-              onClick={() => navigate('/app/parametres')}
+              type="button"
+              onClick={() => setCreating(true)}
               className="grid place-items-center border-2 border-dashed border-slate-300 p-5 text-center transition hover:border-brand-500 dark:border-white/15"
             >
               <div>
@@ -114,6 +129,132 @@ export default function BranchSelect() {
           )}
         </div>
       </div>
+
+      {creating && canCreate && (
+        <NewBranchModal
+          user={user}
+          onClose={() => setCreating(false)}
+          onCreated={(branch) => {
+            setCreating(false)
+            pick(branch)
+          }}
+        />
+      )}
     </div>
+  )
+}
+
+function NewBranchModal({
+  user,
+  onClose,
+  onCreated,
+}: {
+  user: SessionUser
+  onClose: () => void
+  onCreated: (branch: BranchBrief) => void
+}) {
+  const companies = user.available_companies
+  const [companyId, setCompanyId] = useState(() => companies[0]?.id ?? 0)
+  const [name, setName] = useState('')
+  const [code, setCode] = useState('')
+  const [city, setCity] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    const cleanName = name.trim()
+    const cleanCode = code.trim().toUpperCase()
+    if (!companyId || !cleanName || !cleanCode) {
+      setError('Indiquez l’entreprise, le nom et le code de la branche.')
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      const created = await branches.create({
+        company: companyId,
+        name: cleanName,
+        code: cleanCode,
+        city: city.trim(),
+        manager: String(user.id),
+      })
+      const fresh = await auth.me()
+      session.setUser(fresh)
+      const brief = fresh.branches.find((item) => item.id === created.id)
+      if (brief) {
+        onCreated(brief)
+        return
+      }
+      setError('La branche a été créée. Reconnectez-vous pour la retrouver dans votre liste.')
+      setBusy(false)
+    } catch (cause) {
+      setError(apiFailure(cause))
+      setBusy(false)
+    }
+  }
+
+  return (
+    <Modal
+      open
+      title="Nouvelle branche"
+      subtitle="Ouverture d’un point de vente rattaché à votre compte."
+      onClose={busy ? () => undefined : onClose}
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose} disabled={busy}>
+            Annuler
+          </Button>
+          <Button type="submit" form="new-branch-form" disabled={busy}>
+            {busy ? 'Création…' : 'Créer la branche'}
+          </Button>
+        </>
+      }
+    >
+      <form id="new-branch-form" onSubmit={(event) => void submit(event)} className="space-y-4">
+        <Field label="Entreprise" required>
+          {companies.length > 1 ? (
+            <Select value={companyId} onChange={(event) => setCompanyId(Number(event.target.value))} disabled={busy}>
+              {companies.map((company) => (
+                <option key={company.id} value={company.id}>
+                  {company.name}
+                </option>
+              ))}
+            </Select>
+          ) : (
+            <Input value={companies[0]?.name ?? ''} readOnly />
+          )}
+        </Field>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Nom de la branche" required>
+            <Input
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              placeholder="Ex. Boutique centre-ville"
+              maxLength={128}
+              disabled={busy}
+              autoFocus
+            />
+          </Field>
+          <Field label="Code" required hint="Unique dans l’entreprise (ex. BLV01).">
+            <Input
+              value={code}
+              onChange={(event) => setCode(event.target.value.toUpperCase())}
+              placeholder="Ex. BLV01"
+              maxLength={32}
+              disabled={busy}
+            />
+          </Field>
+        </div>
+        <Field label="Ville (facultatif)">
+          <Input value={city} onChange={(event) => setCity(event.target.value)} placeholder="Ex. Kinshasa" maxLength={64} disabled={busy} />
+        </Field>
+        {error && (
+          <p className="border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">
+            {error}
+          </p>
+        )}
+      </form>
+    </Modal>
   )
 }

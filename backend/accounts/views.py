@@ -1,5 +1,7 @@
 """Authentication endpoints and user / role management."""
 
+import logging
+from collections.abc import Mapping
 from urllib.parse import urlencode
 
 from django.conf import settings
@@ -46,6 +48,8 @@ from core.mixins import AuditedModelMixin
 from core.pagination import DefaultPagination
 from core.permissions import IsActiveUser, IsSuperAdmin, RolePermission, ScopedDataAccess
 
+logger = logging.getLogger(__name__)
+
 
 def session_payload(user):
     return {
@@ -89,7 +93,7 @@ class RefreshView(TokenRefreshView):
             return super().post(request, *args, **kwargs)
         except User.DoesNotExist:
             return Response(
-                {"detail": "Le compte de ce poste n'existe plus sur ce serveur : reconnectez-vous."},
+                {"detail": "Le compte de ce poste n'existe plus dans l'application : reconnectez-vous."},
                 status=status.HTTP_401_UNAUTHORIZED,
             )
 
@@ -157,16 +161,29 @@ class PinOperatorView(APIView):
 
 
 class LogoutView(APIView):
-    permission_classes = [IsAuthenticated]
+    # La sortie doit fonctionner même quand le jeton d'accès (15 min) a expiré : le seul
+    # secret présenté par l'interface est le refresh, qui est immédiatement révoqué.
+    authentication_classes = []
+    permission_classes = [AllowAny]
 
     def post(self, request):
-        refresh = request.data.get("refresh")
+        refresh = request.data.get("refresh") if isinstance(request.data, Mapping) else None
+        user = request.user if getattr(request.user, "is_authenticated", False) else None
         if refresh:
             try:
-                RefreshToken(refresh).blacklist()
+                token = RefreshToken(refresh)
+                token.blacklist()
+                if user is None:
+                    user = User.objects.filter(pk=token.payload.get("user_id")).first()
             except TokenError:
                 pass
-        record_audit(action="logout", request=request, model_name="User", object_id=request.user.pk)
+        record_audit(
+            action="logout",
+            request=request,
+            user=user,
+            model_name="User",
+            object_id=(user.pk if user is not None else ""),
+        )
         return Response({"status": "logged_out"})
 
 
@@ -177,8 +194,10 @@ class MeView(APIView):
         return Response(UserSessionSerializer(request.user).data)
 
     def patch(self, request):
+        if not isinstance(request.data, Mapping):
+            raise DRFValidationError({"detail": "Un objet JSON est attendu."})
         allowed = {"full_name", "phone", "language", "theme", "avatar_url"}
-        data = {key: value for key, value in request.data.items() if key in allowed}
+        data = {key: request.data[key] for key in allowed if key in request.data}
         serializer = UserSerializer(request.user, data=data, partial=True, context={"request": request})
         serializer.is_valid(raise_exception=True)
         serializer.save()
@@ -193,8 +212,9 @@ class SwitchBranchView(APIView):
     def post(self, request):
         from branches.models import Branch
 
+        raw_branch = request.data.get("branch") if isinstance(request.data, Mapping) else None
         try:
-            branch_id = int(request.data.get("branch"))
+            branch_id = int(raw_branch)
         except (TypeError, ValueError):
             return Response(
                 {"error": {"code": "invalid_branch", "message": "Branche invalide.", "details": []}}, status=400
@@ -238,17 +258,27 @@ class ForgotPasswordView(APIView):
         serializer.is_valid(raise_exception=True)
         raw_token, user = serializer.get_reset_token()
         if raw_token and user:
-            # Le frontend utilise un HashRouter : sans le « # », le lien ouvrirait une route
-            # inexistante côté serveur et le jeton serait perdu avant d'atteindre React.
-            query = urlencode({"token": raw_token})
-            reset_url = f"{settings.FRONTEND_BASE_URL.rstrip('/')}/#/reset-password?{query}"
-            send_mail(
-                subject="Réinitialisation de votre mot de passe NetPharma+",
-                message=f"Utilisez ce lien pour choisir un nouveau mot de passe : {reset_url}",
-                from_email=settings.DEFAULT_FROM_EMAIL,
-                recipient_list=[user.email],
-                fail_silently=True,
-            )
+            backend = str(getattr(settings, "EMAIL_BACKEND", ""))
+            if backend.endswith(("console.EmailBackend", "filebased.EmailBackend", "dummy.EmailBackend")):
+                # Le backend console écrit tout le message dans les journaux du serveur : le lien
+                # de réinitialisation (donc le jeton) finirait lisible par quiconque consulte les
+                # logs. Sans transport d'e-mail réel, on n'émet rien ; le gérant réinitialise.
+                logger.warning(
+                    "Réinitialisation par e-mail ignorée : aucun transport d'e-mail n'est configuré (%s).",
+                    backend,
+                )
+            else:
+                # Le frontend utilise un HashRouter : sans le « # », le lien ouvrirait une route
+                # inexistante côté serveur et le jeton serait perdu avant d'atteindre React.
+                query = urlencode({"token": raw_token})
+                reset_url = f"{settings.FRONTEND_BASE_URL.rstrip('/')}/#/reset-password?{query}"
+                send_mail(
+                    subject="Réinitialisation de votre mot de passe NetPharma+",
+                    message=f"Utilisez ce lien pour choisir un nouveau mot de passe : {reset_url}",
+                    from_email=settings.DEFAULT_FROM_EMAIL,
+                    recipient_list=[user.email],
+                    fail_silently=True,
+                )
         # Réponse identique que le compte existe, ait un e-mail ou non : pas d'énumération.
         return Response({"sent": True}, status=status.HTTP_200_OK)
 
@@ -288,6 +318,18 @@ class ChangePasswordView(APIView):
         return Response({"status": "password_changed"})
 
 
+class ConfirmPasswordView(APIView):
+    """Confirme le mot de passe du compte avant de déverrouiller un réglage sensible."""
+
+    permission_classes = [IsAuthenticated, IsActiveUser]
+
+    def post(self, request):
+        password = request.data.get("password")
+        if not isinstance(password, str) or not password or not request.user.check_password(password):
+            return Response({"detail": "Mot de passe incorrect."}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({"ok": True})
+
+
 class PermissionCatalogView(APIView):
     permission_classes = [IsAuthenticated]
 
@@ -297,7 +339,9 @@ class PermissionCatalogView(APIView):
 
 
 class UserViewSet(AuditedModelMixin, viewsets.ModelViewSet):
-    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission, ScopedDataAccess]
+    """Comptes : get_queryset et get_object bornent déjà chaque accès au périmètre de branches."""
+
+    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission]
     required_permissions = {
         "GET": pc.USER_VIEW,
         "POST": pc.USER_MANAGE,
@@ -310,7 +354,6 @@ class UserViewSet(AuditedModelMixin, viewsets.ModelViewSet):
     ordering_fields = ["full_name", "email", "date_joined", "last_login"]
     pagination_class = DefaultPagination
     audit_model_label = "User"
-    scope_by = "none"
 
     @staticmethod
     def _audit_snapshot(user):
@@ -439,7 +482,8 @@ class UserViewSet(AuditedModelMixin, viewsets.ModelViewSet):
     def set_pin(self, request, pk=None):
         user = self.get_object()
         had_pin = bool(user.pin_hash)
-        pin = str(request.data.get("pin", ""))
+        raw_pin = request.data.get("pin", "") if isinstance(request.data, Mapping) else ""
+        pin = str(raw_pin) if raw_pin is not None else ""
         try:
             user.set_pin(pin)
         except ValueError as exc:
@@ -459,9 +503,48 @@ class UserViewSet(AuditedModelMixin, viewsets.ModelViewSet):
         return Response({"status": "pin_set"})
 
     @action(detail=True, methods=["post"], required_permissions=pc.USER_MANAGE)
+    def unlock(self, request, pk=None):
+        """Déverrouille un compte bloqué par des essais répétés de mot de passe ou de PIN.
+
+        Sans cette porte de sortie, cinq codes PIN erronés (ou cinq mots de passe) laissaient un
+        caissier bloqué jusqu'à expiration du verrou, voire jusqu'à réinitialisation par le gérant.
+        """
+        user = self.get_object()
+        self._ensure_can_manage(user)
+        now = timezone.now()
+        before = {
+            "login_locked": bool(user.login_locked_until and user.login_locked_until > now),
+            "pin_locked": bool(user.pin_locked_until and user.pin_locked_until > now),
+        }
+        user.failed_login_attempts = 0
+        user.login_locked_until = None
+        user.failed_pin_attempts = 0
+        user.pin_lockouts = 0
+        user.pin_locked_until = None
+        user.save(
+            update_fields=[
+                "failed_login_attempts",
+                "login_locked_until",
+                "failed_pin_attempts",
+                "pin_lockouts",
+                "pin_locked_until",
+            ]
+        )
+        record_audit(
+            request=request,
+            action="update",
+            model_name="User",
+            object_id=user.pk,
+            reason="Déverrouillage du compte (mot de passe et PIN)",
+            changes={"lock": {"before": before, "after": {"login_locked": False, "pin_locked": False}}},
+            **self._audit_place(user),
+        )
+        return Response({"status": "unlocked"})
+
+    @action(detail=True, methods=["post"], required_permissions=pc.USER_MANAGE)
     def reset_password(self, request, pk=None):
         user = self.get_object()
-        provided = request.data.get("password") or None
+        provided = (request.data.get("password") if isinstance(request.data, Mapping) else None) or None
         if provided:
             try:
                 validate_password(provided, user)
@@ -570,7 +653,9 @@ class UserViewSet(AuditedModelMixin, viewsets.ModelViewSet):
 
 
 class RoleViewSet(viewsets.ModelViewSet):
-    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission, ScopedDataAccess]
+    """Rôles : le queryset borne déjà lecture et écriture aux entreprises autorisées."""
+
+    permission_classes = [IsAuthenticated, IsActiveUser, RolePermission]
     serializer_class = RoleSerializer
     required_permissions = {
         "GET": [pc.ROLE_MANAGE, pc.USER_VIEW, pc.USER_MANAGE],
@@ -585,7 +670,6 @@ class RoleViewSet(viewsets.ModelViewSet):
     search_fields = ["name", "slug", "description"]
     pagination_class = DefaultPagination
     audit_model_label = "Role"
-    scope_by = "none"
 
     def get_queryset(self):
         qs = super().get_queryset()

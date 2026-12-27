@@ -69,7 +69,7 @@ export function PurchaseOrderDocument({ doc }: { doc: Doc }) {
       </div>
 
       <div className="mt-6">
-        <table className="w-full border-collapse text-[11px]">
+        <table className="no-list-zoom w-full border-collapse text-[11px]">
           <thead>
             <tr className="bg-teal-800 text-[9px] font-semibold uppercase tracking-[0.1em] text-teal-50">
               <th className="px-2 py-1.5 text-left">Désignation</th>

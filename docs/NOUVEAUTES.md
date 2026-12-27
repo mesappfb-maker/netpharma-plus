@@ -1,8 +1,37 @@
-# Nouveautés de la caisse — version 1.1.0
+# Nouveautés de la caisse — version 1.1.1
 
 Ce guide se lit en cinq minutes et répond à une seule question : **qu'est-ce qui change pour vous
 depuis la version 1.0.3 ?** Rien dans vos ventes, vos produits ou vos réglages n'a été déplacé : les
 écrans que vous connaissez gardent la même place.
+
+## Ce qui change en 1.1.1 (correctifs de sécurité et de performance)
+
+Cette mise à jour ne change aucun écran ni aucune donnée. Elle referme les points relevés par
+l'audit de sécurité de la 1.1.0 et accélère les listes du catalogue et des entrées.
+
+- **Médias protégés** : les logos et photos produits servis par `/media/` exigent désormais le jeton
+  de licence du poste, comme le reste de l'API ; la caisse l'ajoute automatiquement aux images.
+- **Cloisonnement renforcé** : rôles, utilisateurs, réglages, taux de change, valorisation du stock
+  et journal d'audit respectent strictement le périmètre entreprise/branche ; une vue qui n'a pas
+  déclaré de permission est refusée par défaut.
+- **File hors-ligne plus sûre** : le cache de lecture est séparé par compte et par branche ; la
+  copie sur disque des écritures en attente exige une permission de caisse ou de stock et est
+  plafonnée (2 000 écritures / 100 Mio). Une panne réseau, un 429 ou une erreur 5xx ne consomme plus
+  un essai de quarantaine.
+- **Comptes et connexion** : le gérant peut déverrouiller un compte bloqué (mot de passe ou PIN) ;
+  une réinitialisation de mot de passe par un gestionnaire impose le changement à la prochaine
+  connexion ; sans transport d'e-mail réel, aucun lien de réinitialisation n'est journalisé ; une
+  double soumission de l'assistant d'installation ne crée plus deux sociétés.
+- **Réseau et exploitation** : en-tête `Retry-After` sur les réponses 429 ; résolution DNS épinglée
+  sur l'adresse validée pour les mises à jour et webhooks ; journaux locaux avec rotation ; scripts
+  de sauvegarde PostgreSQL durcis ; générateur de clés à l'abri des injections HTML.
+- **Performances** : les listes des entrées et du catalogue sont paginées côté serveur et le
+  catalogue se charge plus vite.
+- **Lisibilité** : onglets des Paramètres qui reviennent à la ligne, modale de vente lisible sur
+  mobile, filtres de la caisse lisibles, colonne entreprise pour la TVA multi-sociétés, prix et SKU
+  non tronqués.
+
+Le détail des changements est dans `CHANGELOG.md`.
 
 ## Ce qui change en 1.1.0
 

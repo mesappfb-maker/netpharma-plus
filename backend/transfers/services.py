@@ -17,7 +17,7 @@ def dispatch_transfer(transfer, user, request=None):
     transfer = StockTransfer.objects.select_for_update().get(pk=transfer.pk)
     if transfer.status != StockTransfer.Status.PENDING:
         raise BusinessRuleViolation("Seul un transfert en attente peut être expédié.")
-    for line in transfer.lines.select_related("variant"):
+    for line in transfer.lines.select_for_update().select_related("variant"):
         apply_movement(
             branch=transfer.source_branch,
             variant=line.variant,
@@ -58,7 +58,7 @@ def receive_transfer(transfer, user, received_map=None, request=None, reasons_ma
         raise BusinessRuleViolation("Seul un transfert expédié peut être réceptionné.")
     reasons = reasons_map or {}
     audit_lines = []
-    for line in transfer.lines.select_related("variant"):
+    for line in transfer.lines.select_for_update().select_related("variant"):
         quantity = line.quantity
         if received_map is not None:
             quantity = Decimal(received_map.get(line.id, line.quantity))
@@ -129,7 +129,7 @@ def cancel_transfer(transfer, user, request=None):
     if transfer.status == StockTransfer.Status.RECEIVED:
         raise BusinessRuleViolation("Un transfert réceptionné ne peut plus être annulé.")
     if transfer.status == StockTransfer.Status.PREPARED:
-        for line in transfer.lines.select_related("variant"):
+        for line in transfer.lines.select_for_update().select_related("variant"):
             apply_movement(
                 branch=transfer.source_branch,
                 variant=line.variant,

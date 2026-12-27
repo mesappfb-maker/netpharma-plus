@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { ApiError, network } from './client'
+import { ApiError, apiFailure, network } from './client'
+import { session } from './session'
 
 export type AsyncState<T> = {
   data: T | null
@@ -9,7 +10,14 @@ export type AsyncState<T> = {
 }
 
 const message = (error: unknown): string =>
-  error instanceof ApiError ? error.message : error instanceof Error ? error.message : 'Requête impossible.'
+  error instanceof ApiError
+    ? apiFailure(error)
+    : error instanceof Error
+      ? error.message
+      : 'Requête impossible.'
+
+const isAbortError = (error: unknown): boolean =>
+  Boolean(error && typeof error === 'object' && (error as { name?: unknown }).name === 'AbortError')
 
 export function useAsync<T>(loader: (signal: AbortSignal) => Promise<T>, deps: unknown[], enabled = true): AsyncState<T> {
   const [data, setData] = useState<T | null>(null)
@@ -20,6 +28,8 @@ export function useAsync<T>(loader: (signal: AbortSignal) => Promise<T>, deps: u
 
   useEffect(() => {
     if (!enabled) {
+      // Invalide d'abord toute requête encore en vol : sa résolution tardive ne doit rien écrire.
+      ++flight.current
       setLoading(false)
       return
     }
@@ -32,7 +42,7 @@ export function useAsync<T>(loader: (signal: AbortSignal) => Promise<T>, deps: u
         if (token === flight.current) setData(value)
       })
       .catch((cause) => {
-        if (cause instanceof DOMException && cause.name === 'AbortError') return
+        if (isAbortError(cause)) return
         if (token === flight.current) setError(message(cause))
       })
       .finally(() => {
@@ -51,7 +61,7 @@ export function useAsync<T>(loader: (signal: AbortSignal) => Promise<T>, deps: u
         first = false
         return
       }
-      if (state === 'online') setNonce((value) => value + 1)
+      if (state === 'online' && session.isAuthenticated) setNonce((value) => value + 1)
     })
   }, [enabled])
 
@@ -59,15 +69,22 @@ export function useAsync<T>(loader: (signal: AbortSignal) => Promise<T>, deps: u
   return { data, loading, error, refetch }
 }
 
-export type Mutation<State> = {
+export type Mutation<State, TOutput = unknown> = {
   run: (input: State) => Promise<boolean>
+  runOrThrow: (input: State) => Promise<TOutput>
   pending: boolean
   error: string | null
   reset: () => void
 }
 
-/** Un seul appel à la fois : `pending` protège les boutons de validation double. */
-export function useMutation<TInput, TOutput = unknown>(action: (input: TInput) => Promise<TOutput>): Mutation<TInput> {
+/**
+ * Un seul appel à la fois : `pending` protège les boutons de validation double.
+ * `run` avale l'erreur après l'avoir mise dans `error` ; `runOrThrow` relance l'erreur
+ * d'origine (l'appelant garde `instanceof ApiError` et `fieldErrors`) après avoir rempli `error`.
+ */
+export function useMutation<State, TOutput = unknown>(
+  action: (input: State) => Promise<TOutput>,
+): Mutation<State, TOutput> {
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const mounted = useRef(true)
@@ -80,14 +97,14 @@ export function useMutation<TInput, TOutput = unknown>(action: (input: TInput) =
   }, [])
 
   const run = useCallback(
-    async (input: TInput) => {
+    async (input: State) => {
       setPending(true)
       setError(null)
       try {
         await action(input)
         return true
       } catch (cause) {
-        if (mounted.current) setError(message(cause))
+        if (mounted.current && !isAbortError(cause)) setError(message(cause))
         return false
       } finally {
         if (mounted.current) setPending(false)
@@ -96,5 +113,25 @@ export function useMutation<TInput, TOutput = unknown>(action: (input: TInput) =
     [action],
   )
 
-  return { run, pending, error, reset: () => setError(null) }
+  const runOrThrow = useCallback(
+    async (input: State): Promise<TOutput> => {
+      setPending(true)
+      setError(null)
+      try {
+        const result = await action(input)
+        if (mounted.current) setError(null)
+        return result
+      } catch (cause) {
+        if (mounted.current && !isAbortError(cause)) setError(message(cause))
+        throw cause
+      } finally {
+        if (mounted.current) setPending(false)
+      }
+    },
+    [action],
+  )
+
+  const reset = useCallback(() => setError(null), [])
+
+  return { run, runOrThrow, pending, error, reset }
 }

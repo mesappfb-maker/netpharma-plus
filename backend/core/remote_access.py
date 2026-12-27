@@ -276,7 +276,7 @@ def _needs_admin(message: str) -> bool:
 def enable(port: int) -> dict[str, Any]:
     """Active Serve vers `http://127.0.0.1:<port>`. Idempotent : relancer ne casse rien."""
     if not (0 < int(port) < 65536):
-        return {"ok": False, "message": "Port du serveur local invalide."}
+        return {"ok": False, "message": "Adresse réseau de l'application invalide."}
     if not tailscale_exe():
         return {"ok": False, "message": "Tailscale n'est pas installé sur ce poste."}
     current = status(force=True)

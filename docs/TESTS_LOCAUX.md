@@ -5,7 +5,7 @@ PostgreSQL** : en local Django utilise le SQLite `backend/netpharma.db`. Les scr
 console de pip ne sont pas dans le `PATH`, d'où `python manage.py …` et `python -m pytest`.
 
 > `seed_demo` est un jeu de **développement**. Il ne doit **jamais** être lancé sur la base d'un
-> client : la livraison 1.1.0 naît vide et se remplit par l'assistant « Première configuration ».
+> client : la livraison 1.1.1 naît vide et se remplit par l'assistant « Première configuration ».
 > Le poste de développement a son propre fichier `backend/netpharma.db` ; les tests, eux,
 > tournent sur une base SQLite en mémoire et n'y touchent pas.
 
@@ -137,7 +137,7 @@ l'installeur complet (Python + Node + Rust dans le `PATH`, NSIS déjà télécha
 ```powershell
 $env:PATH += ";$HOME\.cargo\bin"
 powershell -ExecutionPolicy Bypass -File packaging\construire-installeur.ps1
-# → livraison\NetPharmaPlus-1.1.0\NetPharmaPlus-Setup-1.1.0.exe + INSTALLEUR-SHA256.txt
+# → livraison\NetPharmaPlus-1.1.1\NetPharmaPlus-Setup-1.1.1.exe + INSTALLEUR-SHA256.txt
 ```
 
 Le test d'installation se fait sur une **machine cliente vierge** (ou une machine virtuelle),

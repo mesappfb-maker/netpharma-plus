@@ -4,6 +4,7 @@ from django.utils import timezone
 from rest_framework import serializers
 
 from core import permission_codes as pc
+from core.fields import LocalDecimalField
 from core.models import quantize_money
 from core.permissions import has_permission_code
 from inventory.models import (
@@ -138,7 +139,7 @@ class StockMovementSerializer(serializers.ModelSerializer):
 
 class StockAdjustmentSerializer(serializers.Serializer):
     variant = serializers.IntegerField()
-    quantity = serializers.DecimalField(max_digits=14, decimal_places=3)
+    quantity = LocalDecimalField(max_digits=14, decimal_places=3)
     mode = serializers.ChoiceField(choices=["delta", "set"], default="delta")
     reason = serializers.CharField(max_length=255)
     branch = serializers.IntegerField(required=False)
@@ -322,7 +323,7 @@ class StockCountCreateSerializer(serializers.Serializer):
 class StockCountLineInputSerializer(serializers.Serializer):
     variant = serializers.IntegerField(required=False, min_value=1)
     barcode = serializers.CharField(required=False, allow_blank=True, max_length=64)
-    counted_quantity = serializers.DecimalField(
+    counted_quantity = LocalDecimalField(
         max_digits=14, decimal_places=3, min_value=Decimal("0")
     )
 

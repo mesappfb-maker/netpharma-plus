@@ -9,6 +9,8 @@ du poste) et qu'il déclenche l'antivirus plus volontiers.
 Build :  python -m PyInstaller --noconfirm netpharma-serveur.spec
 """
 
+import os
+
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 APPS = [
@@ -77,6 +79,27 @@ a = Analysis(
     excludes=excludes,
     noarchive=False,
 )
+
+# Le crochet officiel `hook-django.py` ajoute automatiquement tous les `*.db` et `db.*` voisins du
+# paquet Django (`backend/netpharma.db` en développement). Un poste client doit démarrer avec une
+# base vide créée localement : jamais de base, clé privée ou secret embarqués dans l'installeur.
+_FORBIDDEN_SUFFIXES = (".db", ".sqlite", ".sqlite3", ".pem", ".key")
+_FORBIDDEN_NAMES = {"secret.key", "netpharma.db", ".env"}
+
+
+def _is_safe_payload(entry):
+    dest, src = str(entry[0]).lower(), str(entry[1]).lower()
+    return (
+        not dest.endswith(_FORBIDDEN_SUFFIXES)
+        and not src.endswith(_FORBIDDEN_SUFFIXES)
+        and os.path.basename(dest) not in _FORBIDDEN_NAMES
+        and os.path.basename(src) not in _FORBIDDEN_NAMES
+    )
+
+
+a.datas = [entry for entry in a.datas if _is_safe_payload(entry)]
+a.binaries = [entry for entry in a.binaries if _is_safe_payload(entry)]
+
 pyz = PYZ(a.pure)
 
 exe = EXE(

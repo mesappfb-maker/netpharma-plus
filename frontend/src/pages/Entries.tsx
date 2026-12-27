@@ -7,7 +7,7 @@
  * une trace d'audit (qui, quand, quelle facture). Le serveur fait tous les calculs ; ce qui est
  * affiché ici est une simulation du même calcul, pour que le gérant valide en connaissance de cause.
  */
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Badge,
   Button,
@@ -17,6 +17,7 @@ import {
   Field,
   Icon,
   Input,
+  Modal,
   Select,
   Skeleton,
   Stat,
@@ -27,18 +28,35 @@ import {
 import type { Column } from '../components/ui'
 import { useApp } from '../components/AppShell'
 import { MonthYearInput } from '../components/MonthYearInput'
-import { ApiError } from '../api/client'
+import { ApiError, apiFailure } from '../api/client'
 import { products, purchases } from '../api/resources'
 import type { BranchBrief, ProductVariant, PurchaseOrder } from '../api/types'
 import type { PurchaseEntryInput } from '../api/resources'
 import { useAsync, useMutation } from '../api/useAsync'
-import { CURRENCY, dateLabel, dateTimeLabel, money, moneyOf, monthYearLabel, num, personLabel, plural, qtyOf } from '../lib/format'
+import { CURRENCY, dateLabel, dateTimeLabel, money, moneyOf, monthYearLabel, num, parseDecimalInput, personLabel, plural, qtyOf } from '../lib/format'
 import { mediaUrl } from '../lib/media'
+import { defaultBaseUnit, unitsForProfile } from '../lib/units'
+
+/** Brouillon d'entrée conservé sur le poste : la liste survit à une sortie de page jusqu'à l'enregistrement. */
+const DRAFT_KEY = 'netpharma.entries.draft'
+
+/** Ce que l'écran retient de l'article choisi pour remplir sa ligne. */
+type EntryArticle = {
+  id: number
+  sku: string
+  product_name: string
+  variant_name: string
+  cost: number
+  image: string
+}
 
 type EntryLine = {
   variant: number
   sku: string
   name: string
+  product_name: string
+  variant_name: string
+  catalog_cost: number
   image: string
   quantity: string
   unit_cost: string
@@ -48,6 +66,28 @@ type EntryLine = {
   sale_price: string
   expiry_date: string
   lot_code: string
+}
+
+function articleOfVariant(variant: ProductVariant): EntryArticle {
+  return {
+    id: variant.id,
+    sku: variant.sku,
+    product_name: variant.product_name,
+    variant_name: variant.name,
+    cost: Number(variant.cost) || 0,
+    image: (variant.image_urls ?? [])[0] ?? '',
+  }
+}
+
+function articleOfLine(line: EntryLine): EntryArticle {
+  return {
+    id: line.variant,
+    sku: line.sku,
+    product_name: line.product_name,
+    variant_name: line.variant_name,
+    cost: line.catalog_cost,
+    image: line.image,
+  }
 }
 
 /** Ce qui sert au calcul : les six nombres de la ligne, saisie ou déjà ajoutée. */
@@ -116,7 +156,12 @@ const entryAuthor = (order: PurchaseOrder) => {
   return name === '' ? '' : personLabel(name, order.created_by_role_slugs ?? [])
 }
 
-const emptyLine = (): Omit<EntryLine, 'variant' | 'sku' | 'name' | 'image'> => ({
+type LineDraft = Pick<
+  EntryLine,
+  'quantity' | 'unit_cost' | 'discount_percent' | 'margin_type' | 'margin_value' | 'sale_price' | 'expiry_date' | 'lot_code'
+>
+
+const emptyLine = (): LineDraft => ({
   quantity: '',
   unit_cost: '',
   discount_percent: '',
@@ -127,54 +172,207 @@ const emptyLine = (): Omit<EntryLine, 'variant' | 'sku' | 'name' | 'image'> => (
   lot_code: '',
 })
 
+const draftOfLine = (line: EntryLine): LineDraft => ({
+  quantity: line.quantity,
+  unit_cost: line.unit_cost,
+  discount_percent: line.discount_percent,
+  margin_type: line.margin_type,
+  margin_value: line.margin_value,
+  sale_price: line.sale_price,
+  expiry_date: line.expiry_date,
+  lot_code: line.lot_code,
+})
+
+type StoredDraft = {
+  v: 1
+  branchId: number
+  supplierId: string
+  invoiceNumber: string
+  invoiceDate: string
+  note: string
+  query: string
+  lines: EntryLine[]
+  picked: EntryArticle | null
+  draft: LineDraft
+  editingVariant: number | null
+}
+
+function readStoredDraft(): StoredDraft | null {
+  try {
+    const raw = localStorage.getItem(DRAFT_KEY)
+    if (!raw) return null
+    const value = JSON.parse(raw) as Partial<StoredDraft> | null
+    if (!value || value.v !== 1 || !Array.isArray(value.lines)) return null
+    const lines = value.lines.filter(
+      (line): line is EntryLine =>
+        line != null &&
+        typeof line.variant === 'number' &&
+        typeof line.sku === 'string' &&
+        typeof line.product_name === 'string' &&
+        typeof line.variant_name === 'string',
+    )
+    return {
+      v: 1,
+      branchId: typeof value.branchId === 'number' ? value.branchId : 0,
+      supplierId: typeof value.supplierId === 'string' ? value.supplierId : '',
+      invoiceNumber: typeof value.invoiceNumber === 'string' ? value.invoiceNumber : '',
+      invoiceDate: typeof value.invoiceDate === 'string' ? value.invoiceDate : '',
+      note: typeof value.note === 'string' ? value.note : '',
+      query: typeof value.query === 'string' ? value.query : '',
+      lines,
+      picked: value.picked != null && typeof value.picked.id === 'number' ? value.picked : null,
+      draft: { ...emptyLine(), ...(value.draft != null && typeof value.draft === 'object' ? value.draft : {}) },
+      editingVariant: typeof value.editingVariant === 'number' ? value.editingVariant : null,
+    }
+  } catch {
+    return null
+  }
+}
+
+function writeStoredDraft(value: StoredDraft) {
+  try {
+    localStorage.setItem(DRAFT_KEY, JSON.stringify(value))
+  } catch {
+    /* stockage local plein ou désactivé : la saisie reste à l'écran */
+  }
+}
+
+function clearStoredDraft() {
+  try {
+    localStorage.removeItem(DRAFT_KEY)
+  } catch {
+    /* rien à effacer */
+  }
+}
+
 export default function Entries() {
   const { user, branch, can } = useApp()
+  const isPharmacy = branch?.business_type === 'pharmacy'
   const mayPurchase = can('purchase.manage')
   const mayReceive = can('stock.adjust')
   const mayProducts = can('product.view')
+  const mayCreateProduct = mayPurchase && can('product.manage')
   const mayReadOrders = can('report.view')
 
   const sources: BranchBrief[] = user?.branches ?? []
-  const [branchId, setBranchId] = useState(branch?.id ?? sources[0]?.id ?? 0)
+  const [restored] = useState(readStoredDraft)
+  const restoredBranch =
+    restored && sources.some((item) => item.id === restored.branchId) ? restored.branchId : null
+  const [branchId, setBranchId] = useState(restoredBranch ?? branch?.id ?? sources[0]?.id ?? 0)
   const destination = sources.find((item) => item.id === branchId) ?? branch ?? sources[0] ?? null
 
-  const [supplierId, setSupplierId] = useState('')
+  const [supplierId, setSupplierId] = useState(restored?.supplierId ?? '')
   const [newSupplier, setNewSupplier] = useState<{ name: string; code: string } | null>(null)
-  const [invoiceNumber, setInvoiceNumber] = useState('')
-  const [invoiceDate, setInvoiceDate] = useState(isoToday())
-  const [note, setNote] = useState('')
+  const [invoiceNumber, setInvoiceNumber] = useState(restored?.invoiceNumber ?? '')
+  const [invoiceDate, setInvoiceDate] = useState(restored?.invoiceDate || isoToday())
+  const [note, setNote] = useState(restored?.note ?? '')
 
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(restored?.query ?? '')
   const [search, setSearch] = useState('')
-  const [picked, setPicked] = useState<ProductVariant | null>(null)
-  const [draft, setDraft] = useState(emptyLine())
+  const [picked, setPicked] = useState<EntryArticle | null>(restored?.picked ?? null)
+  const [draft, setDraft] = useState<LineDraft>(restored?.draft ?? emptyLine())
 
-  const [lines, setLines] = useState<EntryLine[]>([])
+  const [lines, setLines] = useState<EntryLine[]>(restored?.lines ?? [])
+  const [editingVariant, setEditingVariant] = useState<number | null>(restored?.editingVariant ?? null)
   const [localError, setLocalError] = useState('')
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
-  const [done, setDone] = useState<{ reference: string; items: number; cost: string; benefit: string } | null>(null)
+  const [done, setDone] = useState<{ reference: string; items: number; cost: string; benefit: string; received: boolean } | null>(null)
+  const [productModal, setProductModal] = useState(false)
+  const [newProduct, setNewProduct] = useState({
+    name: '',
+    sku: '',
+    category: '',
+    cost_price: '',
+    sale_price: '',
+    base_unit: defaultBaseUnit(isPharmacy),
+  })
+  const [productErrors, setProductErrors] = useState<Record<string, string>>({})
+  const [productSummary, setProductSummary] = useState('')
+  const [productNotice, setProductNotice] = useState('')
+
+  const quantityRef = useRef<HTMLInputElement>(null)
+  const articleRef = useRef<HTMLDivElement>(null)
+  const [focusTick, setFocusTick] = useState(0)
+
+  useEffect(() => {
+    if (focusTick === 0) return
+    const timer = window.setTimeout(() => {
+      articleRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+      quantityRef.current?.focus()
+      quantityRef.current?.select()
+    }, 40)
+    return () => window.clearTimeout(timer)
+  }, [focusTick])
+
+  // Le brouillon reste sur le poste tant que l'entrée n'est pas enregistrée : sortir de la page
+  // pour vérifier un prix ou ouvrir une fiche ne fait plus perdre la liste en cours.
+  const draftHasContent =
+    lines.length > 0 || picked !== null || invoiceNumber.trim() !== '' || note.trim() !== '' || query.trim() !== ''
+
+  useEffect(() => {
+    if (!draftHasContent) {
+      clearStoredDraft()
+      return
+    }
+    writeStoredDraft({
+      v: 1,
+      branchId,
+      supplierId,
+      invoiceNumber,
+      invoiceDate,
+      note,
+      query,
+      lines,
+      picked,
+      draft,
+      editingVariant,
+    })
+  }, [draftHasContent, branchId, supplierId, invoiceNumber, invoiceDate, note, query, lines, picked, draft, editingVariant])
 
   useEffect(() => {
     const timer = setTimeout(() => setSearch(query.trim()), 300)
     return () => clearTimeout(timer)
   }, [query])
 
-  const suppliersView = useAsync(() => purchases.suppliers({ status: 'active', ordering: 'name' }), [], true)
+  const suppliersView = useAsync(
+    async (signal) =>
+      (
+        await purchases.suppliersPage({ status: 'active', ordering: 'name', page_size: 500 }, { signal })
+      ).results,
+    [],
+    true,
+  )
+  // Le sélecteur ne charge que lorsqu'on tape : une seule page de 8 résultats, sans parcourir
+  // tout le catalogue. Changer de frappe annule la requête précédente au lieu de l'empiler.
   const variantsView = useAsync(
-    () =>
-      products.variants({
-        company: destination?.company,
-        status: 'active',
-        search: search || undefined,
-        ordering: 'sku',
-      }),
-    [destination?.company, search],
-    mayProducts && destination !== null,
+    async (signal) =>
+      (
+        await products.variantsPage(
+          {
+            company: destination?.company,
+            status: 'active',
+            search: search || undefined,
+            ordering: 'sku',
+            page_size: 8,
+          },
+          { signal },
+        )
+      ).results,
+    [destination?.company, search, picked === null],
+    mayProducts && destination !== null && search !== '' && picked === null,
   )
   const ordersView = useAsync(
-    async () => (await purchases.orders({ ordering: '-created_at' })).map(normalizeOrder),
+    async (signal) =>
+      (await purchases.ordersPage({ ordering: '-created_at', page_size: 50 }, { signal })).results.map(
+        normalizeOrder,
+      ),
     [],
     mayReadOrders,
+  )
+  const categoriesView = useAsync(
+    async () => products.categories({ ordering: 'name', page_size: 500 }),
+    [],
+    mayCreateProduct && destination !== null,
   )
 
   const saveSupplier = useMutation(async (body: { name: string; code: string }) => {
@@ -198,13 +396,19 @@ export default function Entries() {
         items: body.lines.length,
         cost: order.cost_total,
         benefit: order.benefit_total,
+        received: mayReceive,
       })
       setLines([])
       setNote('')
       setInvoiceNumber('')
       setPicked(null)
+      setSearch('')
       setQuery('')
       setDraft(emptyLine())
+      setEditingVariant(null)
+      setProductNotice('')
+      setLocalError('')
+      clearStoredDraft()
       ordersView.refetch()
     } catch (cause) {
       setFieldErrors(cause instanceof ApiError ? cause.fieldErrors : {})
@@ -213,8 +417,9 @@ export default function Entries() {
   })
 
   const supplierRows = suppliersView.data ?? []
-  const variantRows = (variantsView.data ?? []).slice(0, 8)
+  const variantRows = variantsView.data ?? []
   const receiptRows = (ordersView.data ?? []).filter((order) => order.receipts.length > 0)
+  const searchingVariants = query.trim() !== '' && (query.trim() !== search || variantsView.loading)
 
   const totals = useMemo(
     () =>
@@ -229,12 +434,136 @@ export default function Entries() {
     [lines],
   )
 
-  function chooseVariant(variant: ProductVariant) {
-    setPicked(variant)
-    // Le prix d'achat part du coût catalogue : le gérant n'a à corriger que ce qui a changé chez le fournisseur.
-    setDraft((prev) => ({ ...prev, unit_cost: prev.unit_cost === '' ? String(variant.cost) : prev.unit_cost }))
-    setQuery(`${variant.sku} · ${variant.product_name}`)
+  /**
+   * Choisit un article. S'il est déjà dans la liste, on revient sur sa ligne : la quantité et
+   * les autres champs se corrigent sur place, sans doublon ni message de refus.
+   */
+  function pickArticle(article: EntryArticle) {
+    setPicked(article)
+    // Le texte choisi dans le champ ne doit pas relancer une recherche catalogue 300 ms plus tard.
+    setSearch('')
+    setQuery(`${article.sku} · ${article.product_name}`)
     setLocalError('')
+    setProductNotice('')
+    const existing = lines.find((item) => item.variant === article.id)
+    if (existing) {
+      setEditingVariant(existing.variant)
+      setDraft(draftOfLine(existing))
+      setFocusTick((t) => t + 1)
+      return
+    }
+    setEditingVariant(null)
+    // Le prix d'achat part du coût catalogue : le gérant n'a à corriger que ce qui a changé chez le fournisseur.
+    setDraft({ ...emptyLine(), unit_cost: String(article.cost) })
+  }
+
+  function chooseVariant(variant: ProductVariant) {
+    pickArticle(articleOfVariant(variant))
+  }
+
+  function startEdit(line: EntryLine) {
+    pickArticle(articleOfLine(line))
+  }
+
+  function cancelEdit() {
+    setEditingVariant(null)
+    setPicked(null)
+    setSearch('')
+    setQuery('')
+    setDraft(emptyLine())
+    setLocalError('')
+  }
+
+  async function createProductInline() {
+    setProductErrors({})
+    setProductSummary('')
+    const errors: Record<string, string> = {}
+    if (newProduct.name.trim().length < 2) errors.name = 'La désignation est trop courte.'
+    const sku = newProduct.sku.trim()
+    if (sku !== '' && (sku.length < 3 || sku.length > 64)) {
+      errors.sku = 'Un SKU contient entre 3 et 64 caractères.'
+    }
+    const prices: Record<string, string> = {}
+    for (const [field, value, label] of [
+      ['cost_price', newProduct.cost_price, 'Coût d’achat'],
+      ['sale_price', newProduct.sale_price, 'Prix de vente'],
+    ] as const) {
+      const trimmed = value.trim()
+      const parsed = trimmed === '' ? null : parseDecimalInput(trimmed, 2, false)
+      if (parsed === null) {
+        errors[field] = `${label} : saisissez un montant positif ou nul (2 décimales max, ex. 740 ou 740,50).`
+      } else {
+        prices[field] = parsed
+      }
+    }
+    if (Object.keys(errors).length > 0) {
+      setProductErrors(errors)
+      return
+    }
+    try {
+      await createProduct.runOrThrow({
+        name: newProduct.name.trim(),
+        sku,
+        category: newProduct.category,
+        base_unit: newProduct.base_unit || defaultBaseUnit(isPharmacy),
+        cost_price: prices.cost_price,
+        sale_price: prices.sale_price,
+      })
+      setProductModal(false)
+    } catch {
+      // Le message détaillé (`apiFailure`) et les erreurs par champ sont posés dans la mutation.
+    }
+  }
+
+  const createProduct = useMutation(
+    async (input: { name: string; sku: string; category: string; base_unit: string; cost_price: string; sale_price: string }) => {
+      try {
+        const saved = await products.create({
+          company: destination?.company,
+          name: input.name,
+          sku: input.sku,
+          category: input.category === '' ? null : Number(input.category),
+          type: 'simple',
+          base_unit: input.base_unit,
+          track_stock: true,
+          cost_price: input.cost_price,
+          sale_price: input.sale_price,
+          min_stock: '0',
+        })
+        const variant = saved.variants.find((item) => item.is_default) ?? saved.variants[0]
+        if (!variant) throw new ApiError(400, 'product', 'Le produit a été créé sans variante active.')
+        pickArticle(articleOfVariant(variant))
+        setProductNotice(`${saved.name} créé et sélectionné : saisissez la quantité reçue.`)
+        return saved
+      } catch (cause) {
+        setProductErrors(cause instanceof ApiError ? cause.fieldErrors : {})
+        setProductSummary(apiFailure(cause))
+        throw cause
+      }
+    },
+  )
+
+  function openProductModal() {
+    const guess = query.trim()
+    setNewProduct({
+      name: picked === null ? guess : '',
+      sku: '',
+      category: '',
+      cost_price: draft.unit_cost.trim(),
+      sale_price: '',
+      base_unit: defaultBaseUnit(isPharmacy),
+    })
+    setProductErrors({})
+    setProductSummary('')
+    createProduct.reset()
+    setProductModal(true)
+  }
+
+  function editNewProduct(patch: Partial<typeof newProduct>, key: string) {
+    setNewProduct((prev) => ({ ...prev, ...patch }))
+    setProductErrors((prev) => ({ ...prev, [key]: '' }))
+    setProductSummary('')
+    createProduct.reset()
   }
 
   function addLine() {
@@ -250,28 +579,36 @@ export default function Entries() {
       setLocalError('Le prix d’achat unitaire payé au fournisseur est requis.')
       return
     }
-    if (lines.some((item) => item.variant === picked.id)) {
-      setLocalError(`${picked.sku} est déjà dans la liste : modifiez la ligne existante plutôt que de la dupliquer.`)
-      return
-    }
     setLocalError('')
-    setLines((prev) => [
-      ...prev,
-      {
-        variant: picked.id,
-        sku: picked.sku,
-        name: `${picked.product_name} · ${picked.name}`,
-        image: (picked.image_urls ?? [])[0] ?? '',
-        ...draft,
-      },
-    ])
+    const existing = lines.some((item) => item.variant === picked.id)
+    if (existing) {
+      // Même article déjà dans la liste : la ligne existante est mise à jour sur place.
+      setLines((prev) => prev.map((item) => (item.variant === picked.id ? { ...item, ...draft } : item)))
+    } else {
+      setLines((prev) => [
+        ...prev,
+        {
+          variant: picked.id,
+          sku: picked.sku,
+          name: `${picked.product_name} · ${picked.variant_name}`,
+          product_name: picked.product_name,
+          variant_name: picked.variant_name,
+          catalog_cost: picked.cost,
+          image: picked.image,
+          ...draft,
+        },
+      ])
+    }
+    setEditingVariant(null)
     setPicked(null)
+    setSearch('')
     setQuery('')
     setDraft(emptyLine())
   }
 
   function removeLine(variant: number) {
     setLines((prev) => prev.filter((item) => item.variant !== variant))
+    if (editingVariant === variant) cancelEdit()
   }
 
   function submit() {
@@ -298,7 +635,7 @@ export default function Entries() {
         invoice_date: invoiceDate || undefined,
         supplier_invoice_number: invoiceNumber.trim(),
         notes: note.trim(),
-        receive: true,
+        receive: mayReceive,
         lines: lines.map((line) => ({
           variant: line.variant,
           quantity: line.quantity,
@@ -328,8 +665,11 @@ export default function Entries() {
       </header>
 
       {mayPurchase && destination !== null && (
-        <Card title="Nouvelle entrée" subtitle="Facture fournisseur, articles reçus, marge choisie.">
-          <div className="space-y-4">
+        <Card
+          title="Nouvelle entrée"
+          subtitle="Facture fournisseur, articles reçus, marge choisie. La saisie est conservée jusqu’à l’enregistrement."
+        >
+          <div className="space-y-4 px-5 py-4">
             <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
               <Field label="Branche qui reçoit" required error={fieldErrors.branch} hint="La marchandise entre dans le stock de cette branche.">
                 <Select value={String(destination.id)} onChange={(e) => setBranchId(Number(e.target.value))} disabled={!mayPurchase}>
@@ -396,58 +736,105 @@ export default function Entries() {
               </Field>
             </div>
 
-            <div className="rounded-2xl border border-slate-200 p-4 dark:border-white/10">
-              <p className="mb-3 text-sm font-semibold text-slate-700 dark:text-slate-200">1. L’article reçu</p>
+            <div ref={articleRef} className="rounded-2xl border border-slate-200 p-4 dark:border-white/10">
+              <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">1. L’article reçu</p>
+                {productNotice && (
+                  <p className="text-xs font-semibold text-emerald-700 dark:text-emerald-300">{productNotice}</p>
+                )}
+              </div>
               <div className="space-y-3">
-                <div className="relative">
-                  <Input
-                    value={query}
-                    onChange={(e) => {
-                      setQuery(e.target.value)
-                      setPicked(null)
-                    }}
-                    placeholder="Tapez un nom, un SKU ou un code-barres…"
-                  />
-                  {query.trim() !== '' && !picked && (
-                    <ul className="absolute z-20 mt-1 max-h-64 w-full overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg dark:border-white/10 dark:bg-slate-900">
-                      {variantsView.loading && (
-                        <li className="px-3 py-2 text-xs text-slate-500">Recherche en cours…</li>
-                      )}
-                      {!variantsView.loading && variantRows.length === 0 && (
-                        <li className="px-3 py-2 text-xs text-slate-500">Aucun article ne correspond.</li>
-                      )}
-                      {variantRows.map((item) => (
-                        <li key={item.id}>
-                          <button
-                            type="button"
-                            onClick={() => chooseVariant(item)}
-                            className="flex w-full items-center gap-3 px-3 py-2 text-left text-sm hover:bg-brand-50 dark:hover:bg-white/5"
-                          >
-                            {item.image_urls?.[0] ? (
-                              <img src={mediaUrl(item.image_urls[0])} alt="" className="h-8 w-8 rounded-lg object-cover" />
-                            ) : (
-                              <span className="grid h-8 w-8 place-items-center rounded-lg bg-slate-100 text-[10px] font-bold dark:bg-white/10">
-                                {item.sku.slice(0, 2)}
-                              </span>
+                <div className="flex flex-wrap items-start gap-2">
+                  <div className="relative min-w-[240px] flex-1">
+                    <Input
+                      value={query}
+                      onChange={(e) => {
+                        setQuery(e.target.value)
+                        setPicked(null)
+                        setEditingVariant(null)
+                        setProductNotice('')
+                      }}
+                      placeholder="Tapez un nom, un SKU ou un code-barres…"
+                    />
+                    {query.trim() !== '' && !picked && (
+                      <ul className="absolute z-20 mt-1 max-h-64 w-full overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-lg dark:border-white/10 dark:bg-slate-900">
+                        {searchingVariants && (
+                          <li className="px-3 py-2 text-xs text-slate-500">Recherche en cours…</li>
+                        )}
+                        {!searchingVariants && variantRows.length === 0 && (
+                          <li className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs text-slate-500">
+                            <span>Aucun article ne correspond.</span>
+                            {mayCreateProduct && (
+                              <button
+                                type="button"
+                                onClick={openProductModal}
+                                className="font-semibold text-brand-700 hover:underline dark:text-brand-300"
+                              >
+                                Créer « {query.trim()} »
+                              </button>
                             )}
-                            <span className="flex-1">
-                              <span className="block font-semibold text-slate-800 dark:text-slate-100">{item.product_name}</span>
-                              <span className="block text-xs text-slate-500">
-                                {item.sku} · {item.name} · stock {qtyOf(item.total_stock)}
-                              </span>
-                            </span>
-                            <span className="text-xs text-slate-500">{moneyOf(item.cost)}</span>
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
+                          </li>
+                        )}
+                        {!searchingVariants && variantRows.map((item) => {
+                          const lineIndex = lines.findIndex((line) => line.variant === item.id)
+                          return (
+                            <li key={item.id}>
+                              <button
+                                type="button"
+                                onClick={() => chooseVariant(item)}
+                                title={
+                                  lineIndex >= 0
+                                    ? `Déjà en ligne ${lineIndex + 1} : choisir revient sur cette ligne`
+                                    : undefined
+                                }
+                                className="flex w-full items-center gap-3 px-3 py-2 text-left text-sm hover:bg-brand-50 dark:hover:bg-white/5"
+                              >
+                                {item.image_urls?.[0] ? (
+                                  <img src={mediaUrl(item.image_urls[0])} alt="" className="h-8 w-8 rounded-lg object-cover" />
+                                ) : (
+                                  <span className="grid h-8 w-8 place-items-center rounded-lg bg-slate-100 text-[10px] font-bold dark:bg-white/10">
+                                    {item.sku.slice(0, 2)}
+                                  </span>
+                                )}
+                                <span className="flex-1">
+                                  <span className="block font-semibold text-slate-800 dark:text-slate-100">{item.product_name}</span>
+                                  <span className="block text-xs text-slate-500">
+                                    {item.sku} · {item.name} · stock {qtyOf(item.total_stock)}
+                                  </span>
+                                </span>
+                                {lineIndex >= 0 && <Badge tone="blue">ligne {lineIndex + 1}</Badge>}
+                                <span className="text-xs text-slate-500">{moneyOf(item.cost)}</span>
+                              </button>
+                            </li>
+                          )
+                        })}
+                      </ul>
+                    )}
+                  </div>
+                  {mayCreateProduct && (
+                    <Button
+                      variant="outline"
+                      onClick={openProductModal}
+                      icon={<Icon path={icons.plus} className="h-4 w-4" />}
+                    >
+                      Nouveau produit
+                    </Button>
                   )}
                 </div>
+
+                {picked && editingVariant !== null && (
+                  <p className="rounded-xl border border-brand-200 bg-brand-50/60 px-3 py-2 text-xs font-semibold text-brand-800 dark:border-brand-500/30 dark:bg-brand-500/10 dark:text-brand-200">
+                    Modification de la ligne {lines.findIndex((line) => line.variant === editingVariant) + 1} —{' '}
+                    {picked.product_name} · {picked.variant_name}. Ajustez la quantité ou les autres champs puis validez
+                    la ligne.
+                  </p>
+                )}
 
                 {picked && (
                   <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                     <Field label="Quantité reçue" required>
                       <Input
+                        ref={quantityRef}
                         value={draft.quantity}
                         onChange={(e) => setDraft({ ...draft, quantity: e.target.value })}
                         placeholder="16"
@@ -474,8 +861,10 @@ export default function Entries() {
                       <div className="flex gap-2">
                         <div className="w-24">
                           <Select
+                            data-enter-ignore
                             value={draft.margin_type}
                             onChange={(e) => setDraft({ ...draft, margin_type: e.target.value as 'percent' | 'amount' })}
+                            aria-label="Type de marge"
                           >
                             <option value="percent">%</option>
                             <option value="amount">{CURRENCY}</option>
@@ -529,9 +918,19 @@ export default function Entries() {
                 )}
 
                 <div className="flex flex-wrap items-center gap-3">
-                  <Button variant="outline" onClick={addLine} disabled={!mayPurchase} icon={<Icon path={icons.plus} className="h-4 w-4" />}>
-                    Ajouter à l’entrée
+                  <Button
+                    variant="outline"
+                    onClick={addLine}
+                    disabled={!mayPurchase}
+                    icon={<Icon path={editingVariant !== null ? icons.check : icons.plus} className="h-4 w-4" />}
+                  >
+                    {editingVariant !== null ? 'Mettre à jour la ligne' : 'Ajouter à l’entrée'}
                   </Button>
+                  {editingVariant !== null && (
+                    <Button variant="ghost" onClick={cancelEdit}>
+                      Annuler la modification
+                    </Button>
+                  )}
                   {localError && <p className="text-xs font-semibold text-rose-600">{localError}</p>}
                   {fieldErrors.lines && <p className="text-xs font-semibold text-rose-600">{fieldErrors.lines}</p>}
                 </div>
@@ -543,8 +942,16 @@ export default function Entries() {
                 <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">2. La liste de l’entrée ({plural(lines.length, 'article')})</p>
                 <Table
                   rows={lines}
-                  columns={columnsFor(removeLine, mayPurchase)}
+                  columns={columnsFor({
+                    remove: removeLine,
+                    edit: startEdit,
+                    editable: mayPurchase,
+                    editing: editingVariant,
+                  })}
                   rowKey={(line) => line.variant}
+                  rowClassName={(line) =>
+                    line.variant === editingVariant ? 'bg-teal-50/80 dark:bg-teal-950/50' : undefined
+                  }
                 />
                 <div className="grid gap-3 sm:grid-cols-3">
                   <Stat label="Marchandise payée" value={money(totals.cost)} />
@@ -560,12 +967,15 @@ export default function Entries() {
 
             {done && (
               <p className="rounded-xl bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
-                Entrée {done.reference} enregistrée : {plural(done.items, 'article')}, {moneyOf(done.cost)} de marchandise,{' '}
-                {moneyOf(done.benefit)} de gain prévisionnel. Le stock et les prix des fiches sont à jour.
+                {done.received ? 'Entrée' : 'Bon de commande'} {done.reference} enregistré : {plural(done.items, 'article')},{' '}
+                {moneyOf(done.cost)} de marchandise, {moneyOf(done.benefit)} de gain prévisionnel.{' '}
+                {done.received
+                  ? 'Le stock et les prix des fiches sont à jour.'
+                  : 'Le stock n’a pas encore été modifié : l’administrateur doit valider la réception.'}
               </p>
             )}
             {save.error && (
-              <p className="shake rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+              <p className="shake whitespace-pre-line rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
                 {save.error}
               </p>
             )}
@@ -576,7 +986,7 @@ export default function Entries() {
                 disabled={save.pending || lines.length === 0 || supplierId === ''}
                 icon={<Icon path={icons.check} className="h-4 w-4" />}
               >
-                {save.pending ? 'Enregistrement…' : 'Enregistrer l’entrée'}
+                {save.pending ? 'Enregistrement…' : mayReceive ? 'Enregistrer l’entrée' : 'Enregistrer le bon de commande'}
               </Button>
               {!mayReceive && (
                 <p className="text-xs text-amber-600">
@@ -588,7 +998,7 @@ export default function Entries() {
         </Card>
       )}
 
-      <Card title="Entrées validées" subtitle="Chaque ligne est une pièce numérotée, immuable une fois enregistrée.">
+      <Card title="Entrées validées" subtitle="Les 50 dernières réceptions, pièces numérotées et immuables une fois enregistrées.">
         {ordersView.error ? (
           <ErrorState message={ordersView.error} onRetry={ordersView.refetch} />
         ) : ordersView.loading ? (
@@ -599,27 +1009,131 @@ export default function Entries() {
           <Table rows={receiptRows} columns={historyColumns} rowKey={(row) => row.id} />
         )}
       </Card>
+
+      <Modal
+        open={productModal}
+        title="Nouveau produit"
+        subtitle="Créé dans le catalogue et sélectionné ici, sans quitter l’entrée de stock."
+        onClose={() => {
+          if (!createProduct.pending) setProductModal(false)
+        }}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setProductModal(false)} disabled={createProduct.pending}>
+              Annuler
+            </Button>
+            <Button
+              onClick={() => void createProductInline()}
+              disabled={createProduct.pending}
+              icon={<Icon path={icons.check} className="h-4 w-4" />}
+            >
+              {createProduct.pending ? 'Création…' : 'Créer et sélectionner'}
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3">
+          <Field label="Désignation" required error={productErrors.name}>
+            <Input
+              value={newProduct.name}
+              onChange={(e) => editNewProduct({ name: e.target.value }, 'name')}
+              placeholder="Ex. V2"
+              autoFocus
+            />
+          </Field>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="SKU" error={productErrors.sku} hint="Facultatif — 3 caractères minimum. Généré s’il est vide.">
+              <Input
+                value={newProduct.sku}
+                onChange={(e) => editNewProduct({ sku: e.target.value }, 'sku')}
+                placeholder="V2"
+                className="font-mono uppercase"
+              />
+            </Field>
+            <Field label="Catégorie" error={productErrors.category}>
+              <Select
+                value={newProduct.category}
+                onChange={(e) => editNewProduct({ category: e.target.value }, 'category')}
+              >
+                <option value="">— aucune —</option>
+                {(categoriesView.data ?? [])
+                  .filter((category) => category.status === 'active')
+                  .map((category) => (
+                    <option key={category.id} value={category.id}>
+                      {category.full_path || category.name}
+                    </option>
+                  ))}
+              </Select>
+            </Field>
+          </div>
+          <Field label="Unité de base" error={productErrors.base_unit}>
+            <Select
+              value={newProduct.base_unit}
+              onChange={(e) => editNewProduct({ base_unit: e.target.value }, 'base_unit')}
+            >
+              {unitsForProfile(isPharmacy, newProduct.base_unit).map((u) => (
+                <option key={u.value} value={u.value}>
+                  {u.label}
+                </option>
+              ))}
+            </Select>
+          </Field>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Coût d’achat unitaire" required error={productErrors.cost_price}>
+              <Input
+                value={newProduct.cost_price}
+                onChange={(e) => editNewProduct({ cost_price: e.target.value }, 'cost_price')}
+                placeholder="740"
+                inputMode="decimal"
+              />
+            </Field>
+            <Field label="Prix de vente" required error={productErrors.sale_price}>
+              <Input
+                value={newProduct.sale_price}
+                onChange={(e) => editNewProduct({ sale_price: e.target.value }, 'sale_price')}
+                placeholder="1000"
+                inputMode="decimal"
+              />
+            </Field>
+          </div>
+          {productSummary && (
+            <p className="whitespace-pre-line rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+              {productSummary}
+            </p>
+          )}
+        </div>
+      </Modal>
     </div>
   )
 }
 
-function columnsFor(remove: (variant: number) => void, editable: boolean): Column<EntryLine>[] {
+function columnsFor({
+  remove,
+  edit,
+  editable,
+  editing,
+}: {
+  remove: (variant: number) => void
+  edit: (line: EntryLine) => void
+  editable: boolean
+  editing: number | null
+}): Column<EntryLine>[] {
   return [
     {
       key: 'article',
       label: 'Article',
       cell: (line) => (
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2">
           {line.image ? (
-            <img src={line.image} alt="" className="h-9 w-9 rounded-xl object-cover" />
+            <img src={line.image} alt="" className="h-6 w-6 shrink-0 rounded-md object-cover" />
           ) : (
-            <span className="grid h-9 w-9 place-items-center rounded-xl bg-slate-100 text-[10px] font-bold text-slate-500 dark:bg-white/10">
+            <span className="grid h-6 w-6 shrink-0 place-items-center rounded-md bg-slate-100 text-[9px] font-bold text-slate-500 dark:bg-white/10">
               {line.sku.slice(0, 2)}
             </span>
           )}
-          <div>
-            <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">{line.name}</p>
-            <p className="text-xs text-slate-500">
+          <div className="min-w-0">
+            <p className="truncate font-semibold text-slate-800 dark:text-slate-100">{line.name}</p>
+            <p className="truncate text-[10px] text-slate-500">
               {line.sku}
               {line.lot_code.trim() === '' ? '' : ` · lot ${line.lot_code.trim()}`}
               {line.expiry_date === '' ? '' : ` · périme ${monthYearLabel(line.expiry_date)}`}
@@ -637,7 +1151,7 @@ function columnsFor(remove: (variant: number) => void, editable: boolean): Colum
         <div>
           <p>{moneyOf(line.unit_cost)}</p>
           {num(line.discount_percent) > 0 && (
-            <p className="text-xs text-emerald-600">net {money(landedCost(line))} (−{num(line.discount_percent)} %)</p>
+            <p className="text-[10px] text-emerald-600">net {money(landedCost(line))} (−{num(line.discount_percent)} %)</p>
           )}
         </div>
       ),
@@ -679,14 +1193,29 @@ function columnsFor(remove: (variant: number) => void, editable: boolean): Colum
       align: 'right',
       cell: (line) =>
         editable ? (
-          <button
-            type="button"
-            onClick={() => remove(line.variant)}
-            className="text-slate-400 transition hover:text-rose-600"
-            title="Retirer cette ligne"
-          >
-            <Icon path={icons.trash} className="h-4 w-4" />
-          </button>
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => edit(line)}
+              className={cx(
+                'transition',
+                editing === line.variant
+                  ? 'text-brand-700 dark:text-brand-300'
+                  : 'text-slate-400 hover:text-brand-700 dark:hover:text-brand-300',
+              )}
+              title="Modifier cette ligne (quantité, prix…)"
+            >
+              <Icon path={icons.edit} className="h-4 w-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => remove(line.variant)}
+              className="text-slate-400 transition hover:text-rose-600"
+              title="Retirer cette ligne"
+            >
+              <Icon path={icons.trash} className="h-4 w-4" />
+            </button>
+          </div>
         ) : null,
     },
   ]
@@ -702,11 +1231,11 @@ const historyColumns: Column<PurchaseOrder>[] = [
       return (
         <div>
           <p className="font-semibold text-slate-800 dark:text-slate-100">{receipt?.reference ?? order.reference}</p>
-          <p className="text-xs text-slate-500">
+          <p className="text-[10px] text-slate-500">
             {receipt ? dateTimeLabel(receipt.received_at) : dateLabel(order.order_date)} ·{' '}
             {receipt ? personLabel(receipt.received_by, receipt.received_by_role_slugs) || 'compte supprimé' : 'pas encore reçue'}
           </p>
-          {author === '' ? null : <p className="text-[11px] text-slate-400">saisi par {author}</p>}
+          {author === '' ? null : <p className="text-[10px] text-slate-400">saisi par {author}</p>}
         </div>
       )
     },
@@ -717,7 +1246,7 @@ const historyColumns: Column<PurchaseOrder>[] = [
     cell: (order) => (
       <div>
         <p>{order.supplier_name}</p>
-        <p className="text-xs text-slate-500">
+        <p className="text-[10px] text-slate-500">
           {order.supplier_invoice_number === '' ? 'sans n° de facture' : `facture ${order.supplier_invoice_number}`}
           {order.invoice_date ? ` · ${dateLabel(order.invoice_date)}` : ''}
         </p>

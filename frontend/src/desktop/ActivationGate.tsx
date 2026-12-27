@@ -34,7 +34,8 @@ export default function ActivationGate({ children }: { children: ReactNode }) {
  * active), l'accès reste direct.
  */
 function WebGate({ children }: { children: ReactNode }) {
-  const [phase, setPhase] = useState<'checking' | 'activate' | 'ready'>('checking')
+  const [phase, setPhase] = useState<'checking' | 'activate' | 'grace_expired' | 'ready'>('checking')
+  const [attempt, setAttempt] = useState(0)
 
   useEffect(() => {
     let cancelled = false
@@ -58,7 +59,8 @@ function WebGate({ children }: { children: ReactNode }) {
       } catch (error) {
         if (cancelled) return
         if ((error as LicenseError).unreachable) {
-          setPhase('ready')
+          // Serveur injoignable : la grâce hors-ligne ne vaut que tant qu'elle reste due.
+          setPhase(graceRemaining(licenseStore.meta) > 0 ? 'ready' : 'grace_expired')
         } else {
           licenseStore.clear()
           setPhase('activate')
@@ -68,7 +70,7 @@ function WebGate({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true
     }
-  }, [])
+  }, [attempt])
 
   return (
     <SplashCurtain ready={phase !== 'checking'}>
@@ -84,8 +86,39 @@ function WebGate({ children }: { children: ReactNode }) {
             }}
           />
         </Shell>
+      ) : phase === 'grace_expired' ? (
+        <Shell>
+          <GraceExpiredCard
+            onRetry={() => setAttempt((n) => n + 1)}
+            onNewKey={() => {
+              licenseStore.clear()
+              setPhase('activate')
+            }}
+          />
+        </Shell>
       ) : null}
     </SplashCurtain>
+  )
+}
+
+function GraceExpiredCard({ onRetry, onNewKey }: { onRetry: () => void; onNewKey: () => void }) {
+  return (
+    <Card>
+      <Header title="Licence à renouveler" tone="amber" />
+      <p className="mt-3 text-sm text-slate-600 dark:text-slate-300">
+        Cet appareil est hors-ligne depuis plus de {OFFLINE_GRACE_DAYS} jours. Reconnectez-le à Internet pour
+        vérifier sa licence, ou saisissez une nouvelle clé.
+      </p>
+      <div className="mt-5 flex flex-col gap-2">
+        <Button size="lg" onClick={onRetry}>
+          <Icon path={icons.wifi} className="h-4 w-4" />
+          Réessayer maintenant
+        </Button>
+        <Button variant="outline" size="lg" onClick={onNewKey}>
+          Saisir une nouvelle clé
+        </Button>
+      </div>
+    </Card>
   )
 }
 
@@ -159,29 +192,13 @@ function DesktopGate({ children }: { children: ReactNode }) {
       ) : (
         <Shell>
           {phase === 'grace_expired' && (
-            <Card>
-              <Header title="Licence à renouveler" tone="amber" />
-              <p className="mt-3 text-sm text-slate-600 dark:text-slate-300">
-                Cette caisse est hors-ligne depuis plus de {OFFLINE_GRACE_DAYS} jours. Reconnectez-la à Internet
-                pour vérifier sa licence, ou saisissez une nouvelle clé.
-              </p>
-              <div className="mt-5 flex flex-col gap-2">
-                <Button size="lg" onClick={() => setAttempt((n) => n + 1)}>
-                  <Icon path={icons.wifi} className="h-4 w-4" />
-                  Réessayer maintenant
-                </Button>
-                <Button
-                  variant="outline"
-                  size="lg"
-                  onClick={() => {
-                    licenseStore.clear()
-                    setPhase('activate')
-                  }}
-                >
-                  Saisir une nouvelle clé
-                </Button>
-              </div>
-            </Card>
+            <GraceExpiredCard
+              onRetry={() => setAttempt((n) => n + 1)}
+              onNewKey={() => {
+                licenseStore.clear()
+                setPhase('activate')
+              }}
+            />
           )}
 
           {(phase === 'activate' || phase === 'refused') && (

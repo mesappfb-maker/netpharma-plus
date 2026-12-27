@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: NetPharma+ API
-  version: 1.1.0
+  version: 1.1.1
   description: API de gestion commerciale multi-boutique, multi-branche et omnicanale.
 paths:
   /health:

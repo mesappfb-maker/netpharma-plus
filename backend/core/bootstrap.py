@@ -7,12 +7,14 @@ programme seul ne doit jamais ouvrir un terminal. Aucune donnée de démonstrati
 
 from __future__ import annotations
 
+import contextlib
 import secrets
+import threading
 from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal
 
-from django.db import transaction
+from django.db import connection, transaction
 from django.utils import timezone
 
 from accounts.models import DEFAULT_ROLE_PERMISSIONS, Role, User, UserRole
@@ -51,6 +53,19 @@ class BootstrapResult:
         }
 
 
+# Verrou d'initialisation : deux appels simultanés (double clic, onglet resté ouvert) ne doivent
+# jamais créer deux entreprises ni deux super-admins. PostgreSQL utilise un verrou consultatif
+# de transaction (partagé entre processus) ; SQLite, mono-processus, un verrou de thread.
+_BOOTSTRAP_LOCK = threading.Lock()
+_BOOTSTRAP_ADVISORY_LOCK = 0x4E504850  # "NPH\0"
+
+
+def _device_bootstrap_lock() -> None:
+    if connection.vendor == "postgresql":
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_xact_lock(%s)", [_BOOTSTRAP_ADVISORY_LOCK])
+
+
 def is_configured() -> bool:
     """Une installation est configurée dès qu'un compte existe : l'assistant ne rouvrira jamais."""
     return User.objects.exists()
@@ -77,7 +92,13 @@ def bootstrap_client(
     chosen = bool(password)
     password = password or temporary_password()
 
-    with transaction.atomic():
+    # Le contrôle ci-dessus est un confort ; celui qui fait foi est refait sous verrou, dans la
+    # même transaction que les créations, pour fermer la course entre deux initialisations.
+    process_lock = _BOOTSTRAP_LOCK if connection.vendor != "postgresql" else contextlib.nullcontext()
+    with process_lock, transaction.atomic():
+        _device_bootstrap_lock()
+        if is_configured():
+            raise RuntimeError("Cette installation est déjà configurée.")
         cdf, _ = Currency.objects.get_or_create(
             code="CDF", defaults={"name": "Franc congolais", "symbol": "FC", "decimal_places": 0}
         )

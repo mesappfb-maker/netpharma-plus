@@ -6,8 +6,11 @@ from rest_framework import serializers
 
 from branches.models import Branch
 from companies.models import Company
+from core import permission_codes as pc
 from core.branch_scope import get_allowed_branch_ids, get_allowed_company_ids
+from core.fields import LocalDecimalField
 from core.models import quantize_money
+from core.permissions import has_permission_code
 from customers.models import CreditMovement, Customer, LoyaltyEntry
 
 
@@ -25,6 +28,7 @@ class CustomerSerializer(serializers.ModelSerializer):
         queryset=Company.objects.all(), required=False, allow_null=True
     )
     name = serializers.CharField(max_length=160, required=False, allow_blank=True)
+    credit_limit = LocalDecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0"), required=False)
     remaining_credit = serializers.SerializerMethodField()
     is_debtor = serializers.SerializerMethodField()
     customer_type_label = serializers.CharField(source="get_customer_type_display", read_only=True)
@@ -111,34 +115,52 @@ class CustomerSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         request = self.context.get("request")
-        if not (attrs.get("name") or "").strip():
+        errors = {}
+        current_name = self.instance.name if self.instance is not None else ""
+        current_first = self.instance.first_name if self.instance is not None else ""
+        current_last = self.instance.last_name if self.instance is not None else ""
+        name = (attrs["name"] if "name" in attrs else current_name) or ""
+        if not name.strip():
             composed = " ".join(
                 part
                 for part in (
-                    (attrs.get("first_name") or "").strip(),
-                    (attrs.get("last_name") or "").strip(),
+                    (attrs["first_name"] if "first_name" in attrs else current_first or "").strip(),
+                    (attrs["last_name"] if "last_name" in attrs else current_last or "").strip(),
                 )
                 if part
             )
             if not composed:
-                raise serializers.ValidationError({"name": "Le nom du client est obligatoire."})
-            attrs["name"] = composed
-        if self.instance is None and request is not None:
-            attrs["company"] = self._resolve_company(attrs.get("company"))
+                errors["name"] = "Le nom du client est obligatoire."
+            else:
+                attrs["name"] = composed
+        if self.instance is None and request is not None and "company" not in errors:
+            try:
+                attrs["company"] = self._resolve_company(attrs.get("company"))
+            except serializers.ValidationError as exc:
+                errors["company"] = exc.detail
         company = attrs.get("company") or getattr(self.instance, "company", None)
         phone = attrs.get("phone")
-        if phone:
+        if phone and company is not None:
             duplicates = Customer.objects.filter(company=company, phone__iexact=phone)
             if self.instance is not None:
                 duplicates = duplicates.exclude(pk=self.instance.pk)
             if duplicates.exists():
-                raise serializers.ValidationError({"phone": "Ce numéro de téléphone identifie déjà un client."})
+                errors["phone"] = "Ce numéro de téléphone identifie déjà un client."
         limit = attrs.get("credit_limit")
-        owed = getattr(self.instance, "credit_balance", Decimal("0"))
-        if limit is not None and owed is not None and limit < owed:
-            raise serializers.ValidationError(
-                {"credit_limit": f"Le plafond doit couvrir la dette en cours ({owed})."}
+        if limit is not None and "credit_limit" not in errors:
+            changed = self.instance is None and limit != Decimal("0") or (
+                self.instance is not None and limit != self.instance.credit_limit
             )
+            if changed and not has_permission_code(getattr(request, "user", None), pc.CREDIT_MANAGE):
+                errors["credit_limit"] = (
+                    "Modifier le plafond de crédit demande la permission « credit.manage »."
+                )
+            else:
+                owed = getattr(self.instance, "credit_balance", Decimal("0"))
+                if owed is not None and limit < owed:
+                    errors["credit_limit"] = f"Le plafond doit couvrir la dette en cours ({owed})."
+        if errors:
+            raise serializers.ValidationError(errors)
         return attrs
 
     def create(self, validated_data):
@@ -249,9 +271,20 @@ def _non_blank_reason(value):
 class RepaymentInputSerializer(BranchScopedInputMixin, serializers.Serializer):
     """Body of ``POST /customers/{id}/repay/``."""
 
-    amount = serializers.DecimalField(max_digits=14, decimal_places=2)
+    amount = LocalDecimalField(max_digits=14, decimal_places=2)
     reason = serializers.CharField(max_length=255)
     branch = serializers.IntegerField(required=False)
+    payment_method = serializers.ChoiceField(
+        choices=[
+            ("cash", "Espèces"),
+            ("mobile_money", "Mobile Money"),
+            ("card", "Carte"),
+            ("bank", "Virement / chèque"),
+        ],
+        required=False,
+        default="cash",
+    )
+    session = serializers.IntegerField(required=False, min_value=1)
     idempotency_key = serializers.CharField(max_length=64, required=False, allow_blank=True)
 
     def validate_amount(self, value):
@@ -271,7 +304,7 @@ class CreditInputSerializer(BranchScopedInputMixin, serializers.Serializer):
     MODE_DEBT = "debt"
     MODE_ADJUST = "adjust"
 
-    amount = serializers.DecimalField(max_digits=14, decimal_places=2)
+    amount = LocalDecimalField(max_digits=14, decimal_places=2)
     reason = serializers.CharField(max_length=255, required=False, allow_blank=True, default="")
     mode = serializers.ChoiceField(choices=[MODE_DEBT, MODE_ADJUST], default=MODE_DEBT)
     branch = serializers.IntegerField(required=False)

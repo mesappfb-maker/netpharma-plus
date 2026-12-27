@@ -3,6 +3,88 @@
 Toutes les modifications notables du projet NetPharma+.
 Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versionnement sémantique.
 
+## [1.1.2] — 2026-12-27
+
+**Fiabilité comptable des retours et des annulations, sécurité et parcours de caisse validés en conditions réelles.**
+Aucune migration de schéma : produits, ventes, licences et réglages existants sont conservés.
+
+### Corrigé
+
+- **Annulation d'une vente à crédit** : ne crée plus une entrée d'espèces fictive dans le tiroir ; la dette du client est annulée par un mouvement de crédit dédié (`ADJUSTMENT`, référence de la vente).
+- **Retour sur un ticket à crédit** : le mode de remboursement proposé par défaut est désormais **« Crédit client »**, qui réduit la dette du client sans toucher au tiroir. Un remboursement en espèces qui dépasserait les espèces réellement encaissées sur un ticket dont la dette est encore due est refusé (évite la double perte : argent sorti du tiroir + dette toujours due). La caisse choisie pour un remboursement espèces doit appartenir à la branche de la vente.
+- **Mise à jour en un clic (serveur local réutilisé)** : fermer la caisse ou lancer « Redémarrer et installer » arrête désormais aussi le serveur local déjà lancé par Windows ou une session précédente (`taskkill` de secours dans la caisse et dans le script d'installation après 30 s), avec nouvelles tentatives de nettoyage du dossier serveur par l'installateur — fini les mises à jour bloquées 30 minutes puis abandonnées.
+- **Stock initial par l'API** (`/stock/initial/`) : plus d'erreur 500 après validation ; écriture et réponse sérialisées atomiquement.
+- **Création de produit et montants en format français** : `LocalDecimalField` accepte espaces, séparateurs de milliers et virgule décimale sur produits, dépenses, mouvements de caisse et crédits clients (plus de rejet `422` sur « 50 000 » ou « 12,50 »).
+- **Justificatif de dépense** : bouton d'import d'une photo (PNG/JPEG) ou d'un PDF directement depuis le poste, lien « Voir » fonctionnel dans la liste et le détail.
+- **Catalogue et marge en lot** : filtre par plage de marge (marge min / marge max) pour appliquer un nouveau taux uniquement aux produits visés (ex. 35 % → 40 %, 50 % → 45 %), pagination de 100 lignes, unités de pharmacie (Boîte, Comprimé, Gélule…), valorisation du stock lisiblement séparée par milliers.
+
+### Tests
+
+- Nouveaux tests de régression dédiés : annulation de crédit sans espèces fantômes, retours sur crédit (mode crédit, défaut intelligent, refus de double perte, annulation atomique, branche de la caisse), stock initial par API, import justificatif, création produit et montants locaux.
+
+## [1.1.1] — 2026-12-24
+
+**Correctifs de l'audit de sécurité 1.1.0, cloisonnement renforcé et listes Entrées/catalogue
+plus rapides.** Aucune migration : produits, ventes, licences et réglages existants sont conservés.
+
+### Ajouté
+
+- **Déverrouillage d'un compte** : `POST /api/v1/users/{id}/unlock/` (permission `user.manage`)
+  remet à zéro les verrous de connexion et de PIN et journalise l'action dans l'audit.
+- **Pagination des listes** : helper `listPage` (`frontend/src/api/client.ts`) et pagination
+  serveur des entrées et du catalogue (`frontend/src/api/resources.ts`,
+  `frontend/src/pages/Entries.tsx`, `backend/products/views.py` et `serializers.py`), avec tests
+  backend et frontend dédiés.
+- **Rotation de la clé de signature des mises à jour** documentée (`docs/PRODUCTION.md` §7,
+  `packaging/README.md`) : version de transition signée avec l'ancienne clé embarquant la nouvelle
+  clé publique, puis bascule de signature.
+
+### Sécurité
+
+- **Médias protégés par la licence** : `/media/` exige le jeton signé du poste
+  (`X-License-Token` ou `?t=` pour les balises `<img>` ; `licenseToken()`/`mediaUrl()` l'ajoutent
+  automatiquement), et une licence révoquée coupe aussi les médias. La reprise de licence renvoie
+  une clé masquée (`activation_payload(..., reveal_key=False)`) ; les jetons historiques sans
+  licence ni empreinte restent traités ; l'écran web n'ouvre plus la reprise sans grâce restante.
+- **Permissions et cloisonnement** : `RolePermission` est fermé par défaut (attribut absent ou
+  méthode non déclarée refusés, `None`/`{}` explicites toujours permis) ; `ScopedDataAccess` est
+  fail-closed ; utilisateurs, rôles, réglages, devises/taux de change, valorisation du stock,
+  catégories, sociétés et journal d'audit sont bornés au périmètre entreprise/branche. L'audit
+  n'accepte `X-Forwarded-For` que derrière un relais local et masque les champs sensibles.
+- **File hors-ligne** : `RolePermission` sur le journal/outbox (lecture caisse/stock, écriture
+  caisse/stock) et plafonds globaux de **2 000 écritures / 100 Mio** ; cache de lecture indexé par
+  compte et branche ; `sync()` classe désormais les erreurs transitoires (0, 408, 425, 429, 5xx)
+  sans `markFailed` (pas de quarantaine pour une panne passagère), les refus métier restant
+  comptabilisés.
+- **Comptes et initialisation** : une réinitialisation de mot de passe par un gestionnaire impose
+  `must_change_password=True` ; `ForgotPasswordView` n'envoie ni ne journalise le jeton avec les
+  backends console/filebased/dummy ; `bootstrap_client` est sérialisé (verrou de thread et
+  `pg_advisory_xact_lock` PostgreSQL) pour fermer la course de double initialisation ; `SetupView`
+  renvoie un message générique et journalise l'exception.
+- **Réseau et exploitation** : en-tête `Retry-After` sur les réponses 429 ; `open_outbound` épingle
+  la connexion sur l'adresse IP validée (anti-DNS rebinding, mandataires d'environnement ignorés)
+  pour les mises à jour et webhooks ; journal local en rotation (5 × 5 Mo) ; scripts
+  `ops/pg-backup.sh` et `ops/pg-restore.sh` en `bash` avec `pipefail` ; `keygen/ui/app.js` construit
+  le DOM sans `innerHTML` (XSS stockée) ; `packaging/construire-installeur.ps1` lit la version
+  depuis `backend/core/product.py`.
+- **Intégrité des opérations** : contrôles d'idempotence limités à la même caisse/client/stock,
+  verrous `select_for_update` sur les lignes de caisse, réceptions d'achat, transferts et
+  inventaires, pour empêcher doubles mouvements et négatifs concurrents.
+
+### Corrigé
+
+- **Interface (constats d'audit 1.1.0)** : onglets Paramètres qui reviennent à la ligne, modale
+  de vente lisible sur mobile, filtres et recherche de la caisse lisibles, colonne entreprise
+  pour la TVA multi-sociétés, prix et SKU non tronqués.
+- **Sauvegardes** : téléchargement d'archive corrigé pour Django 6 (`FileResponse` sur flux ouvert)
+  et restauration bornée au dossier média.
+- **Première configuration** : l'assistant dans la fenêtre Tauri pouvait rester bloqué en `403`
+  (le WebView envoie `Sec-Fetch-Site: cross-site` depuis `http://tauri.localhost` tout en étant
+  dans les origines autorisées) ; les erreurs de mot de passe refusées par le serveur ramènent à
+  l'étape du compte et les échecs réseau sont affichés au lieu de laisser le bouton sans effet.
+- **Version** : 1.1.1 dans le produit, l'OpenAPI, le frontend/Tauri, les scripts de livraison et
+  la documentation.
+
 ## [1.1.0] — 2026-12-19
 
 **Caisse plus rapide, promotions automatiques, notifications internes, lots et documents

@@ -305,7 +305,7 @@ function Sections({ data }: { data: Report }) {
           icon={<Icon path={icons.truck} className="h-5 w-5" />}
         />
         <Stat label="Tickets encaissés" value={`${v.transactions}`} tone="blue" icon={<Icon path={icons.pos} className="h-5 w-5" />} />
-        <Stat label="Stock à la fin" value={moneyOf(inv.stock_final)} tone="green" icon={<Icon path={icons.stock} className="h-5 w-5" />} />
+        <Stat label="Stock à la fin" value={moneyOf(inv.stock_final, 2)} tone="green" icon={<Icon path={icons.stock} className="h-5 w-5" />} />
       </div>
 
       <div className="grid gap-4 xl:grid-cols-2">
@@ -316,7 +316,7 @@ function Sections({ data }: { data: Report }) {
             <Ligne label="+ Achats du mois" value={moneyOf(r.achats)} />
             <Ligne label="+ Autres entrées de marchandise" value={moneyOf(r.autres_entrees)} />
             <Ligne label="Total des entrées" value={moneyOf(r.entrees_de_marchandise)} />
-            <Ligne label="− Stock de la fin" value={moneyOf(r.stock_final)} />
+            <Ligne label="− Stock de la fin" value={moneyOf(r.stock_final, 2)} />
             <Ligne label="= Coût des marchandises vendues" value={moneyOf(r.cout_marchandises_vendues)} strong />
             <Ligne label="Bénéfice brut" value={moneyOf(r.benefice_brut)} strong />
             <Ligne label="Marge brute" value={`${r.marge_brute} %`} />
@@ -740,7 +740,7 @@ function DocumentImprimable({ data }: { data: Report }) {
         <Case label="Stock du début" value={moneyOf(r.stock_initial)} />
         <Case label="Achats du mois" value={moneyOf(r.achats)} />
         <Case label="Autres entrées de marchandise" value={moneyOf(r.autres_entrees)} />
-        <Case label="Stock de la fin" value={moneyOf(r.stock_final)} />
+        <Case label="Stock de la fin" value={moneyOf(r.stock_final, 2)} />
         <Case label="Coût des marchandises vendues" value={moneyOf(r.cout_marchandises_vendues)} gras />
         <Case label="Bénéfice brut" value={moneyOf(r.benefice_brut)} gras />
         <Case label="Marge brute" value={`${r.marge_brute} %`} />
@@ -773,12 +773,12 @@ function DocumentImprimable({ data }: { data: Report }) {
       </Feuille>
 
       <Feuille titre="Stock">
-        <Case label="Entrées de la période" value={moneyOf(data.inventaire.entrees)} />
-        <Case label="Sorties de la période" value={moneyOf(data.inventaire.sorties)} />
-        <Case label="Écarts d’inventaire" value={moneyOf(data.inventaire.ecarts_inventaire)} />
-        <Case label="Pertes constatées" value={moneyOf(data.inventaire.pertes_constatees)} />
+        <Case label="Entrées de la période" value={moneyOf(data.inventaire.entrees, 2)} />
+        <Case label="Sorties de la période" value={moneyOf(data.inventaire.sorties, 2)} />
+        <Case label="Écarts d’inventaire" value={moneyOf(data.inventaire.ecarts_inventaire, 2)} />
+        <Case label="Pertes constatées" value={moneyOf(data.inventaire.pertes_constatees, 2)} />
         <Case label="Références en stock" value={`${data.inventaire.references_finales} (${qtyOf(data.inventaire.unites_finale)} unités)`} />
-        <Lignes titre="Mouvements par nature" rows={data.inventaire.par_nature.map((x) => [x.nature, `${plural(num(x.quantite), 'unité')} · ${moneyOf(x.valeur)}`])} />
+        <Lignes titre="Mouvements par nature" rows={data.inventaire.par_nature.map((x) => [x.nature, `${plural(num(x.quantite), 'unité')} · ${moneyOf(x.valeur, 2)}`])} />
       </Feuille>
 
       <Feuille titre="Marchandise à surveiller">

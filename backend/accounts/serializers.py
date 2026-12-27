@@ -396,7 +396,9 @@ class UserSerializer(serializers.ModelSerializer):
             setattr(instance, field, value)
         if password:
             instance.set_password(password)
-            instance.must_change_password = False
+            # Réinitialisation par un gestionnaire : le mot de passe est temporaire et le
+            # titulaire doit le changer à sa prochaine connexion (jamais un « False » silencieux).
+            instance.must_change_password = True
             instance.password_changed_at = timezone.now()
             instance.failed_login_attempts = 0
             instance.login_locked_until = None

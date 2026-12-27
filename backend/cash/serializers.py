@@ -1,15 +1,20 @@
 """Sérialiseurs de la caisse : séance en cours, mouvements en lecture seule, dépenses."""
 
+import re
 from decimal import Decimal
 
+from django.core.validators import URLValidator
 from django.db.models import Sum
 from rest_framework import serializers
 
 from cash.models import CashMovement, CashRegister, CashSession, Expense
 from core import permission_codes as pc
 from core.branch_scope import get_allowed_branch_ids
+from core.fields import LocalDecimalField
 from core.models import quantize_money
 from core.permissions import has_permission_code
+
+_RECEIPT_PATH_RE = re.compile(r"^/media/depenses/[0-9a-f]{32}\.(?:png|jpg|pdf)$")
 
 
 def can_oversee_till(user):
@@ -49,6 +54,20 @@ class CashRegisterSerializer(serializers.ModelSerializer):
         if value < 0:
             raise serializers.ValidationError("Le fond d'ouverture ne peut pas être négatif.")
         return quantize_money(value, 2)
+
+    def validate_branch(self, value):
+        request = self.context.get("request")
+        if value is not None:
+            if request is not None and value.id not in get_allowed_branch_ids(request.user):
+                raise serializers.ValidationError("Branche hors de votre périmètre.")
+            if self.instance is not None:
+                if value.company_id != self.instance.company_id:
+                    raise serializers.ValidationError("Un tiroir ne peut pas changer d'entreprise.")
+                if value.id != self.instance.branch_id and self.instance.sessions.exists():
+                    raise serializers.ValidationError(
+                        "Un tiroir qui porte déjà des séances ne peut pas changer de branche."
+                    )
+        return value
 
     def validate(self, attrs):
         """Un code de tiroir doit rester unique dans la branche.
@@ -146,7 +165,7 @@ class CashSessionSerializer(serializers.ModelSerializer):
 class OpenSessionSerializer(serializers.Serializer):
     register = serializers.IntegerField(required=False)
     branch = serializers.IntegerField(required=False)
-    opening_fund = serializers.DecimalField(max_digits=14, decimal_places=2, required=False)
+    opening_fund = LocalDecimalField(max_digits=14, decimal_places=2, required=False)
 
     def validate(self, attrs):
         request = self.context["request"]
@@ -191,7 +210,7 @@ class OpenSessionSerializer(serializers.Serializer):
 
 
 class CloseSessionSerializer(serializers.Serializer):
-    physical_fund = serializers.DecimalField(max_digits=14, decimal_places=2)
+    physical_fund = LocalDecimalField(max_digits=14, decimal_places=2)
     reason = serializers.CharField(required=False, allow_blank=True, max_length=255)
 
 
@@ -230,7 +249,7 @@ class CashMovementSerializer(serializers.ModelSerializer):
 
 
 class MovementInputSerializer(serializers.Serializer):
-    amount = serializers.DecimalField(max_digits=14, decimal_places=2)
+    amount = LocalDecimalField(max_digits=14, decimal_places=2)
     reason = serializers.CharField(max_length=255)
 
     def validate_reason(self, value):
@@ -240,7 +259,11 @@ class MovementInputSerializer(serializers.Serializer):
 
 
 class ExpenseSerializer(serializers.ModelSerializer):
+    amount = LocalDecimalField(max_digits=14, decimal_places=2, min_value=Decimal("0.01"))
     branch_name = serializers.CharField(source="branch.name", read_only=True)
+    session = serializers.PrimaryKeyRelatedField(
+        queryset=CashSession.objects.all(), required=False, allow_null=True
+    )
 
     class Meta:
         model = Expense
@@ -259,7 +282,20 @@ class ExpenseSerializer(serializers.ModelSerializer):
             "created_by",
             "created_at",
         ]
-        read_only_fields = ["company", "session", "created_by", "created_at"]
+        read_only_fields = ["company", "created_by", "created_at"]
+
+    def validate(self, attrs):
+        session = attrs.get("session")
+        if session is not None:
+            branch = attrs.get("branch") or (self.instance.branch if self.instance is not None else None)
+            if branch is not None and session.branch_id != branch.id:
+                raise serializers.ValidationError({"session": "Cette séance de caisse n'appartient pas à cette branche."})
+            if session.status != CashSession.Status.OPEN:
+                raise serializers.ValidationError({"session": "Cette séance de caisse est déjà clôturée."})
+            request = self.context.get("request")
+            if request is not None and session.branch_id not in get_allowed_branch_ids(request.user):
+                raise serializers.ValidationError({"session": "Cette séance de caisse est hors de votre périmètre."})
+        return attrs
 
     def validate_amount(self, value):
         if value <= 0:
@@ -271,6 +307,19 @@ class ExpenseSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError("Une dépense exige un motif.")
         return value.strip()
 
+    def validate_receipt_url(self, value):
+        value = (value or "").strip()
+        if not value:
+            return ""
+        if _RECEIPT_PATH_RE.match(value):
+            return value
+        if value.startswith(("https://", "http://")):
+            URLValidator(message="L'adresse du justificatif n'est pas valide.")(value)
+            return value
+        raise serializers.ValidationError(
+            "Justificatif invalide : importez une photo ou un PDF depuis ce poste, ou collez une adresse https://."
+        )
+
     def validate_branch(self, value):
         request = self.context["request"]
         if value.id not in get_allowed_branch_ids(request.user):
@@ -279,5 +328,7 @@ class ExpenseSerializer(serializers.ModelSerializer):
 
     def to_internal_value(self, data):
         validated = super().to_internal_value(data)
-        validated.setdefault("company", validated["branch"].company)
+        branch = validated.get("branch") or (self.instance.branch if self.instance is not None else None)
+        if branch is not None:
+            validated["company"] = branch.company
         return validated

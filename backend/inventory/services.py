@@ -1,12 +1,20 @@
 """Stock engine: the only sanctioned way to change a quantity."""
 
-from decimal import Decimal
+import hashlib
+import threading
+from decimal import Decimal, InvalidOperation
 
-from django.db import transaction
+from django.db import IntegrityError, transaction
+from django.db.models import Case, F, Value, When
 from django.utils import timezone
 
-from core.exceptions import OutOfStock
-from inventory.models import ADJUSTMENT_TYPES, MovementType, Stock, StockMovement
+from core.exceptions import BusinessRuleViolation, OutOfStock
+from inventory.models import ADJUSTMENT_TYPES, Lot, MovementType, Stock, StockMovement
+
+_STOCK_LOCKS = [threading.RLock() for _ in range(128)]
+_MAX_QTY = Decimal("99999999999.999")
+_MAX_UNIT_COST = Decimal("9999999999.99")
+_QTY_PLACES = Decimal("0.001")
 
 
 class DuplicateMovement(Exception):
@@ -15,15 +23,54 @@ class DuplicateMovement(Exception):
         super().__init__("Ce mouvement a déjà été enregistré.")
 
 
+def _stock_lock(branch_id, variant_id):
+    return _STOCK_LOCKS[(branch_id * 31 + variant_id) % 128]
+
+
+def _safe_key(idempotency_key):
+    if not idempotency_key:
+        return None
+    if len(idempotency_key) <= 64:
+        return idempotency_key
+    return hashlib.sha256(idempotency_key.encode("utf-8")).hexdigest()
+
+
+def _check_scope(existing, branch, variant):
+    if (
+        existing.company_id != branch.company_id
+        or existing.branch_id != branch.id
+        or existing.variant_id != variant.id
+    ):
+        raise BusinessRuleViolation(
+            "Cette clé d'idempotence a déjà été utilisée pour un autre mouvement de stock."
+        )
+
+
+def _parse_quantity(value):
+    try:
+        quantity = Decimal(str(value)).quantize(_QTY_PLACES)
+    except (InvalidOperation, ValueError) as exc:
+        raise BusinessRuleViolation("La quantité du mouvement de stock est invalide.") from exc
+    if not quantity.is_finite() or abs(quantity) > _MAX_QTY:
+        raise BusinessRuleViolation("La quantité du mouvement de stock dépasse la limite autorisée.")
+    return quantity
+
+
 def get_stock(branch, variant, lock=False):
     qs = Stock.objects.filter(branch=branch, variant=variant)
     if lock:
         qs = qs.select_for_update()
     stock = qs.first()
     if stock is None:
-        stock, _ = Stock.objects.get_or_create(
-            branch=branch, variant=variant, defaults={"company": branch.company, "min_qty": variant.min_stock}
-        )
+        try:
+            with transaction.atomic():
+                stock = Stock.objects.create(
+                    branch=branch, variant=variant, company=branch.company, min_qty=variant.min_stock
+                )
+        except IntegrityError:
+            stock = qs.first()
+            if stock is None:
+                raise
     return stock
 
 
@@ -55,50 +102,78 @@ def apply_movement(
     The stock row is locked for the duration of the transaction so two concurrent
     sales of the last unit cannot both succeed.
     """
-    quantity = Decimal(quantity)
+    quantity = _parse_quantity(quantity)
     if quantity == 0:
         raise ValueError("La quantité d'un mouvement de stock ne peut pas être nulle.")
     if movement_type in ADJUSTMENT_TYPES and not (reason or "").strip():
         raise ValueError("Un ajustement de stock exige un motif.")
+    idempotency_key = _safe_key(idempotency_key)
+    cost_value = Decimal(str(unit_cost if unit_cost is not None else variant.cost))
+    if not cost_value.is_finite() or abs(cost_value) > _MAX_UNIT_COST:
+        raise BusinessRuleViolation("Le coût unitaire du mouvement dépasse la limite autorisée.")
 
-    if idempotency_key:
-        existing = StockMovement.objects.filter(idempotency_key=idempotency_key).first()
-        if existing:
-            raise DuplicateMovement(existing)
+    with _stock_lock(branch.id, variant.id):
+        if idempotency_key:
+            existing = StockMovement.objects.filter(idempotency_key=idempotency_key).first()
+            if existing is not None:
+                _check_scope(existing, branch, variant)
+                raise DuplicateMovement(existing)
 
-    stock = get_stock(branch, variant, lock=True)
-    new_quantity = stock.quantity + quantity
-    if new_quantity < 0 and not allow_negative:
-        raise OutOfStock(
-            f"Stock insuffisant pour {variant.sku} à {branch.code} "
-            f"(disponible {stock.quantity}, demandé {abs(quantity)})."
-        )
+        stock = get_stock(branch, variant, lock=True)
+        new_quantity = stock.quantity + quantity
+        if new_quantity < 0 and not allow_negative:
+            raise OutOfStock(
+                f"Stock insuffisant pour {variant.sku} à {branch.code} "
+                f"(disponible {stock.quantity}, demandé {abs(quantity)})."
+            )
+        if abs(new_quantity) > _MAX_QTY:
+            raise BusinessRuleViolation("Le stock résultant dépasse la quantité maximale autorisée.")
 
-    stock.quantity = new_quantity
-    stock.last_movement_at = timezone.now()
-    stock.save(update_fields=["quantity", "last_movement_at", "updated_at"])
+        now = timezone.now()
+        try:
+            with transaction.atomic():
+                Stock.objects.filter(pk=stock.pk).update(
+                    quantity=F("quantity") + quantity,
+                    last_movement_at=now,
+                    updated_at=now,
+                )
+                new_quantity = Stock.objects.values_list("quantity", flat=True).get(pk=stock.pk)
+                movement = StockMovement.objects.create(
+                    company_id=branch.company_id,
+                    branch_id=branch.id,
+                    variant_id=variant.id,
+                    lot_id=lot.pk if lot is not None else None,
+                    movement_type=movement_type,
+                    quantity=quantity,
+                    balance_after=new_quantity,
+                    unit_cost=cost_value,
+                    reason=(reason or "").strip()[:255],
+                    reference_type=(reference_type or "")[:32],
+                    reference_id=str(reference_id or "")[:64],
+                    idempotency_key=idempotency_key,
+                    created_by=created_by,
+                )
+                if lot is not None:
+                    Lot.objects.filter(pk=lot.pk).update(
+                        quantity=Case(
+                            When(quantity__lte=-quantity, then=Value(Decimal("0"))),
+                            default=F("quantity") + quantity,
+                        ),
+                        updated_at=now,
+                    )
+                    lot.refresh_from_db(fields=["quantity"])
+        except IntegrityError:
+            existing = (
+                StockMovement.objects.filter(idempotency_key=idempotency_key).first()
+                if idempotency_key
+                else None
+            )
+            if existing is None:
+                raise
+            _check_scope(existing, branch, variant)
+            raise DuplicateMovement(existing) from None
 
-    movement = StockMovement.objects.create(
-        company=branch.company,
-        branch=branch,
-        variant=variant,
-        lot=lot,
-        movement_type=movement_type,
-        quantity=quantity,
-        balance_after=new_quantity,
-        unit_cost=Decimal(unit_cost if unit_cost is not None else variant.cost),
-        reason=(reason or "").strip(),
-        reference_type=reference_type,
-        reference_id=str(reference_id or ""),
-        idempotency_key=idempotency_key,
-        created_by=created_by,
-    )
-
-    if lot is not None:
-        lot.quantity = max(lot.quantity + quantity, Decimal("0"))
-        lot.save(update_fields=["quantity", "updated_at"])
-
-    return movement
+        return movement
 
 
 def initial_stock(branch, variant, quantity, created_by=None, reason="Stock initial"):
@@ -125,6 +200,7 @@ def adjust_stock(branch, variant, delta, reason, created_by=None, movement_type=
     )
 
 
+@transaction.atomic
 def set_stock(
     branch,
     variant,
@@ -137,23 +213,32 @@ def set_stock(
     idempotency_key=None,
 ):
     """Inventory count: write the delta as a gain/loss movement."""
-    counted = Decimal(counted_quantity)
-    stock = get_stock(branch, variant, lock=True)
-    delta = counted - stock.quantity
-    if delta == 0:
-        return None
-    movement_type = MovementType.INVENTORY_GAIN if delta > 0 else MovementType.INVENTORY_LOSS
-    return apply_movement(
-        branch=branch,
-        variant=variant,
-        quantity=delta,
-        movement_type=movement_type,
-        reason=reason,
-        reference_type=reference_type,
-        reference_id=reference_id,
-        idempotency_key=idempotency_key,
-        created_by=created_by,
-    )
+    counted = _parse_quantity(counted_quantity)
+    if counted < 0:
+        raise BusinessRuleViolation("La quantité comptée ne peut pas être négative.")
+    idempotency_key = _safe_key(idempotency_key)
+    with _stock_lock(branch.id, variant.id):
+        if idempotency_key:
+            existing = StockMovement.objects.filter(idempotency_key=idempotency_key).first()
+            if existing is not None:
+                _check_scope(existing, branch, variant)
+                raise DuplicateMovement(existing)
+        stock = get_stock(branch, variant, lock=True)
+        delta = counted - stock.quantity
+        if delta == 0:
+            return None
+        movement_type = MovementType.INVENTORY_GAIN if delta > 0 else MovementType.INVENTORY_LOSS
+        return apply_movement(
+            branch=branch,
+            variant=variant,
+            quantity=delta,
+            movement_type=movement_type,
+            reason=reason,
+            reference_type=reference_type,
+            reference_id=reference_id,
+            idempotency_key=idempotency_key,
+            created_by=created_by,
+        )
 
 
 def next_count_number(branch):

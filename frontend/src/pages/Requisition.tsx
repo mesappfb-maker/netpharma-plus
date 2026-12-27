@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   Button,
@@ -664,6 +664,7 @@ function SupplierPicker({
   const [open, setOpen] = useState(false)
   const [highlight, setHighlight] = useState(0)
   const listRef = useRef<HTMLDivElement>(null)
+  const listboxId = useId()
 
   useEffect(() => {
     if (!open) setText(selected ? labelOfSupplier(selected) : '')
@@ -679,6 +680,7 @@ function SupplierPicker({
       supplier.name.toLowerCase().includes(typed) ||
       (supplier.code || '').toLowerCase().includes(typed),
   )
+  const visibleMatches = matches.slice(0, 80)
 
   const choose = (supplier: Supplier) => {
     onChange(String(supplier.id))
@@ -690,12 +692,12 @@ function SupplierPicker({
     if (event.key === 'ArrowDown') {
       event.preventDefault()
       setOpen(true)
-      setHighlight((index) => Math.min(Math.max(matches.length - 1, 0), index + 1))
+      setHighlight((index) => Math.min(Math.max(visibleMatches.length - 1, 0), index + 1))
     } else if (event.key === 'ArrowUp') {
       event.preventDefault()
       setHighlight((index) => Math.max(0, index - 1))
     } else if (event.key === 'Enter' && open) {
-      const picked = matches[highlight]
+      const picked = visibleMatches[highlight]
       if (picked) {
         event.preventDefault()
         event.stopPropagation()
@@ -730,23 +732,28 @@ function SupplierPicker({
         role="combobox"
         aria-expanded={open}
         aria-autocomplete="list"
+        aria-controls={listboxId}
+        aria-activedescendant={open && visibleMatches[highlight] ? `${listboxId}-${visibleMatches[highlight].id}` : undefined}
         autoComplete="off"
         className="h-8 py-1 text-xs"
       />
       {open && (
         <div
           ref={listRef}
+          id={listboxId}
           role="listbox"
           className="absolute bottom-full left-0 z-40 mb-1 max-h-56 w-[22rem] max-w-[80vw] overflow-auto border border-slate-300 bg-white shadow-lg dark:border-white/15 dark:bg-slate-900"
         >
-          {matches.length === 0 ? (
+          {visibleMatches.length === 0 ? (
             <p className="px-2 py-1.5 text-xs text-slate-500">Aucun fournisseur ne correspond.</p>
           ) : (
-            matches.slice(0, 80).map((supplier, index) => (
+            visibleMatches.map((supplier, index) => (
               <button
                 key={supplier.id}
+                id={`${listboxId}-${supplier.id}`}
                 type="button"
                 role="option"
+                tabIndex={-1}
                 aria-selected={String(supplier.id) === value}
                 onMouseDown={(event) => {
                   event.preventDefault()

@@ -1,4 +1,4 @@
-#!/bin/sh
+#!/bin/bash
 # Sauvegarde PostgreSQL quotidienne — à planifier dans le conteneur `db`.
 # Exemple (cron dans l'hôte, ou `crond` dans l'image) :
 #   17 3 * * * docker compose exec -T db /usr/local/bin/pg-backup

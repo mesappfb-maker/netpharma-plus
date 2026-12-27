@@ -89,7 +89,7 @@ function matchNumberFilter(value: number | null, raw: string): boolean {
 }
 
 const filterInput =
-  'h-6 w-full min-w-0 border border-teal-600/50 bg-white px-1 text-[11px] font-medium text-slate-800 placeholder:text-slate-400 focus:border-teal-300 focus:outline-none dark:bg-slate-800 dark:text-slate-100'
+  'h-8 w-full min-w-0 rounded border border-teal-600/50 bg-white px-1.5 text-[11px] font-medium text-slate-800 placeholder:text-slate-400 focus:border-teal-300 focus:outline-none dark:bg-slate-800 dark:text-slate-100'
 
 /** Nombre de produits rendus d'abord, puis ajoutés par palier : 10 000 lignes d'un coup figent la caisse. */
 const CATALOG_STEP = 120
@@ -104,6 +104,14 @@ function movePosFocus(current: HTMLElement, delta: number): boolean {
   if (!next) return false
   next.focus()
   return true
+}
+
+/** Casse et accents indifférents : « gelule » trouve « GÉLULE » sans attendre la bonne orthographe. */
+function fold(value: string): string {
+  return value
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
 }
 
 /** Entrée du catalogue pré-normalisée pour filtrer des milliers de références sans re-lowercaser à chaque frappe. */
@@ -199,7 +207,9 @@ const CatalogCard = memo(function CatalogCard({
       <p className="mt-1 line-clamp-2 text-[13px] font-bold leading-tight text-slate-800 dark:text-slate-100">
         {p.name}
       </p>
-      <p className="text-[11px] text-slate-400">{p.sku}</p>
+      <p className="w-full break-all text-left text-[11px] text-slate-400" title={p.sku}>
+        {p.sku}
+      </p>
       <div className="mt-1 flex w-full items-end justify-between">
         <span className="text-base font-extrabold text-teal-800 dark:text-teal-300">{money(p.price)}</span>
         <span className="text-[11px] text-slate-500">
@@ -371,26 +381,26 @@ export const PosCatalog = memo(function PosCatalog({
         const categoryLabel = item.category === null ? '—' : categoryNames.get(item.category) ?? '—'
         return {
           item,
-          nameLower: item.name.toLowerCase(),
+          nameLower: fold(item.name),
           skuLower: item.sku.toLowerCase(),
-          haystack: `${item.name} ${item.barcode}`.toLowerCase(),
+          haystack: fold(`${item.name} ${item.barcode}`),
           categoryLabel,
-          categoryLower: categoryLabel.toLowerCase(),
+          categoryLower: fold(categoryLabel),
         }
       }),
     [items, categoryNames],
   )
 
   const list = useMemo(() => {
-    const q = deferredQuery.trim().toLowerCase()
+    const q = fold(deferredQuery.trim())
     return entries
       .filter((entry) => (cat === 'all' ? true : entry.item.category === cat))
       .filter((entry) => (!q ? true : entry.nameLower.includes(q) || entry.skuLower.includes(q) || entry.item.barcode.includes(q)))
   }, [entries, cat, deferredQuery])
 
-  const fSku = deferredFilters.sku.trim().toLowerCase()
-  const fName = deferredFilters.name.trim().toLowerCase()
-  const fCat = deferredFilters.category.trim().toLowerCase()
+  const fSku = fold(deferredFilters.sku.trim())
+  const fName = fold(deferredFilters.name.trim())
+  const fCat = fold(deferredFilters.category.trim())
   const fStock = deferredFilters.stock
   const fPrice = deferredFilters.price
   const filtersActive = Boolean(fSku || fName || fCat || fStock.trim() || fPrice.trim())
@@ -409,6 +419,18 @@ export const PosCatalog = memo(function PosCatalog({
 
   const visibleList = view === 'list' ? tableList : list
   const shown = useMemo(() => visibleList.slice(0, visibleCount), [visibleList, visibleCount])
+
+  // Pendant la frappe, une liste vide passagère ne doit pas afficher « Aucun produit trouvé » :
+  // le message n'apparaît qu'une fois la recherche et les filtres stabilisés.
+  const isEmpty = visibleList.length === 0
+  const emptyKey = `${query}|${filters.sku}|${filters.name}|${filters.category}|${cat}|${view}|${visibleList.length}`
+  const [settledEmptyKey, setSettledEmptyKey] = useState('')
+  useEffect(() => {
+    if (!isEmpty) return
+    const timer = window.setTimeout(() => setSettledEmptyKey(emptyKey), 450)
+    return () => window.clearTimeout(timer)
+  }, [isEmpty, emptyKey])
+  const emptySettled = isEmpty && settledEmptyKey === emptyKey
 
   const loadMore = useCallback(() => setVisibleCount((count) => count + CATALOG_STEP), [])
   /** Toute nouvelle frappe, filtre, rayon ou vue repart du premier palier. */
@@ -473,7 +495,7 @@ export const PosCatalog = memo(function PosCatalog({
     <section className="flex min-h-0 min-w-0 flex-col gap-3 min-[1200px]:order-2" data-pos-catalog>
       <div className="sticky top-0 z-20 -mx-1 shrink-0 space-y-2 border-b border-slate-200 bg-paper/95 px-1 pb-2 pt-1 backdrop-blur min-[1200px]:static min-[1200px]:z-auto dark:border-white/10 dark:bg-slate-950/95">
         <div className="flex flex-wrap items-center gap-2">
-          <div className="relative min-w-[220px] flex-1">
+          <div className="relative min-w-[240px] flex-1">
             <Icon path={icons.search} className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
             <Input
               value={query}
@@ -481,7 +503,7 @@ export const PosCatalog = memo(function PosCatalog({
                 setQuery(e.target.value)
                 resetWindow()
               }}
-              placeholder="Rechercher un produit, un SKU, un code-barres…"
+              placeholder="Rechercher produit, SKU, code-barres…"
               className="pl-10"
               data-shortcut-search
               data-enter-ignore
@@ -490,6 +512,8 @@ export const PosCatalog = memo(function PosCatalog({
           <div className="flex overflow-hidden border border-slate-300 dark:border-white/15" role="group" aria-label="Affichage du catalogue">
             <button
               type="button"
+              aria-label="Vue grille — vignettes"
+              aria-pressed={view === 'grid'}
               title="Vue grille — vignettes"
               onClick={() => {
                 setView('grid')
@@ -504,6 +528,8 @@ export const PosCatalog = memo(function PosCatalog({
             </button>
             <button
               type="button"
+              aria-label="Vue liste compacte — tableau dense"
+              aria-pressed={view === 'list'}
               title="Vue liste compacte — tableau dense"
               onClick={() => {
                 setView('list')
@@ -529,7 +555,7 @@ export const PosCatalog = memo(function PosCatalog({
           <Button
             variant="outline"
             icon={<Icon path={icons.box} className="h-4 w-4" />}
-            title="Produits en relation du produit sélectionné (Ctrl+F)"
+            title="Produits en relation : rechercher un produit et voir ses équivalents (Ctrl+E)"
             onClick={onEquivalents}
           >
             Équivalents
@@ -550,7 +576,7 @@ export const PosCatalog = memo(function PosCatalog({
                 setCat(e.target.value === 'all' ? 'all' : Number(e.target.value))
                 resetWindow()
               }}
-              className="h-9 w-auto min-w-[200px] py-1 text-xs"
+              className="h-9 w-auto! min-w-[200px] py-1! text-xs"
             >
               <option value="all">Tous les rayons ({items.length})</option>
               {!visibleCats.length && (
@@ -578,9 +604,9 @@ export const PosCatalog = memo(function PosCatalog({
             </div>
             <span
               className="ml-auto hidden text-[10px] font-semibold leading-tight text-slate-400 lg:inline"
-              title="Sélectionnez un produit (flèches ou clic) puis Alt+R pour signaler une rupture, Ctrl+F pour ses produits en relation. F8 ouvre l’encaissement."
+              title="Sélectionnez un produit (flèches ou clic) puis Alt+R pour signaler une rupture, Ctrl+E pour ouvrir les produits en relation. F8 ouvre l’encaissement."
             >
-              Alt+R rupture · Ctrl+F équivalents · F8 encaisser
+              Alt+R rupture · Ctrl+E équivalents · F8 encaisser
             </span>
           </div>
         )}
@@ -604,6 +630,12 @@ export const PosCatalog = memo(function PosCatalog({
           )}
 
           {visibleList.length === 0 ? (
+            !emptySettled ? (
+              <div
+                aria-hidden="true"
+                className="min-h-[220px] border border-dashed border-slate-200 dark:border-white/10"
+              />
+            ) : (
             <div className="border border-dashed border-slate-300 py-16 text-center dark:border-white/15">
               <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">Aucun produit trouvé</p>
               <p className="mt-1 text-xs text-slate-500">
@@ -627,8 +659,9 @@ export const PosCatalog = memo(function PosCatalog({
                 </Button>
               )}
             </div>
+            )
           ) : view === 'grid' ? (
-            <div className="grid auto-rows-max grid-cols-2 gap-3 sm:grid-cols-3 min-[1200px]:min-h-0 min-[1200px]:flex-1 min-[1200px]:content-start min-[1200px]:overflow-y-auto 2xl:grid-cols-4">
+            <div data-list-zoom className="grid auto-rows-max grid-cols-2 gap-3 sm:grid-cols-3 min-[1200px]:min-h-0 min-[1200px]:flex-1 min-[1200px]:content-start min-[1200px]:overflow-y-auto 2xl:grid-cols-4">
               {shown.map((entry, index) => (
                 <CatalogCard
                   key={entry.item.variant.id}
@@ -649,7 +682,7 @@ export const PosCatalog = memo(function PosCatalog({
             </div>
           ) : (
             <div className="max-h-[calc(100vh-8.5rem)] min-h-[320px] overflow-auto border border-slate-300 bg-white min-[1200px]:max-h-none min-[1200px]:min-h-0 min-[1200px]:flex-1 dark:border-white/10 dark:bg-slate-900">
-              <table className="w-full table-fixed border-collapse text-left">
+              <table className="w-full min-w-[760px] table-fixed border-collapse text-left">
                 <colgroup>
                   <col style={{ width: `${(36 / colTotal) * 100}%` }} />
                   {(['sku', 'name', 'category', 'stock', 'price'] as ColKey[]).map((key) => (
@@ -736,7 +769,7 @@ export const PosCatalog = memo(function PosCatalog({
                           setFilters((f) => ({ ...f, sku: e.target.value }))
                           resetWindow()
                         }}
-                        placeholder="Filtrer…"
+                        placeholder="SKU…"
                         aria-label="Filtrer par code produit"
                         data-enter-ignore
                         className={filterInput}
@@ -749,7 +782,7 @@ export const PosCatalog = memo(function PosCatalog({
                           setFilters((f) => ({ ...f, name: e.target.value }))
                           resetWindow()
                         }}
-                        placeholder="Filtrer…"
+                        placeholder="Nom ou code-barres…"
                         aria-label="Filtrer par produit ou code-barres"
                         data-enter-ignore
                         className={filterInput}
@@ -762,7 +795,7 @@ export const PosCatalog = memo(function PosCatalog({
                           setFilters((f) => ({ ...f, category: e.target.value }))
                           resetWindow()
                         }}
-                        placeholder="Filtrer…"
+                        placeholder="Rayon…"
                         aria-label="Filtrer par catégorie"
                         data-enter-ignore
                         className={filterInput}

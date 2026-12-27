@@ -50,11 +50,19 @@ const TABS: { key: Tab; label: string; icon: string }[] = [
 
 export default function Settings() {
   const { branch, can, theme, toggleTheme, server, user } = useApp()
-  const [params] = useSearchParams()
-  const requestedTab = params.get('tab')
-  const [tab, setTab] = useState<Tab>(
-    requestedTab && TABS.some((item) => item.key === requestedTab) ? (requestedTab as Tab) : 'general',
-  )
+  const [searchParams, setSearchParams] = useSearchParams()
+  const requestedTab = searchParams.get('tab')
+  const tab: Tab = TABS.some((item) => item.key === requestedTab) ? (requestedTab as Tab) : 'general'
+  const selectTab = (next: Tab) => {
+    setSearchParams(
+      (prev) => {
+        const nextParams = new URLSearchParams(prev)
+        nextParams.set('tab', next)
+        return nextParams
+      },
+      { replace: true },
+    )
+  }
   const canManage = can('settings.manage')
   const canUsers = can('user.manage')
   const canRoles = can('role.manage')
@@ -82,11 +90,11 @@ export default function Settings() {
 
   return (
     <div className="space-y-4">
-      <div className="flex gap-2 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div className="flex flex-wrap gap-2 pb-1">
         {tabs.map((t) => (
           <button
             key={t.key}
-            onClick={() => setTab(t.key)}
+            onClick={() => selectTab(t.key)}
             aria-pressed={tab === t.key}
             className={cx(
               'flex shrink-0 items-center gap-2 rounded-xl px-3.5 py-2.5 text-xs font-bold transition sm:px-4',
@@ -142,7 +150,12 @@ export default function Settings() {
       )}
 
       {tab === 'taxes' && (
-        <TaxesTab canManage={canManage} companyId={branch?.company ?? null} view={taxesView} />
+        <TaxesTab
+          canManage={canManage}
+          companyId={branch?.company ?? null}
+          companyNames={Object.fromEntries((user?.available_companies ?? []).map((c) => [c.id, c.name]))}
+          view={taxesView}
+        />
       )}
 
       {tab === 'sync' && <SyncTab />}
@@ -156,8 +169,8 @@ export default function Settings() {
             <div className="space-y-2 px-5 py-4 text-sm text-slate-600 dark:text-slate-300">
               <p>
                 La caisse se met à jour elle-même : le bouton <span className="font-semibold">MAJ</span> de Pilotage
-                vérifie le manifeste réglé dans Réseau &amp; sauvegardes, télécharge l’installeur en silence et contrôle
-                son empreinte SHA-256, puis redémarre pour l’installer.
+                vérifie le fichier de mise à jour réglé dans Réseau &amp; sauvegardes, télécharge l’installeur en silence
+                et contrôle l’empreinte du fichier, puis redémarre pour l’installer.
               </p>
               <p>
                 Sans source de mise à jour ou hors-ligne, le fichier
@@ -167,11 +180,11 @@ export default function Settings() {
               </p>
               <p className="text-xs text-slate-500">
                 Vos ventes, produits, images et sauvegardes restent dans <span className="font-mono">C:\ProgramData\NetPharmaPlus</span>.
-                Le serveur local crée une sauvegarde avant d’appliquer les migrations de la nouvelle version.
+                L’application locale crée une sauvegarde avant d’installer la nouvelle version.
               </p>
               <p className="text-xs text-slate-500">
                 Aucun accès Internet n’est nécessaire pendant l’installation elle-même. Conservez le fichier d’installation
-                et sa somme SHA-256 pour vérifier qu’il n’a pas été modifié pendant le transport.
+                et son empreinte pour vérifier qu’il n’a pas été modifié pendant le transport.
               </p>
             </div>
           </Card>
@@ -185,7 +198,7 @@ export default function Settings() {
                   server?.edition === 'local'
                     ? 'Poste local'
                     : server?.edition
-                      ? 'Serveur partagé'
+                      ? 'Poste principal partagé'
                       : '—'
                 }
               />
@@ -209,23 +222,26 @@ export default function Settings() {
             ) : settingsView.error && !settingsView.data ? (
               <ErrorState message={settingsView.error} onRetry={settingsView.refetch} />
             ) : (settingsView.data ?? []).length ? (
-              <div className="overflow-x-auto">
-                <table className="w-full text-sm">
-                  <thead className="border-y border-slate-100 text-[11px] uppercase tracking-wide text-slate-500 dark:border-white/10">
-                    <tr>
-                      <th className="px-5 py-2.5 text-left">Clé</th>
-                      <th className="px-2 py-2.5 text-left">Valeur</th>
-                      <th className="px-5 py-2.5 text-left">Description</th>
+              <div className="overflow-auto border border-slate-300 bg-white dark:border-white/10 dark:bg-slate-900">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="bg-teal-800 text-[10px] font-semibold uppercase tracking-[0.07em] text-teal-50 dark:bg-teal-900">
+                      <th className="border-b border-l border-teal-950/40 px-2 py-1.5">Clé</th>
+                      <th className="border-b border-l border-teal-950/40 px-2 py-1.5">Valeur</th>
+                      <th className="border-b border-l border-teal-950/40 px-2 py-1.5">Description</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                  <tbody>
                     {(settingsView.data ?? []).map((s, i) => (
-                      <tr key={i}>
-                        <td className="px-5 py-2.5 font-mono text-xs text-slate-700 dark:text-slate-200">{String(s['key'] ?? '')}</td>
-                        <td className="px-2 py-2.5 text-slate-600 dark:text-slate-300">
+                      <tr
+                        key={i}
+                        className="border-b border-slate-200 odd:bg-white even:bg-slate-50/70 dark:border-white/5 dark:odd:bg-slate-900 dark:even:bg-slate-900/60"
+                      >
+                        <td className="border-l border-slate-100 px-2 py-1 font-mono text-[11px] text-slate-700 dark:border-white/5 dark:text-slate-200">{String(s['key'] ?? '')}</td>
+                        <td className="border-l border-slate-100 px-2 py-1 text-slate-600 dark:border-white/5 dark:text-slate-300">
                           {typeof s['value'] === 'object' ? JSON.stringify(s['value']) : String(s['value'] ?? '')}
                         </td>
-                        <td className="px-5 py-2.5 text-xs text-slate-500">{String(s['description'] ?? '')}</td>
+                        <td className="border-l border-slate-100 px-2 py-1 text-[11px] text-slate-500 dark:border-white/5">{String(s['description'] ?? '')}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -1951,6 +1967,12 @@ function PinDialog({ target, onClose, onDone }: { target: { id: number; name: st
   )
 }
 
+const withoutApiSuffix = (value: string) =>
+  new URL(value, window.location.origin)
+    .toString()
+    .replace(/\/api\/v1\/?$/, '')
+    .replace(/\/$/, '')
+
 function SyncTab() {
   const { net, pendingSync, server, can } = useApp()
   const [serverUrl, setServerUrl] = useState(() => localStorage.getItem('mc.serverUrl') ?? '')
@@ -1978,7 +2000,7 @@ function SyncTab() {
     } else {
       setProbe({
         ok: true,
-        text: `NetPharma+ ${identity.version} (${identity.edition}) · ${
+        text: `NetPharma+ ${identity.version} (${identity.edition === 'local' ? 'poste local' : 'poste principal'}) · ${
           identity.company ? `société « ${identity.company} »` : 'base non configurée'
         }.`,
       })
@@ -2018,8 +2040,8 @@ function SyncTab() {
                 <p className="mt-1 break-all font-mono text-xs text-slate-800 dark:text-slate-100">{webUrl}</p>
               </div>
               <div className="rounded-2xl bg-slate-50 p-3 dark:bg-white/5">
-                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Moteur de la caisse</p>
-                <p className="mt-1 break-all font-mono text-xs text-slate-800 dark:text-slate-100">{apiUrl}</p>
+                <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">Adresse de l’application</p>
+                <p className="mt-1 break-all font-mono text-xs text-slate-800 dark:text-slate-100">{withoutApiSuffix(apiUrl)}</p>
               </div>
             </>
           )}
@@ -2079,7 +2101,7 @@ function SyncTab() {
             {apiUrl !== defaultApiBase && (
               <Button
                 variant="ghost"
-                title={`Revenir à l'adresse compilée dans l'application : ${defaultApiBase}`}
+                title={`Revenir à l'adresse compilée dans l'application : ${withoutApiSuffix(defaultApiBase)}`}
                 onClick={() => {
                   setApiBase(null)
                   localStorage.removeItem('mc.serverUrl')
@@ -2131,8 +2153,121 @@ function SyncTab() {
 }
 
 /**
- * Adresse du manifeste de mise à jour : réglée une fois ici, la caisse lit ensuite la dernière
- * version publiée et l'installe silencieusement depuis le bouton MAJ de Pilotage.
+ * Verrou de réglage : les champs restent visibles mais figés jusqu'à confirmation du mot de
+ * passe du compte. Le mot de passe ne vit qu'en mémoire (état React), jamais sur disque.
+ */
+function useSettingsGate() {
+  const [password, setPassword] = useState('')
+  const [open, setOpen] = useState(false)
+  const [input, setInput] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  function openPrompt() {
+    setInput('')
+    setError('')
+    setOpen(true)
+  }
+
+  function closePrompt() {
+    if (busy) return
+    setOpen(false)
+    setInput('')
+    setError('')
+  }
+
+  function lock() {
+    setPassword('')
+  }
+
+  async function submit() {
+    if (!input) {
+      setError('Saisissez le mot de passe de votre compte.')
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      await auth.confirmPassword(input)
+      setPassword(input)
+      setInput('')
+      setOpen(false)
+    } catch (err) {
+      setError((err as ApiError).message || 'Mot de passe incorrect.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const prompt = (
+    <Modal
+      open={open}
+      title="Confirmer votre mot de passe"
+      subtitle="La modification de ce réglage est protégée."
+      onClose={closePrompt}
+      footer={
+        <>
+          <Button variant="secondary" onClick={closePrompt} disabled={busy}>
+            Annuler
+          </Button>
+          <Button
+            onClick={() => void submit()}
+            disabled={busy || !input}
+            icon={<Icon path={icons.check} className="h-4 w-4" />}
+          >
+            {busy ? 'Vérification…' : 'Déverrouiller'}
+          </Button>
+        </>
+      }
+    >
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          void submit()
+        }}
+      >
+        <Field label="Mot de passe de votre compte" error={error || undefined}>
+          <Input
+            type="password"
+            value={input}
+            onChange={(event) => setInput(event.target.value)}
+            placeholder="••••••••"
+            autoComplete="current-password"
+            autoFocus
+          />
+        </Field>
+      </form>
+    </Modal>
+  )
+
+  return { unlocked: password !== '', password, openPrompt, lock, prompt }
+}
+
+function GateButton({
+  gate,
+  onLock,
+}: {
+  gate: ReturnType<typeof useSettingsGate>
+  onLock: () => void
+}) {
+  if (gate.unlocked) {
+    return (
+      <Button variant="ghost" size="sm" onClick={onLock} icon={<Icon path={icons.lock} className="h-4 w-4" />}>
+        Verrouiller
+      </Button>
+    )
+  }
+  return (
+    <Button variant="secondary" size="sm" onClick={gate.openPrompt} icon={<Icon path={icons.lock} className="h-4 w-4" />}>
+      Modifier
+    </Button>
+  )
+}
+
+/**
+ * Adresse du fichier de mise à jour : préréglée sur la dernière version publiée par l'éditeur,
+ * la caisse la lit ensuite et l'installe silencieusement depuis le bouton MAJ de Pilotage.
+ * Toute modification exige le mot de passe du compte.
  */
 function UpdateSourceCard() {
   const [state, setState] = useState<UpdateState | null>(null)
@@ -2140,6 +2275,7 @@ function UpdateSourceCard() {
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [failure, setFailure] = useState('')
+  const gate = useSettingsGate()
 
   useEffect(() => {
     void maintenance
@@ -2151,84 +2287,119 @@ function UpdateSourceCard() {
       .catch((error) => setFailure((error as ApiError).message || 'État de la mise à jour indisponible.'))
   }, [])
 
+  function relock() {
+    gate.lock()
+    if (state) setSource(state.source)
+    setNotice('')
+    setFailure('')
+  }
+
   async function save(value: string) {
+    if (!gate.unlocked) {
+      gate.openPrompt()
+      return
+    }
     setBusy(true)
     setFailure('')
     setNotice('')
     try {
-      const next = await maintenance.updateAction({ action: 'source', source: value })
+      const next = await maintenance.updateAction({ action: 'source', source: value, password: gate.password })
       setState(next)
       setSource(next.source)
+      gate.lock()
       setNotice(
         next.source_configured
-          ? 'Adresse enregistrée : la caisse peut maintenant vérifier les mises à jour depuis Pilotage.'
+          ? 'Adresse enregistrée : la caisse détectera automatiquement la prochaine version publiée.'
           : 'Adresse retirée : la vérification des mises à jour est désactivée.',
       )
     } catch (error) {
       setFailure((error as ApiError).message || 'Enregistrement impossible.')
+      if ((error as ApiError).status === 403) {
+        gate.lock()
+        setSource(state?.source ?? '')
+      }
     } finally {
       setBusy(false)
     }
   }
 
+  const locked = !gate.unlocked
+
   return (
-    <Card
-      title="Mise à jour de l’application"
-      subtitle="Adresse du manifeste fourni par votre prestataire : la caisse y lit la dernière version publiée."
-    >
-      <div className="space-y-3 px-5 py-4">
-        <div className="flex flex-wrap items-end gap-2">
-          <div className="min-w-[260px] flex-1">
-            <Field
-              label="Adresse du manifeste"
-              hint="Ex. https://mises-a-jour.exemple.tld/manifest.json — laissez vide puis « Retirer » pour désactiver."
-            >
-              <Input
-                value={source}
-                onChange={(e) => setSource(e.target.value)}
-                placeholder="https://…/manifest.json"
-                className="font-mono"
-              />
-            </Field>
+    <>
+      <Card
+        title="Mise à jour de l’application"
+        subtitle="La caisse lit la dernière version publiée et détecte automatiquement la suivante."
+        action={state ? <GateButton gate={gate} onLock={relock} /> : undefined}
+      >
+        <div className="space-y-3 px-5 py-4">
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="min-w-[260px] flex-1">
+              <Field
+                label="Adresse du fichier de mise à jour"
+                hint="Préréglée automatiquement à l’installation. Toute modification demande le mot de passe de votre compte."
+              >
+                <Input
+                  value={source}
+                  onChange={(e) => setSource(e.target.value)}
+                  placeholder="https://…/manifest.json"
+                  className="font-mono"
+                  disabled={locked || busy}
+                />
+              </Field>
+            </div>
+            {!locked && (
+              <>
+                <Button
+                  onClick={() => void save(source.trim())}
+                  disabled={busy || !state}
+                  icon={<Icon path={icons.check} className="h-4 w-4" />}
+                >
+                  {busy ? 'Enregistrement…' : 'Enregistrer'}
+                </Button>
+                {state?.source_configured && (
+                  <Button variant="ghost" onClick={() => void save('')} disabled={busy}>
+                    Retirer
+                  </Button>
+                )}
+              </>
+            )}
           </div>
-          <Button
-            onClick={() => void save(source.trim())}
-            disabled={busy || !state}
-            icon={<Icon path={icons.check} className="h-4 w-4" />}
-          >
-            {busy ? 'Enregistrement…' : 'Enregistrer'}
-          </Button>
-          {state?.source_configured && (
-            <Button variant="ghost" onClick={() => void save('')} disabled={busy}>
-              Retirer
-            </Button>
+          {locked && state && (
+            <p className="flex items-center gap-1.5 text-xs text-slate-500">
+              <Icon path={icons.lock} className="h-3.5 w-3.5" />
+              Réglage verrouillé — cliquez sur « Modifier » et saisissez le mot de passe de votre compte.
+            </p>
           )}
+          {state && (
+            <p className="text-xs text-slate-500">
+              Version installée :{' '}
+              <span className="font-semibold text-slate-700 dark:text-slate-200">{state.current_version}</span>
+              {' · '}
+              {state.source_configured
+                ? 'la version suivante sera détectée automatiquement'
+                : 'aucune source réglée'}
+            </p>
+          )}
+          {notice && (
+            <p className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+              {notice}
+            </p>
+          )}
+          {failure && (
+            <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+              {failure}
+            </p>
+          )}
+          <p className="text-xs leading-relaxed text-slate-500">
+            Depuis Pilotage, le bouton <span className="font-semibold">MAJ</span> vérifie le fichier de mise à jour, télécharge
+            l’installeur dans le dossier de données, contrôle l’empreinte du fichier puis propose le redémarrage.
+            Seul un gérant ou un administrateur peut lancer cette opération.
+          </p>
         </div>
-        {state && (
-          <p className="text-xs text-slate-500">
-            Version installée :{' '}
-            <span className="font-semibold text-slate-700 dark:text-slate-200">{state.current_version}</span>
-            {' · '}
-            {state.source_configured ? 'source active' : 'aucune source réglée'}
-          </p>
-        )}
-        {notice && (
-          <p className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
-            {notice}
-          </p>
-        )}
-        {failure && (
-          <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
-            {failure}
-          </p>
-        )}
-        <p className="text-xs leading-relaxed text-slate-500">
-          Depuis Pilotage, le bouton <span className="font-semibold">MAJ</span> vérifie le manifeste, télécharge
-          l’installeur dans le dossier de données, contrôle son empreinte SHA-256 puis propose le redémarrage.
-          Seul un gérant ou un administrateur peut lancer cette opération.
-        </p>
-      </div>
-    </Card>
+      </Card>
+      {gate.prompt}
+    </>
   )
 }
 
@@ -2244,6 +2415,7 @@ function EcommerceCard() {
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [failure, setFailure] = useState('')
+  const gate = useSettingsGate()
 
   useEffect(() => {
     void maintenance
@@ -2263,6 +2435,17 @@ function EcommerceCard() {
     setSecret('')
   }
 
+  function relock() {
+    gate.lock()
+    if (state) {
+      setUrl(state.url)
+      setEnabled(state.enabled)
+      setSecret('')
+    }
+    setNotice('')
+    setFailure('')
+  }
+
   function generateSecret() {
     const bytes = new Uint8Array(24)
     crypto.getRandomValues(bytes)
@@ -2271,6 +2454,10 @@ function EcommerceCard() {
   }
 
   async function save() {
+    if (!gate.unlocked) {
+      gate.openPrompt()
+      return
+    }
     setBusy(true)
     setFailure('')
     setNotice('')
@@ -2280,11 +2467,19 @@ function EcommerceCard() {
         enabled,
         url: url.trim(),
         ...(secret.trim() ? { secret: secret.trim() } : {}),
+        password: gate.password,
       })
       apply(next)
+      gate.lock()
       setNotice(next.message || 'Configuration enregistrée.')
     } catch (error) {
       setFailure((error as ApiError).message || 'Enregistrement impossible.')
+      if ((error as ApiError).status === 403 && state) {
+        gate.lock()
+        setUrl(state.url)
+        setEnabled(state.enabled)
+        setSecret('')
+      }
     } finally {
       setBusy(false)
     }
@@ -2310,13 +2505,22 @@ function EcommerceCard() {
 
   const stats = state?.stats
   const events = state?.events ?? []
+  const locked = !gate.unlocked
 
   return (
+    <>
     <Card
       title="Synchronisation e-commerce & livraison"
       subtitle="Événements sortants signés (ventes, annulations, retours) vers votre boutique en ligne ou votre livreur."
+      action={state ? <GateButton gate={gate} onLock={relock} /> : undefined}
     >
       <div className="space-y-4 px-5 py-4">
+        {locked && state && (
+          <p className="flex items-center gap-1.5 text-xs text-slate-500">
+            <Icon path={icons.lock} className="h-3.5 w-3.5" />
+            Réglages verrouillés — cliquez sur « Modifier » et saisissez le mot de passe de votre compte.
+          </p>
+        )}
         <div className="grid gap-3 sm:grid-cols-2">
           <Field
             label="URL du webhook"
@@ -2327,6 +2531,7 @@ function EcommerceCard() {
               onChange={(e) => setUrl(e.target.value)}
               placeholder="https://boutique.exemple.tld/webhooks/netpharma"
               className="font-mono"
+              disabled={locked || busy}
             />
           </Field>
           <Field
@@ -2344,8 +2549,14 @@ function EcommerceCard() {
                 onChange={(e) => setSecret(e.target.value)}
                 placeholder={state?.secret_configured ? '••••••••••••' : 'Générer ou saisir un secret'}
                 autoComplete="new-password"
+                disabled={locked || busy}
               />
-              <Button variant="secondary" onClick={generateSecret} disabled={busy} title="Générer un secret aléatoire">
+              <Button
+                variant="secondary"
+                onClick={generateSecret}
+                disabled={locked || busy}
+                title="Générer un secret aléatoire"
+              >
                 Générer
               </Button>
             </div>
@@ -2358,17 +2569,17 @@ function EcommerceCard() {
               Activer la synchronisation sortante
             </p>
             <p className="text-[11px] leading-relaxed text-slate-500">
-              Chaque vente, annulation ou retour est mis en file puis livré avec une signature HMAC-SHA256.
+              Chaque vente, annulation ou retour est mis en file puis livré avec une signature HMAC.
               Les échecs réseau sont réessayés automatiquement ; un refus 4xx (hors 408/425/429) est définitif.
             </p>
           </div>
-          <Toggle checked={enabled} onChange={setEnabled} disabled={busy} />
+          <Toggle checked={enabled} onChange={setEnabled} disabled={locked || busy} />
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <Button
             onClick={() => void save()}
-            disabled={busy || !state}
+            disabled={busy || !state || locked}
             icon={<Icon path={icons.check} className="h-4 w-4" />}
           >
             {busy ? 'Enregistrement…' : 'Enregistrer'}
@@ -2498,6 +2709,8 @@ function EcommerceCard() {
         </p>
       </div>
     </Card>
+    {gate.prompt}
+    </>
   )
 }
 
@@ -2559,9 +2772,12 @@ function RemoteAccessCard() {
   }
 
   useEffect(() => {
-    void fetchState().catch((error) => {
-      setFailure((error as ApiError).message || 'État de l’accès distant indisponible.')
-    })
+    void maintenance
+      .remoteAccess()
+      .then((next) => setState(next))
+      .catch((error) => {
+        setFailure((error as ApiError).message || 'État de l’accès distant indisponible.')
+      })
   }, [])
 
   async function toggleLan() {
@@ -2625,7 +2841,7 @@ function RemoteAccessCard() {
     } else if (!identity.ours) {
       setProbe({ ok: false, text: 'Cette adresse répond, mais pas avec NetPharma+.' })
     } else {
-      setProbe({ ok: true, text: `NetPharma+ ${identity.version} répond (${identity.edition}).` })
+      setProbe({ ok: true, text: `NetPharma+ ${identity.version} répond (${identity.edition === 'local' ? 'poste local' : 'poste principal'}).` })
     }
   }
 
@@ -2643,8 +2859,8 @@ function RemoteAccessCard() {
             Accès depuis un téléphone
           </p>
           <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
-            Gérez la pharmacie depuis le réseau Wi-Fi de la boutique ou à distance avec Tailscale. Aucun port n’est
-            ouvert sur la box.
+            Gérez la pharmacie depuis le réseau Wi-Fi de la boutique ou à distance avec Tailscale. Aucune ouverture réseau
+            n’est nécessaire sur la box.
           </p>
         </div>
         <Button size="sm" variant="outline" disabled={busy !== null} onClick={() => void action('refresh')}>
@@ -2728,7 +2944,7 @@ function RemoteAccessCard() {
         )}
         {state.lan && state.lan_url && (
           <p className="mt-2 break-all text-[11px] text-slate-500">
-            Autres postes de caisse : <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">{state.lan_url}/api/v1</span>
+            Autres postes de caisse : <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">{state.lan_url}</span>
           </p>
         )}
         {state.restart_required && (
@@ -2745,8 +2961,8 @@ function RemoteAccessCard() {
         {!ts.installed && (
           <>
             <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
-              Tailscale crée un réseau privé chiffré entre ce PC et vos appareils, sans ouvrir de port sur Internet ni
-              acheter de domaine. Installez-le sur ce PC, puis installez l’application Tailscale sur le téléphone
+              Tailscale crée un réseau privé chiffré entre ce PC et vos appareils, sans exposition directe sur Internet ni
+              achat de domaine. Installez-le sur ce PC, puis installez l’application Tailscale sur le téléphone
               (Play Store / App Store) et connectez les deux au même compte.
             </p>
             <CommandLine
@@ -2779,8 +2995,8 @@ function RemoteAccessCard() {
           <>
             <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
               Ce poste est connecté au réseau privé Tailscale{ts.tailnet ? ` « ${ts.tailnet} »` : ''}. Activez
-              Tailscale Serve : le téléphone ouvrira l’application en HTTPS sur le nom privé du poste, sans exposer le
-              port 8000.
+              Tailscale Serve : le téléphone ouvrira l’application en HTTPS sur le nom privé du poste, sans l’exposer
+              directement sur Internet.
             </p>
             {ts.dns_name ? (
               <p className="mt-2 break-all text-[11px] text-slate-600 dark:text-slate-300">
@@ -2868,8 +3084,8 @@ function RemoteAccessCard() {
           </li>
         </ol>
         <p className="mt-2 text-[11px] leading-relaxed text-slate-500">
-          À distance, n’ouvrez jamais le port 8000 ni la base sur Internet : Tailscale crée un réseau privé chiffré
-          entre vos appareils. Désactivez l’accès distant quand vous ne l’utilisez pas.
+          À distance, n’exposez jamais l’application ni la base de données directement sur Internet : Tailscale crée un
+          réseau privé chiffré entre vos appareils. Désactivez l’accès distant quand vous ne l’utilisez pas.
         </p>
       </div>
     </div>
@@ -3378,10 +3594,12 @@ const TAX_KINDS: { value: TaxTemplateKind; label: string }[] = [
 function TaxesTab({
   canManage,
   companyId,
+  companyNames,
   view,
 }: {
   canManage: boolean
   companyId: number | null
+  companyNames: Record<number, string>
   view: View<TaxTemplate[]>
 }) {
   const [formOpen, setFormOpen] = useState(false)
@@ -3417,6 +3635,7 @@ function TaxesTab({
     view.refetch()
   }
 
+  const multiCompany = new Set(rows.map((t) => t.company ?? 0)).size > 1
   const columns: Column<TaxTemplate>[] = [
     {
       key: 'name',
@@ -3428,6 +3647,19 @@ function TaxesTab({
         </div>
       ),
     },
+    ...(multiCompany
+      ? [
+          {
+            key: 'company',
+            label: 'Entreprise',
+            cell: (t: TaxTemplate) => (
+              <span className="text-xs text-slate-600 dark:text-slate-300">
+                {t.company === null ? 'Toutes' : companyNames[t.company] ?? `Entreprise #${t.company}`}
+              </span>
+            ),
+          } satisfies Column<TaxTemplate>,
+        ]
+      : []),
     {
       key: 'kind',
       label: 'Type',

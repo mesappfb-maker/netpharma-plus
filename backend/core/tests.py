@@ -67,6 +67,31 @@ def test_le_catalogue_de_permissions_est_complet():
     assert all(code == label or isinstance(label, str) for code, label in pc.ALL_PERMISSIONS.items())
 
 
+def test_role_permission_est_ferme_par_defaut():
+    """Une vue qui déclare RolePermission sans borne explicite ne doit jamais tout ouvrir."""
+    from types import SimpleNamespace
+
+    from core.permissions import RolePermission
+
+    user = SimpleNamespace(is_authenticated=True, is_super_admin=False, has_permission_code=lambda code: code == "ok")
+    permission = RolePermission()
+
+    def allowed(view, method="GET"):
+        return permission.has_permission(SimpleNamespace(method=method, user=user), view)
+
+    assert allowed(SimpleNamespace()) is False
+    assert allowed(SimpleNamespace(required_permissions=None)) is True
+    assert allowed(SimpleNamespace(required_permissions={})) is True
+    assert allowed(SimpleNamespace(required_permissions={"GET": None}), "GET") is True
+    assert allowed(SimpleNamespace(required_permissions={"GET": "ok"}), "GET") is True
+    assert allowed(SimpleNamespace(required_permissions={"GET": "refus"}), "GET") is False
+    assert allowed(SimpleNamespace(required_permissions={"GET": "ok"}), "DELETE") is False
+    assert allowed(SimpleNamespace(required_permissions={"GET": []}), "GET") is True
+    assert allowed(SimpleNamespace(required_permissions={"GET": ["refus", "ok"]}), "GET") is True
+    assert allowed(SimpleNamespace(required_permissions={"GET": ["refus"]}), "GET") is False
+    assert allowed(SimpleNamespace(required_permissions={"*": "ok"}), "PATCH") is True
+
+
 def test_la_sante_du_service_est_publique(client):
     response = client.get("/api/v1/health/")
     assert response.status_code == 200
@@ -774,6 +799,154 @@ def _custom_role_user(company, branch, slug, permissions, email):
     user.branches.set([branch])
     UserRole.objects.create(user=user, role=role)
     return user
+
+
+def test_une_sauvegarde_se_telecharge_en_zip(login, company, branch, super_admin, tmp_path, monkeypatch):
+    """Le téléchargement ouvre le flux lui-même : Django 6 ne sait plus ouvrir un Path."""
+    from core import backup
+
+    monkeypatch.setenv("NETPHARMA_DATA_DIR", str(tmp_path))
+    _base_primaire(tmp_path)
+    client = login(super_admin, branch)
+    created = client.post("/api/v1/backups/", {"kind": "audit"}, format="json")
+    assert created.status_code == 201, created.content
+    name = created.data["name"]
+    response = client.get(f"/api/v1/backups/{name}/")
+    assert response.status_code == 200, response.content
+    assert response["Content-Type"] == "application/zip"
+    payload = b"".join(response.streaming_content) if response.streaming else response.content
+    assert payload.startswith(b"PK")
+    assert name in response["Content-Disposition"]
+    assert backup.archive_path(name).is_file()
+
+
+@override_settings(EDITION="local")
+def test_l_initialisation_refuse_un_appel_distant_ou_un_formulaire_tiers(client):
+    payload = {
+        "company": "Pharmacie Pirate",
+        "business_type": "pharmacy",
+        "email": "pirate@pharmacie.test",
+        "password": "Pass#2026-test",
+        "pin": "432198",
+    }
+    # Depuis le réseau local ou à travers un relais : refusé, même sans compte existant.
+    remote = client.post("/api/v1/setup/", data=payload, content_type="application/json", REMOTE_ADDR="192.168.1.50")
+    assert remote.status_code == 403
+    relayed = client.post(
+        "/api/v1/setup/",
+        data=payload,
+        content_type="application/json",
+        HTTP_X_FORWARDED_FOR="198.51.100.7",
+    )
+    assert relayed.status_code == 403
+    # Un simple formulaire de site tiers (sans préflight CORS) : refusé.
+    form = client.post(
+        "/api/v1/setup/",
+        data={**payload, "password": "Pass#2026-test"},
+        HTTP_ORIGIN="https://evil.example",
+        HTTP_SEC_FETCH_SITE="cross-site",
+    )
+    assert form.status_code in (403, 415)
+    # Même en JSON, une origine tierce est refusée.
+    cross = client.post(
+        "/api/v1/setup/",
+        data=payload,
+        content_type="application/json",
+        HTTP_ORIGIN="https://evil.example",
+        HTTP_SEC_FETCH_SITE="cross-site",
+    )
+    assert cross.status_code == 403
+    # Sans origine déclarée, un appel marqué cross-site reste refusé.
+    sans_origine = client.post(
+        "/api/v1/setup/",
+        data=payload,
+        content_type="application/json",
+        HTTP_SEC_FETCH_SITE="cross-site",
+    )
+    assert sans_origine.status_code == 403
+    from accounts.models import User
+
+    assert not User.objects.filter(email="pirate@pharmacie.test").exists()
+
+
+@override_settings(EDITION="local")
+def test_l_assistant_accepte_le_webview_tauri_marque_cross_site(client):
+    """Le WebView Tauri (http://tauri.localhost) appelle 127.0.0.1 en cross-site : l'origine
+    étant déclarée, l'initialisation doit aboutir au lieu de rester bloquée en 403."""
+    response = client.post(
+        "/api/v1/setup/",
+        data={
+            "company": "Pharmacie Tauri",
+            "business_type": "pharmacy",
+            "email": "gerant@tauri.test",
+            "password": "Pass#2026-test",
+            "pin": "432198",
+            "devices": 2,
+            "months": 12,
+        },
+        content_type="application/json",
+        HTTP_ORIGIN="http://tauri.localhost",
+        HTTP_SEC_FETCH_SITE="cross-site",
+    )
+
+    assert response.status_code == 201, response.content
+    assert response.data["company"] == "Pharmacie Tauri"
+    assert response.data["devices"] == 2
+
+
+def test_le_journal_refuse_un_role_sans_droit_de_caisse_ni_de_stock(
+    login, company, branch, super_admin, tmp_path, monkeypatch
+):
+    monkeypatch.setenv("NETPHARMA_DATA_DIR", str(tmp_path))
+    # Un lecteur catalogue et un rôle personnalisé sans caisse/stock ne lisent ni n'écrivent la file :
+    # elle contient les ventes et mouvements hors-ligne de la pharmacie.
+    reader = _custom_role_user(company, branch, "lecteur-catalogue", [pc.PRODUCT_VIEW], "lecteur@soleil.ci")
+    client = login(reader, branch)
+    assert client.get("/api/v1/outbox/journal/").status_code == status.HTTP_403_FORBIDDEN
+    entry = _journal_entry("vente-lecteur-0001", branch.id)
+    assert client.post("/api/v1/outbox/journal/", entry, format="json").status_code == status.HTTP_403_FORBIDDEN
+
+    admin = login(super_admin, branch)
+    created = admin.post("/api/v1/outbox/journal/", entry, format="json")
+    assert created.status_code == 201, created.content
+    assert client.delete("/api/v1/outbox/journal/vente-lecteur-0001/").status_code == status.HTTP_403_FORBIDDEN
+
+    # Un caissier (SALE_CREATE + SALE_VIEW) lit, dépose et peut retirer une écriture de sa branche.
+    cashier_user = _custom_role_user(
+        company, branch, "caissier-journal", [pc.SALE_CREATE, pc.SALE_VIEW], "caisse-j@soleil.ci"
+    )
+    cashier = login(cashier_user, branch)
+    assert cashier.get("/api/v1/outbox/journal/").status_code == status.HTTP_200_OK
+    assert cashier.post(
+        "/api/v1/outbox/journal/", _journal_entry("vente-caissier-0100", branch.id), format="json"
+    ).status_code == 201
+    assert cashier.delete("/api/v1/outbox/journal/vente-caissier-0100/").status_code == 204
+
+
+def test_le_journal_plafonne_le_nombre_d_ecritures_et_les_octets(
+    login, super_admin, branch, tmp_path, monkeypatch
+):
+    from core import journal
+
+    monkeypatch.setenv("NETPHARMA_DATA_DIR", str(tmp_path))
+    monkeypatch.setattr(journal, "MAX_ENTRIES", 2)
+    client = login(super_admin, branch)
+
+    first = _journal_entry("vente-quota-0001", branch.id)
+    second = _journal_entry("vente-quota-0002", branch.id)
+    assert client.post("/api/v1/outbox/journal/", first, format="json").status_code == 201
+    assert client.post("/api/v1/outbox/journal/", second, format="json").status_code == 201
+    full = client.post("/api/v1/outbox/journal/", _journal_entry("vente-quota-0003", branch.id), format="json")
+    assert full.status_code == 400
+    assert "plein" in full.data["detail"]
+    # Réécrire une clé déjà connue (même branche) reste permis : c'est une mise à jour, pas une entrée.
+    assert client.post("/api/v1/outbox/journal/", first, format="json").status_code == 201
+
+    monkeypatch.setattr(journal, "MAX_TOTAL_BYTES", 10)
+    oversized = client.post("/api/v1/outbox/journal/", _journal_entry("vente-quota-0004", branch.id), format="json")
+    assert oversized.status_code == 400
+    assert "plein" in oversized.data["detail"]
+    assert journal.pending_count() == 2
 
 
 def test_les_sauvegardes_exigent_la_permission_dediee(login, company, branch, super_admin, tmp_path, monkeypatch):

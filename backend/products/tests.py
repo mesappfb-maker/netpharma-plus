@@ -34,8 +34,8 @@ def create_payload(company, category, vat, currency, **overrides):
     return data
 
 
-def test_une_variante_par_defaut_est_creee_a_la_creation(login, manager, branch, company, category, vat, currency):
-    client = login(manager, branch)
+def test_une_variante_par_defaut_est_creee_a_la_creation(login, super_admin, branch, company, category, vat, currency):
+    client = login(super_admin, branch)
     response = client.post("/api/v1/products/", create_payload(company, category, vat, currency), format="json")
     assert response.status_code == status.HTTP_201_CREATED, response.data
     product = Product.objects.get(pk=response.data["id"])
@@ -648,4 +648,67 @@ def test_l_historique_du_produit_retrace_arrivees_ventes_lots_et_mouvements(logi
 
     invalid = client.get(f"/api/v1/products/{product.id}/history/?date_from=hier")
     assert invalid.status_code == 400 or invalid.status_code == 422
+
+
+def _extra_variants(product, count, prefix="SEL"):
+    return [
+        ProductVariant.objects.create(
+            product=product,
+            company=product.company,
+            name=f"Format {index}",
+            sku=f"{prefix}-{index:03d}",
+            price=Decimal("600"),
+            cost=Decimal("420"),
+            currency=product.currency,
+        )
+        for index in range(count)
+    ]
+
+
+def test_le_selecteur_de_variantes_ne_renvoie_qu_une_page_de_huit_resultats(
+    login, manager, branch, product
+):
+    """Le selecteur des entrees demande page_size=8 : le serveur ne renvoie que huit lignes."""
+    _extra_variants(product, 11)
+    client = login(manager, branch)
+    response = client.get(
+        "/api/v1/variants/",
+        {"status": "active", "ordering": "sku", "search": "SEL-", "page_size": 8},
+    )
+    assert response.status_code == 200, response.data
+    assert response.data["count"] == 11
+    assert response.data["next"] is not None
+    assert [row["sku"] for row in response.data["results"]] == [f"SEL-{index:03d}" for index in range(8)]
+
+
+def test_la_liste_des_variantes_ne_fait_pas_une_requete_par_ligne(
+    login, manager, branch, product, variant, stocked
+):
+    """Charger huit variantes avec leur stock garde un nombre de requetes constant."""
+    client = login(manager, branch)
+    first = client.get("/api/v1/variants/?page_size=8")
+    assert first.status_code == 200
+    with CaptureQueriesContext(connection) as small:
+        response = client.get("/api/v1/variants/?page_size=8")
+    assert len(response.data["results"]) == 1
+    assert response.data["results"][0]["stock"] == "100.000"
+
+    extras = _extra_variants(product, 12)
+    Stock.objects.bulk_create(
+        [
+            Stock(company=branch.company, branch=branch, variant=extra, quantity=Decimal(index + 1))
+            for index, extra in enumerate(extras)
+        ]
+    )
+    with CaptureQueriesContext(connection) as large:
+        response = client.get("/api/v1/variants/?page_size=8")
+    assert response.status_code == 200
+    assert len(response.data["results"]) == 8
+    assert response.data["count"] == 13
+    assert len(large) == len(small), [query["sql"] for query in large.captured_queries]
+    rows = {row["sku"]: row for row in response.data["results"]}
+    assert rows["SEL-000"]["stock"] == "1.000"
+    assert rows["SEL-000"]["total_stock"] == "1.000"
+    assert rows["SEL-006"]["stock"] == "7.000"
+    assert rows["SEL-006"]["total_stock"] == "7.000"
 

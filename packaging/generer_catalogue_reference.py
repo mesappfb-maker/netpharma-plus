@@ -1,4 +1,4 @@
-"""Génère le catalogue de référence NetPharma+ 1.1.0 depuis le dictionnaire enrichi.
+"""Génère le catalogue de référence NetPharma+ 1.1.1 depuis le dictionnaire enrichi.
 
 Le catalogue livré est dédoublonné : deux lignes dont le nom normalisé est identique et dont
 dosage / forme / conditionnement sont compatibles (égaux ou l'un des deux vide) sont fusionnées.
@@ -29,8 +29,8 @@ DEFAULT_SOURCE = Path(
 )
 BUNDLE_PATH = ROOT / "backend" / "products" / "data" / "catalogue_reference.json.gz"
 DELIVERY_XLSX = (
-    ROOT / "livraison" / "NetPharmaPlus-1.1.0" / "catalogue-reference"
-    / "Catalogue-reference-NetPharmaPlus-1.1.0.xlsx"
+    ROOT / "livraison" / "NetPharmaPlus-1.1.1" / "catalogue-reference"
+    / "Catalogue-reference-NetPharmaPlus-1.1.1.xlsx"
 )
 
 NON_ALNUM = re.compile(r"[^A-Z0-9]+")
@@ -91,6 +91,76 @@ def compatible(a: dict, b: dict) -> bool:
     return True
 
 
+# Certaines lignes source portent le conditionnement en préfixe et le nom réel entre parenthèses
+# (« 1 gélule (Fluconazole 150 mg) ») ; leur DCI recopiait le préfixe (« élule »). On rétablit
+# la DCI, le dosage, la forme et le conditionnement à partir du nom entre parenthèses.
+PAREN_NAME = re.compile(r"^([^()]+?)\s*\(([^()]+)\)\s*$")
+PACKAGING_PREFIX = re.compile(
+    r"^(?:(?:BOITE|FLACON|TUBE|POT|SACHET|AMPOULE|STYLO|BOUTEILLE)\s*(?:DE\s+)?)?"
+    r"(?:\d+\s*(?:X\s*\d+\s*)?)?"
+    r"(?:(?:CP|COMPRIMES?|GELULES?|SACHETS?|AMP(?:OULES?)?|OVULES?|CAPSULES?|SUPPOSITOIRES?|PAIRES?|UNITES?)\s*\.?)?$"
+)
+PACKAGING_ANCHOR = re.compile(r"[0-9]|BOITE|FLACON|TUBE|POT|SACHET|AMPOULE|STYLO|BOUTEILLE")
+INNER_DOSAGE = re.compile(
+    r"\d+(?:[.,]\d+)?(?:\s*/\s*\d+(?:[.,]\d+)?)?\s*"
+    r"(?:%|mg\s*/\s*ml|mg|mcg|µg|ug|kg|g|ml|l|ui|meq|mmol)(?![A-Za-zÀ-ÿ])",
+    re.IGNORECASE,
+)
+TRAILING_FORM = re.compile(
+    r"(?:[\s/]+)(?:CP|COMPRIM[ÉE]S?|G[ÉE]LULES?|CAPSULES?|OVULES?|SUPPOSITOIRES?|SACHETS?|"
+    r"AMP(?:OULES?)?|INJECTABLES?|EFFERVESCENTS?|EFFERVESCENTES?|DISPERSIBLES?|ADULTE|ENFANT|"
+    r"GYN[ÉE]COLOGIQUES?|VAGINAL(?:ES)?|UNIDOSES?|YEUX|NEZ|BUVABLES?|P[ÉE]DIATRIQUES?|SIROP|"
+    r"SUSPENSION|SOLUTION|POMMADE|CR[ÈE]ME)\s*\.?\s*$",
+    re.IGNORECASE,
+)
+NON_DCI_STARTS = ("COMPRESSE", "GANT", "GLUCOMETRE", "PRESERVATIF")
+
+
+def repair_packaging_row(name: str) -> dict | None:
+    match = PAREN_NAME.match(clean(name))
+    if not match:
+        return None
+    prefix, inner = clean(match.group(1)), clean(match.group(2))
+    prefix_key = norm_key(prefix)
+    if not prefix_key or not PACKAGING_PREFIX.match(prefix_key) or not PACKAGING_ANCHOR.search(prefix_key):
+        return None
+
+    dosage_match = INNER_DOSAGE.search(inner)
+    dosage = clean(dosage_match.group(0)) if dosage_match else ""
+    head = inner[: dosage_match.start()] if dosage_match else inner
+    head = head.strip(" -/,")
+    while True:
+        shortened = TRAILING_FORM.sub("", head).strip(" -/,")
+        if shortened == head:
+            break
+        head = shortened
+    dci = "" if norm_key(head).startswith(NON_DCI_STARTS) else head
+
+    form_full = ""
+    if re.search(r"\b(CP|COMPRIM[ÉE]S?)\b", prefix_key):
+        form_full = "Comprimé"
+    elif "GELULE" in prefix_key:
+        form_full = "Gélule"
+    elif "OVULE" in prefix_key:
+        form_full = "Ovule"
+    elif "AMP" in prefix_key:
+        form_full = "Injectable"
+    elif re.search(r"\bOVULES?\b", inner, re.IGNORECASE):
+        form_full = "Ovule"
+    elif re.search(r"\bCOMPRIM[ÉE]S?\b", inner, re.IGNORECASE):
+        form_full = "Comprimé"
+    elif re.search(r"\bG[ÉE]LULES?\b", inner, re.IGNORECASE):
+        form_full = "Gélule"
+    elif re.search(r"\bINJECTABLES?\b", inner, re.IGNORECASE):
+        form_full = "Injectable"
+    elif re.search(r"\bEFFERVESCENTS?\b", inner, re.IGNORECASE):
+        form_full = "Comprimé effervescent"
+
+    packaging = clean(prefix).lower()
+    packaging = packaging[:1].upper() + packaging[1:]
+    return {"dci": dci, "dosage": dosage, "form_full": form_full, "packaging": packaging}
+
+
 def build_catalog(source: dict) -> dict:
     raw_rows = source.get("produits") or []
     groups: dict[str, list[dict]] = defaultdict(list)
@@ -146,6 +216,16 @@ def build_catalog(source: dict) -> dict:
     for index, cluster in enumerate(clusters, start=1):
         row = cluster["canonical"]
         source_data = row.get("source") or {}
+        dci = clean(row.get("dci"))
+        dosage = clean(row.get("dosage"))
+        form_full = clean(row.get("forme"))
+        packaging = clean(row.get("conditionnement"))
+        repaired = repair_packaging_row(clean(row.get("name")))
+        if repaired is not None:
+            dci = repaired["dci"]
+            dosage = repaired["dosage"]
+            form_full = form_full or repaired["form_full"]
+            packaging = packaging or repaired["packaging"]
         products.append(
             {
                 "id": f"REF-{index:05d}",
@@ -156,12 +236,12 @@ def build_catalog(source: dict) -> dict:
                 "alternate_barcodes": cluster["barcodes"],
                 "sale_mode": clean(row.get("saleMode")) or "detail",
                 "package_size": int(row.get("packageSize") or 0) or None,
-                "dci": clean(row.get("dci")),
-                "dosage": clean(row.get("dosage")),
-                "form": abbreviate_form(clean(row.get("forme"))),
-                "form_full": clean(row.get("forme")),
+                "dci": dci,
+                "dosage": dosage,
+                "form": abbreviate_form(form_full),
+                "form_full": form_full,
                 "brand": clean(row.get("marque")),
-                "packaging": clean(row.get("conditionnement")),
+                "packaging": packaging,
                 "verification": "verifie" if row.get("verification") == "verifie" else "a-confirmer",
                 "source": {
                     "doc": clean(source_data.get("doc")),
@@ -178,7 +258,7 @@ def build_catalog(source: dict) -> dict:
     category_counts = Counter(item["category"] for item in products)
     meta = {
         "title": "Catalogue de référence NetPharma+",
-        "version": "1.1.0",
+        "version": "1.1.1",
         "source_application": source.get("application") or "PharmaCaisse POS",
         "source_package": source.get("package") or "",
         "source_rows": len(raw_rows),
@@ -288,7 +368,7 @@ def write_xlsx(catalog: dict, path: Path) -> None:
     notes = workbook.create_sheet("Lisez-moi")
     meta = catalog["meta"]
     lines = [
-        ["Catalogue de référence NetPharma+ — version 1.1.0"],
+        ["Catalogue de référence NetPharma+ — version 1.1.1"],
         ["Source", meta["source_application"]],
         ["Lignes source", meta["source_rows"]],
         ["Références livrées (doublons fusionnés)", meta["total"]],

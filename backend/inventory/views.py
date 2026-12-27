@@ -130,7 +130,11 @@ class StockViewSet(BranchResolveMixin, ScopedQuerysetMixin, viewsets.ReadOnlyMod
         branch = None
         if request.query_params.get("branch"):
             branch = self.branch_or_fail(request.query_params["branch"])
-        return Response(services.valuation(branch=branch))
+        if branch is not None:
+            return Response(services.valuation(branch=branch))
+        if request.user.is_super_admin:
+            return Response(services.valuation())
+        return Response(services.valuation(branch_ids=get_allowed_branch_ids(request.user)))
 
     @action(detail=False, methods=["post"], required_permissions=pc.STOCK_ADJUST)
     def adjust(self, request):
@@ -148,39 +152,42 @@ class StockViewSet(BranchResolveMixin, ScopedQuerysetMixin, viewsets.ReadOnlyMod
 
         allow_negative = request.user.has_permission_code(pc.STOCK_OUT_OF_STOCK_SALE)
         applied, errors = [], []
-        for item in items:
-            branch = self.branch_or_fail(item.get("branch") or default_branch_id)
-            variant = self.variant_for(item["variant"], branch)
-            previous = Stock.objects.filter(branch=branch, variant=variant).first()
-            before_quantity = previous.quantity if previous is not None else Decimal("0")
-            try:
-                movement = self._apply(item, branch, variant, request, allow_negative)
-            except services.DuplicateMovement as exc:
-                errors.append({"variant": variant.sku, "message": "Mouvement déjà synchronisé."})
-                applied.append(_row(exc.movement))
-                continue
-            except (BusinessRuleViolation, InsufficientPermissions, ValueError) as exc:
-                errors.append({"variant": variant.sku, "message": str(exc)})
-                continue
-            applied.append(_row(movement))
-            record_audit(
-                request=request,
-                action="stock_adjustment",
-                company=branch.company,
-                branch=branch,
-                model_name="Stock",
-                object_id=getattr(movement, "id", None),
-                reason=item["reason"],
-                changes={
-                    "mode": item["mode"],
-                    "delta": str(getattr(movement, "quantity", "")),
-                    "quantity": {
-                        "before": str(before_quantity.quantize(Decimal("0.001"))),
-                        "after": str(Decimal(movement.balance_after).quantize(Decimal("0.001"))),
-                    },
-                    "variant": variant.sku,
-                },
-            )
+        with transaction.atomic():
+            for item in items:
+                branch = self.branch_or_fail(item.get("branch") or default_branch_id)
+                variant = self.variant_for(item["variant"], branch)
+                previous = Stock.objects.filter(branch=branch, variant=variant).first()
+                before_quantity = previous.quantity if previous is not None else Decimal("0")
+                try:
+                    with transaction.atomic():
+                        movement = self._apply(item, branch, variant, request, allow_negative)
+                        if not isinstance(movement, _NoMovement):
+                            record_audit(
+                                request=request,
+                                action="stock_adjustment",
+                                company=branch.company,
+                                branch=branch,
+                                model_name="Stock",
+                                object_id=getattr(movement, "id", None),
+                                reason=item["reason"],
+                                changes={
+                                    "mode": item["mode"],
+                                    "delta": str(getattr(movement, "quantity", "")),
+                                    "quantity": {
+                                        "before": str(before_quantity.quantize(Decimal("0.001"))),
+                                        "after": str(Decimal(movement.balance_after).quantize(Decimal("0.001"))),
+                                    },
+                                    "variant": variant.sku,
+                                },
+                            )
+                except services.DuplicateMovement as exc:
+                    errors.append({"variant": variant.sku, "message": "Mouvement déjà synchronisé."})
+                    applied.append(_row(exc.movement))
+                    continue
+                except (BusinessRuleViolation, InsufficientPermissions, ValueError) as exc:
+                    errors.append({"variant": variant.sku, "message": str(exc)})
+                    continue
+                applied.append(_row(movement))
         if not applied and errors:
             return Response(
                 {"error": {"code": "business_rule", "message": "Aucun ajustement appliqué.", "details": errors}},
@@ -191,7 +198,12 @@ class StockViewSet(BranchResolveMixin, ScopedQuerysetMixin, viewsets.ReadOnlyMod
     def _apply(self, item, branch, variant, request, allow_negative):
         if item["mode"] == "set":
             movement = services.set_stock(
-                branch, variant, item["quantity"], reason=item["reason"], created_by=request.user
+                branch,
+                variant,
+                item["quantity"],
+                reason=item["reason"],
+                created_by=request.user,
+                idempotency_key=(item.get("idempotency_key") or None),
             )
             if movement is None:
                 stock = Stock.objects.filter(branch=branch, variant=variant).first()
@@ -514,17 +526,19 @@ class StockInitialView(BranchResolveMixin, APIView):
             raise BusinessRuleViolation(
                 "Un stock existe déjà pour cette variante: utilisez un ajustement plutôt qu'un stock initial."
             )
-        movement = services.initial_stock(
-            branch, variant, data["quantity"], created_by=request.user, reason=data["reason"]
-        )
-        record_audit(
-            request=request,
-            action="stock_adjustment",
-            company=branch.company,
-            branch=branch,
-            model_name="Stock",
-            object_id=movement.id,
-            reason="Stock initial",
-            changes={"quantity": str(movement.quantity)},
-        )
-        return Response(StockMovementSerializer(movement).data, status=status.HTTP_201_CREATED)
+        with transaction.atomic():
+            movement = services.initial_stock(
+                branch, variant, data["quantity"], created_by=request.user, reason=data["reason"]
+            )
+            record_audit(
+                request=request,
+                action="stock_adjustment",
+                company=branch.company,
+                branch=branch,
+                model_name="Stock",
+                object_id=movement.id,
+                reason="Stock initial",
+                changes={"quantity": str(movement.quantity)},
+            )
+            payload = StockMovementSerializer(movement, context={"request": request}).data
+        return Response(payload, status=status.HTTP_201_CREATED)

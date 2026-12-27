@@ -22,7 +22,7 @@ from django.db.models import Count, Max, Q
 
 from audit.services import record_audit
 from products.models import Category, Product, ProductVariant
-from products.presentations import abbreviate_form
+from products.presentations import abbreviate_form, default_pharmacy_unit
 from products.services import ensure_default_variant
 
 DATA_FILE = "catalogue_reference.json.gz"
@@ -266,6 +266,23 @@ def serialize_item(item: dict, index: ExistingIndex) -> dict:
     }
 
 
+CATALOG_LETTERS = tuple("ABCDEFGHIJKLMNOPQRSTUVWXYZ") + ("#",)
+VALID_CATALOG_LETTERS = frozenset(CATALOG_LETTERS)
+
+
+def catalog_letter_key(item: dict) -> str:
+    initial = (normalize_text(item.get("name"))[:1] or "#")
+    return initial if initial in VALID_CATALOG_LETTERS and initial != "#" else "#"
+
+
+def catalog_sort_key(item: dict):
+    return (
+        normalize_text(item.get("name")),
+        normalize_text(item.get("dosage")),
+        int(item.get("n") or 0),
+    )
+
+
 def _search_blob(item: dict) -> str:
     source = item.get("source") or {}
     parts = [
@@ -286,6 +303,8 @@ def filter_catalog(
     source_doc: str = "",
     imported: str = "",
     has_amm: bool = False,
+    letter: str = "",
+    sort: str = "",
     index: ExistingIndex | None = None,
 ) -> list[dict]:
     rows = list(items if items is not None else catalog_products())
@@ -305,6 +324,13 @@ def filter_catalog(
             rows = [item for item in rows if index.match(item) is not None]
         elif imported == "no":
             rows = [item for item in rows if index.match(item) is None]
+    if letter:
+        wanted_letter = letter.strip().upper()
+        rows = [item for item in rows if catalog_letter_key(item) == wanted_letter]
+    if sort == "name":
+        rows.sort(key=catalog_sort_key)
+    elif sort == "-name":
+        rows.sort(key=catalog_sort_key, reverse=True)
     return rows
 
 
@@ -341,6 +367,7 @@ def import_reference_catalog(
     source_doc: str = "",
     imported: str = "",
     has_amm: bool = False,
+    letter: str = "",
     dry_run: bool = True,
     request=None,
 ) -> dict:
@@ -362,6 +389,7 @@ def import_reference_catalog(
             source_doc=source_doc,
             imported=imported,
             has_amm=has_amm,
+            letter=letter,
             index=index,
         )
     else:
@@ -519,7 +547,7 @@ def import_reference_catalog(
                 description="",
                 brand=(item.get("brand") or "")[:80],
                 type=Product.Type.BATCH,
-                base_unit="unit",
+                base_unit=default_pharmacy_unit(item.get("form"), item.get("packaging")),
                 track_stock=True,
                 has_lots=True,
                 has_expiry=True,

@@ -1,12 +1,12 @@
-# Installation chez un client — NetPharma+ 1.1.0
+# Installation chez un client — NetPharma+ 1.1.1
 
-Un seul fichier à apporter sur place : **`NetPharmaPlus-Setup-1.1.0.exe`**. Il contient la
+Un seul fichier à apporter sur place : **`NetPharmaPlus-Setup-1.1.1.exe`**. Il contient la
 caisse, le serveur local, la base de données et le moteur d'affichage Microsoft WebView2. Rien
 d'autre n'est nécessaire : ni Python, ni Node, ni terminal, ni connexion Internet.
 
 | Programme | Qui l'installe | Rôle |
 | --- | --- | --- |
-| `NetPharmaPlus-Setup-1.1.0.exe` | Chaque poste de caisse | Caisse + gestion + serveur local |
+| `NetPharmaPlus-Setup-1.1.1.exe` | Chaque poste de caisse | Caisse + gestion + serveur local |
 | `Keygen NetPharma+` | Vous uniquement | Créer les clés de licence — **ne jamais le laisser chez un client** |
 
 Aucune donnée de démonstration n'est livrée : la base du client naît vide, avec son établissement.
@@ -23,7 +23,7 @@ Aucune donnée de démonstration n'est livrée : la base du client naît vide, a
 
 ## 2 · Installation (5 minutes)
 
-1. Copier `NetPharmaPlus-Setup-1.1.0.exe` sur la clé USB, double-cliquer dessus.
+1. Copier `NetPharmaPlus-Setup-1.1.1.exe` sur la clé USB, double-cliquer dessus.
    Windows SmartScreen peut afficher « l'éditeur est inconnu » : le programme n'est pas
    signé numériquement. Cliquer sur **Plus d'informations → Exécuter quand même**.
 2. Laisser le dossier proposé (`…\AppData\Local\Programs\NetPharmaPlus`) et poursuivre.
@@ -52,7 +52,7 @@ quotidiennes et la clé secrète vivent dans `C:\ProgramData\NetPharmaPlus`, hor
 - Les nouvelles tables et colonnes se créent au premier démarrage du serveur, avec une sauvegarde
   automatique de la base avant migration.
 - Après mise à jour : vérifier **Paramètres → Système**, où l'écran affiche la version attendue
-  (« 1.1.0 »).
+  (« 1.1.1 »).
 
 ## 3 · Assistant « Première configuration »
 
@@ -80,7 +80,7 @@ référence**. Aucun prix ni contenu clinique n’y sont inventés : les produit
    reconnus par référence, code-barres ou nom normalisé (avec contrôle du dosage, de la forme et du
    conditionnement) et ne sont jamais dupliqués ; les prix déjà saisis ne sont pas écrasés.
 4. Renseigner les prix avant la première vente. La feuille Excel
-   `Catalogue-reference-NetPharmaPlus-1.1.0.xlsx` livrée à côté de l’installeur reprend le même
+   `Catalogue-reference-NetPharmaPlus-1.1.1.xlsx` livrée à côté de l’installeur reprend le même
    référentiel pour consultation.
 
 Sur la fiche d’un produit, l’onglet **Documents** permet d’ajouter une notice, une AMM, un
@@ -222,7 +222,7 @@ mises à jour. Le dépôt de distribution est `mesappfb-maker/netpharma-plus`. P
 Vérification côté client (facultative mais recommandée sous PowerShell) :
 
 ```powershell
-Get-FileHash .\NetPharmaPlus-Setup-1.1.0.exe -Algorithm SHA256
+Get-FileHash .\NetPharmaPlus-Setup-1.1.1.exe -Algorithm SHA256
 # Comparer avec la valeur du fichier .sha256 joint
 ```
 
@@ -247,8 +247,8 @@ Format du manifeste :
 
 ```json
 {
-  "version": "1.1.0",
-  "installer_url": "https://exemple.tld/NetPharmaPlus-Setup-1.1.0.exe",
+  "version": "1.1.1",
+  "installer_url": "https://exemple.tld/NetPharmaPlus-Setup-1.1.1.exe",
   "sha256": "<empreinte SHA-256 64 caractères du .exe>",
   "size": 261332512,
   "notes": "Ce qui change dans cette version, en quelques lignes."
@@ -332,7 +332,7 @@ d'audit (`app_update`). Sans source réglée, le bouton MAJ renvoie vers ce rég
 - [ ] Rapports → Rapport mensuel : les boutons **PDF** et **Excel** téléchargent une pièce qui porte
   le même total que l'écran, et l'impression du rapport de séance n'est pas une page blanche.
 
-## 11 · À valider manuellement sur site (accès distant et version 1.1.0)
+## 11 · À valider manuellement sur site (accès distant et version 1.1.1)
 
 Ces gestes dépendent d'un compte tiers ou d'une publication et ne peuvent pas être validés sur le
 poste de construction :
@@ -345,8 +345,8 @@ poste de construction :
   **Désactiver l'accès distant** (l'adresse HTTPS doit alors être fermée, tracée à l'audit).
 - [ ] **Réseau boutique** : depuis un autre appareil du même Wi-Fi, ouvrir l'adresse LAN et son QR ;
   ne jamais exposer le port 8000 sur Internet ni publier SQLite.
-- [ ] **Mise à jour 1.1.0** : publier le manifeste HTTPS (GitHub Releases ou autre hébergement HTTPS)
-  avec l'installeur 1.1.0, son SHA-256 et sa taille ; régler l'adresse dans **Mise à jour de
+- [ ] **Mise à jour 1.1.1** : publier le manifeste HTTPS (GitHub Releases ou autre hébergement HTTPS)
+  avec l'installeur 1.1.1, son SHA-256 et sa taille ; régler l'adresse dans **Mise à jour de
   l'application**, cliquer sur **MAJ** dans Pilotage, vérifier la progression jusqu'à 100 %, le
   redémarrage silencieux, `updates\apply.log`, puis l'intégrité de `C:\ProgramData\NetPharmaPlus`
   (base, médias, sauvegardes, clé secrète inchangés).

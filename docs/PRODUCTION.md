@@ -3,8 +3,8 @@
 Mode opératoire complet pour mettre NetPharma+ en service. Trois chantiers,
 dans cet ordre : **le serveur**, **l'installateur `.exe`**, **les licences client**.
 
-> **Deux livraisons, pas une.** Ce qui est livré aujourd'hui (1.1.0) est le **paquet local** :
-> `NetPharmaPlus-Setup-1.1.0.exe` contient la caisse **et** le serveur congelé, la base SQLite
+> **Deux livraisons, pas une.** Ce qui est livré aujourd'hui (1.1.1) est le **paquet local** :
+> `NetPharmaPlus-Setup-1.1.1.exe` contient la caisse **et** le serveur congelé, la base SQLite
 > reste dans `C:\ProgramData\NetPharmaPlus` sur le poste qui la porte. Rien, dans ce mode, ne
 > dépend d'un hébergement Internet — c'est délibéré : une caisse ne doit pas s'arrêter parce qu'un
 > louage tombe. Le §1 à §3 (VPS, Docker, PostgreSQL) décrivent l'étape **d'après**, quand les
@@ -181,8 +181,8 @@ documentation, puis le moteur d'affichage `packaging\webview2\MicrosoftEdgeWebVi
 si présent — sinon l'installeur **prévient** au lieu de télécharger. Sortie :
 
 ```
-livraison\NetPharmaPlus-1.1.0\NetPharmaPlus-Setup-1.1.0.exe
-livraison\NetPharmaPlus-1.1.0\INSTALLEUR-SHA256.txt
+livraison\NetPharmaPlus-1.1.1\NetPharmaPlus-Setup-1.1.1.exe
+livraison\NetPharmaPlus-1.1.1\INSTALLEUR-SHA256.txt
 ```
 
 Aucune URL d'API n'est compilée dans ce paquet : la caisse découvre son serveur local, son port et
@@ -207,7 +207,7 @@ construit avec le même script en remplaçant la base cible :
    "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://pos.soleil.ci; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://pos.soleil.ci; manifest-src 'self'"
    ```
 
-   Et incrémenter `"version"` à chaque livraison (ex. `"1.1.0"`).
+   Et incrémenter `"version"` à chaque livraison (ex. `"1.1.1"`).
 
 ```bash
 cd frontend
@@ -288,6 +288,38 @@ l'installation par-dessus conserve l'activation (même empreinte), le compte et 
 Déployer le soir ou entre deux services, **jamais pendant une coupure** — un poste qui a des
 ventes en file doit les voir partir avant qu'on le redémarre.
 
+### Rotation de la clé de signature des mises à jour
+
+Le manifeste de MAJ est signé en RSA-3072 (PKCS#1 v1.5 / SHA-256) avec la clé privée de
+l'éditeur (`~/.netpharma/update-signing-key.pem`, ou `NETPHARMA_UPDATE_SIGNING_KEY` /
+`--private-key` pour `packaging/publier-release.py`). Chaque poste embarque **une seule** clé
+publique dans `backend/core/update_signing.py` : la rotation se fait donc par palier, jamais en
+changeant la clé privée d'un coup.
+
+1. **Préparer la nouvelle clé** hors du dépôt et des postes clients (RSA 3072 bits, clé privée
+   PKCS#1 protégée et sauvegardée séparément — sa perte empêche toute MAJ future). Extraire la
+   clé publique au format PEM `SubjectPublicKeyInfo`.
+2. **Version de transition T** : remplacer `UPDATE_PUBLIC_KEY_PEM` par la nouvelle clé publique,
+   incrémenter la version et construire l'installeur T. Publier le manifeste de T
+   **signé avec l'ancienne clé privée** : les postes existants (qui connaissent encore l'ancienne
+   clé) acceptent T et installent le nouveau binaire, lequel embarque désormais la nouvelle clé.
+3. **Vérifier T** sur un poste de test puis déployer T sur le parc **avant** toute publication
+   suivante. Tant que des postes restent en T-1, ils refuseront un manifeste signé avec la
+   nouvelle clé : conserver T comme dernière version publiée (ou leur installer T manuellement
+   depuis la clé USB) avant de basculer.
+4. **Basculer la signature** : à partir de T+1, signer les manifestes avec la **nouvelle** clé
+   privée. Le script `publier-release.py` continue de lire la clé privée par défaut ; mettre à
+   jour le fichier ou la variable `NETPHARMA_UPDATE_SIGNING_KEY` sur le poste de publication.
+5. **Retirer l'ancienne clé** une fois le parc passé sur T (ne plus l'utiliser pour signer et
+   l'archiver hors ligne si nécessaire).
+
+**En cas de compromission de la clé privée** : la rotation d'urgence suit les mêmes étapes, mais
+la version de transition T (signée avec la clé compromise) doit être remise **physiquement** sur
+les postes (clé USB / installation directe) sans passer par le canal de MAJ automatique ; une
+fois T installée, les manifestes suivants signés avec la nouvelle clé sont les seuls acceptés.
+Les postes non encore passés sur T restent vulnérables à un manifeste forgé avec l'ancienne clé :
+les traiter en priorité.
+
 ## 8. Conformité à la spécification
 
 | Exigence | Mise en œuvre | Où |
@@ -310,7 +342,7 @@ ventes en file doit les voir partir avant qu'on le redémarre.
 ## 9. Ce qui reste manuel (assumé)
 
 - **Signature du `.exe`** : certificat à acheter avant diffusion large (SmartScreen). Le livrable
-  1.1.0 est volontairement distribué non signé, avec l'empreinte SHA-256 jointe
+  1.1.1 est volontairement distribué non signé, avec l'empreinte SHA-256 jointe
   (`INSTALLEUR-SHA256.txt`) pour que le client puisse contrôler le fichier reçu.
 - **Sauvegarde sur serveur loué** : cron (§3) ; la tâche Celery `beat` est prévue mais pas écrite.
   Le mode local, lui, sauvegarde seul au démarrage.

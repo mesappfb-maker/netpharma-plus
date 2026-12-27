@@ -46,7 +46,7 @@ const STATUS_LABELS: Record<string, string> = {
 function InvoiceLines({ payload }: { payload: InvoicePayload }) {
   const showTax = payload.tax_enabled !== false
   return (
-    <table className="w-full border-collapse text-[11px]">
+    <table className="no-list-zoom w-full border-collapse text-[11px]">
       <thead>
         <tr className="border-b border-slate-900 text-left">
           <th className="pb-2 pr-2 text-[9px] font-semibold uppercase tracking-[0.1em] text-slate-500">Désignation</th>
@@ -184,7 +184,7 @@ export function InvoiceDocument({ payload }: { payload: InvoicePayload }) {
         <div>
           <p className="text-[9px] font-semibold uppercase tracking-[0.14em] text-slate-400">Paiements</p>
           <div className="mt-1.5 space-y-1">
-            {payload.payments.map((payment, index) => (
+            {payload.payments.filter((payment) => payment.method !== 'credit').map((payment, index) => (
               <div key={index} className="flex items-center justify-between gap-4">
                 <span className="text-slate-600">
                   {PAYMENT_LABELS[payment.method] ?? payment.method}
@@ -327,7 +327,7 @@ function InvoiceTicket({ payload, width }: { payload: InvoicePayload; width: str
       </div>
 
       <div className="mt-2 space-y-0.5 text-[10px]">
-        {payload.payments.map((payment, index) => {
+        {payload.payments.filter((payment) => payment.method !== 'credit').map((payment, index) => {
           const foreign =
             payment.currency && payload.currency && payment.currency !== payload.currency && num(payment.amount_original ?? '0') > 0
           return (

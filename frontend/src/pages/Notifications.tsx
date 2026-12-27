@@ -23,6 +23,7 @@ import type { Column } from '../components/ui'
 import { useApp } from '../components/AppShell'
 import { apiFailure } from '../api/client'
 import { notifications } from '../api/resources'
+import { session } from '../api/session'
 import type { NotificationInput, NotificationItem, NotificationLevel } from '../api/types'
 import { useAsync, useMutation } from '../api/useAsync'
 import { dateTimeLabel } from '../lib/format'
@@ -61,9 +62,11 @@ export default function Notifications() {
   const { branch, can } = useApp()
   const canManage = can('notification.manage')
   const [tick, setTick] = useState(0)
+  const [now, setNow] = useState(() => Date.now())
   const view = useAsync(
     () => notifications.list(canManage ? { all: '1' } : {}),
     [branch?.id, canManage, tick],
+    session.isAuthenticated,
   )
   const [formOpen, setFormOpen] = useState(false)
   const [editing, setEditing] = useState<NotificationItem | null>(null)
@@ -73,10 +76,16 @@ export default function Notifications() {
   useEffect(
     () =>
       onNotificationsChanged(() => {
+        setNow(Date.now())
         setTick((value) => value + 1)
       }),
     [],
   )
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000)
+    return () => window.clearInterval(timer)
+  }, [])
 
   const readM = useMutation(async (row: NotificationItem) => {
     try {
@@ -109,7 +118,6 @@ export default function Notifications() {
 
   const rows = view.data ?? []
   const unread = rows.filter((row) => !row.is_read).length
-  const now = Date.now()
 
   function openCreate() {
     setEditing(null)
@@ -266,7 +274,7 @@ export default function Notifications() {
         </p>
       )}
       {(readM.error || readAllM.error || toggleM.error || deleteM.error) && (
-        <p className="rounded-xl bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-800 dark:bg-rose-500/15 dark:text-rose-200">
+        <p className="whitespace-pre-line rounded-xl bg-rose-50 px-4 py-2.5 text-xs font-semibold text-rose-800 dark:bg-rose-500/15 dark:text-rose-200">
           {readM.error || readAllM.error || toggleM.error || deleteM.error}
         </p>
       )}
@@ -344,7 +352,8 @@ function NotificationFormModal({
   const [expiresAt, setExpiresAt] = useState(toLocalInput(notification?.expires_at ?? null))
   const [isActive, setIsActive] = useState(notification?.is_active ?? true)
 
-  const expiresOk = !expiresAt || new Date(expiresAt).getTime() > Date.now()
+  const [nowMs, setNowMs] = useState(() => Date.now())
+  const expiresOk = !expiresAt || new Date(expiresAt).getTime() > nowMs
   const canSubmit = title.trim().length > 0 && expiresOk
 
   const saveM = useMutation<void>(async () => {
@@ -390,7 +399,7 @@ function NotificationFormModal({
     >
       <div className="space-y-4">
         {saveM.error && (
-          <p className="rounded-xl bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800 dark:bg-rose-500/15 dark:text-rose-200">
+          <p className="whitespace-pre-line rounded-xl bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-800 dark:bg-rose-500/15 dark:text-rose-200">
             {saveM.error}
           </p>
         )}
@@ -433,7 +442,14 @@ function NotificationFormModal({
           error={expiresAt && !expiresOk ? 'L’expiration doit être dans le futur.' : undefined}
           hint="Facultatif : la notification disparaît d’elle-même à cette date."
         >
-          <Input type="datetime-local" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} />
+          <Input
+            type="datetime-local"
+            value={expiresAt}
+            onChange={(e) => {
+              setExpiresAt(e.target.value)
+              setNowMs(Date.now())
+            }}
+          />
         </Field>
         <div className="flex items-center justify-between gap-3">
           <div>

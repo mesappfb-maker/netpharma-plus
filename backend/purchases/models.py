@@ -9,6 +9,7 @@ from django.utils import timezone
 
 from core.base_models import ArchivableModel, TimeStampedModel
 from core.models import quantize_money
+from core.sequences import next_formatted
 
 phone_validator = RegexValidator(r"^\+?[0-9 ()\-\.]{6,20}$", "Numéro de téléphone invalide.")
 
@@ -225,23 +226,16 @@ class GoodsReceipt(TimeStampedModel):
 
     @classmethod
     def next_reference(cls, company_id):
-        """Suit la plus haute référence déjà posée pour l'entreprise, sous verrou de ligne.
-
-        Le préfixe porte l'identifiant de l'entreprise : deux boutiques posées sur le même serveur
-        ne peuvent pas produire le même numéro d'entrée.
-        """
+        """Référence d'entrée unique `ENT-00001-000001` attribuée par compteur atomique."""
         prefix = f"{cls.ENTRY_PREFIX}-{company_id:05d}-"
-        with transaction.atomic():
-            last = (
-                cls.objects.select_for_update()
-                .filter(reference__startswith=prefix)
-                .order_by("-reference")
-                .values_list("reference", flat=True)
-                .first()
-            )
-        # Les suites sont complétées à zéro : l'ordre alphabétique suit l'ordre numérique.
-        sequence = int(last.rsplit("-", 1)[1]) + 1 if last else 1
-        return f"{prefix}{sequence:06d}"
+        return next_formatted(
+            f"goods-receipt:{company_id}",
+            prefix,
+            6,
+            lambda: cls.objects.filter(reference__startswith=prefix).values_list(
+                "reference", flat=True
+            ),
+        )
 
 
 class GoodsReceiptLine(models.Model):

@@ -29,8 +29,8 @@ le moteur d'affichage sera embarqué.
 ## 2. Vérifier
 
 ```powershell
-Get-FileHash livraison\NetPharmaPlus-1.1.0\NetPharmaPlus-Setup-1.1.0.exe -Algorithm SHA256
-Get-Content  livraison\NetPharmaPlus-1.1.0\INSTALLEUR-SHA256.txt
+Get-FileHash livraison\NetPharmaPlus-1.1.1\NetPharmaPlus-Setup-1.1.1.exe -Algorithm SHA256
+Get-Content  livraison\NetPharmaPlus-1.1.1\INSTALLEUR-SHA256.txt
 ```
 
 Les deux empreintes doivent être identiques. Contrôler aussi que `packaging\staging` ne contient
@@ -41,7 +41,7 @@ aucun `*.db`, `secret.key`, `server.json`, `.env`, journal ou dossier `media` / 
 Sur un poste qui a déjà l'application et des données :
 
 ```powershell
-Start-Process .\NetPharmaPlus-Setup-1.1.0.exe -ArgumentList '/S' -Wait
+Start-Process .\NetPharmaPlus-Setup-1.1.1.exe -ArgumentList '/S' -Wait
 ```
 
 Le code de sortie doit être `0`. En mode `/S`, aucune boîte de dialogue n'apparaît : si
@@ -69,13 +69,20 @@ l'environnement de la commande (jamais dans un fichier du projet) :
 
 ```powershell
 $env:GITHUB_TOKEN = "<jeton personnel GitHub>"
-python packaging\publier-release.py --version 1.1.0 --notes "Ce qui change dans cette version."
+python packaging\publier-release.py --version 1.1.1 --notes "Ce qui change dans cette version."
 Remove-Item Env:GITHUB_TOKEN
 ```
 
 Le script vérifie l'installeur, calcule son SHA-256, écrit `livraison\NetPharmaPlus-<version>\manifest.json`,
 crée la release `v<version>` et y téléverse les trois fichiers. Une relance de la commande remplace
 proprement les actifs de la même version.
+
+**Clé de signature et rotation** : la clé privée RSA de signature reste hors du dépôt
+(`~/.netpharma/update-signing-key.pem`, `NETPHARMA_UPDATE_SIGNING_KEY` ou `--private-key`) et la
+clé publique est embarquée dans `backend/core/update_signing.py`. La procédure de rotation par
+version de transition (T signée avec l'ancienne clé et embarquant la nouvelle clé publique, puis
+signature des versions suivantes avec la nouvelle clé) est décrite dans
+`docs/PRODUCTION.md` §7 « Rotation de la clé de signature des mises à jour ».
 
 Dans l'application, l'adresse du manifeste se règle dans **Paramètres → Réseau & sauvegardes →
 Mise à jour de l'application** (ou variable `NETPHARMA_UPDATE_MANIFEST_URL`). Dès qu'une release

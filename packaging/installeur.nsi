@@ -91,6 +91,10 @@ ShowUninstDetails show
 !insertmacro MUI_LANGUAGE "French"
 
 Section "Caisse et serveur local" InstallMain
+  ; En silencieux, laisser l'OS finir de libérer les handles juste après l'arrêt des processus.
+  ${If} ${Silent}
+    Sleep 1500
+  ${EndIf}
   ; Remplacer un .exe en cours d'exécution laisserait une installation à moitié écrite.
   nsExec::ExecToStack 'tasklist /FI "IMAGENAME eq ${APP_EXE}" /NH'
   Pop $0
@@ -142,7 +146,16 @@ Section "Caisse et serveur local" InstallMain
   ; Mise à jour en place : les programmes sont remplacés, les données de C:\ProgramData ne sont
   ; jamais touchées. Repartir d'un dossier serveur vide évite qu'une bibliothèque retirée d'une
   ; version précédente ne reste et ne casse le démarrage du nouveau serveur.
-  RMDir /r "$INSTDIR\${SERVER_DIR}"
+  StrCpy $4 0
+  InstallServerRmdirRetry:
+    RMDir /r "$INSTDIR\${SERVER_DIR}"
+    ${If} ${FileExists} "$INSTDIR\${SERVER_DIR}"
+      IntOp $4 $4 + 1
+      ${If} $4 < 5
+        Sleep 1000
+        Goto InstallServerRmdirRetry
+      ${EndIf}
+    ${EndIf}
   RMDir /r "$INSTDIR\documentation"
   SetOutPath "$INSTDIR\${SERVER_DIR}"
   File /r "${STAGING}\${SERVER_DIR}\*.*"

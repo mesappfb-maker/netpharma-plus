@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { ApiError } from '../api/client'
 import { maintenance, type UpdateState } from '../api/resources'
+import { session } from '../api/session'
 import { isDesktop, quitForUpdate } from '../desktop/bridge'
 import { dateTimeLabel } from '../lib/format'
 import { Badge, Button, Card, Icon, Skeleton, icons } from './ui'
@@ -23,10 +24,10 @@ const messageOf = (error: unknown, fallback: string) =>
   error instanceof ApiError ? error.message : error instanceof Error ? error.message : fallback
 
 /**
- * Mise à jour silencieuse du poste : vérifie le manifeste, télécharge l'installeur en fond avec
- * progression, puis demande le redémarrage. Sur la caisse .exe, le serveur lance le script qui
- * attend la fermeture des deux processus puis réinstalle et relance ; depuis le téléphone, le
- * script attend que la caisse soit fermée sur le poste serveur.
+ * Mise à jour silencieuse du poste : vérifie le fichier de mise à jour, télécharge l'installeur en
+ * fond avec progression, puis demande le redémarrage. Sur la caisse .exe, l'application lance le
+ * script qui attend la fermeture des deux processus puis réinstalle et relance ; depuis le
+ * téléphone, le script attend que la caisse soit fermée sur le poste principal.
  */
 export function UpdatePanel({
   canSettings,
@@ -43,6 +44,7 @@ export function UpdatePanel({
   const [restarting, setRestarting] = useState(false)
 
   const refresh = useCallback(async (quiet = false) => {
+    if (!session.isAuthenticated) return null
     try {
       const next = await maintenance.updateState()
       setState(next)
@@ -55,7 +57,9 @@ export function UpdatePanel({
   }, [])
 
   useEffect(() => {
-    void refresh()
+    if (!session.isAuthenticated) return
+    const timer = window.setTimeout(() => void refresh(), 0)
+    return () => window.clearTimeout(timer)
   }, [refresh])
 
   useEffect(() => {
@@ -65,6 +69,7 @@ export function UpdatePanel({
   }, [state?.status, refresh])
 
   async function run(kind: 'check' | 'download' | 'restart') {
+    if (!session.isAuthenticated) return
     setBusy(kind)
     setFailure('')
     try {
@@ -126,7 +131,7 @@ export function UpdatePanel({
           <div className="space-y-2">
             <p className="text-slate-600 dark:text-slate-300">
               Aucune source de mise à jour n’est réglée sur cette installation. Indiquez une fois l’adresse du
-              manifeste fourni par votre prestataire : la caisse vérifiera ensuite les versions toute seule.
+              fichier de mise à jour fourni par votre prestataire : la caisse vérifiera ensuite les versions toute seule.
             </p>
             {canSettings && (
               <Button size="sm" variant="secondary" icon={<Icon path={icons.settings} className="h-4 w-4" />} onClick={onOpenSettings}>
@@ -167,7 +172,7 @@ export function UpdatePanel({
                 </div>
                 <p className="mt-1 text-[11px] tabular-nums text-slate-500">
                   {state.status === 'ready'
-                    ? 'Installeur téléchargé et vérifié (empreinte SHA-256).'
+                    ? 'Installeur téléchargé et vérifié (empreinte du fichier contrôlée).'
                     : `${percent} %${state.progress.total ? ` · ${sizeLabel(state.progress.received)} / ${sizeLabel(state.progress.total)}` : ''}`}
                 </p>
               </div>
@@ -176,7 +181,7 @@ export function UpdatePanel({
             {errorText && !restarting && (
               <p className="flex items-start gap-2 border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-200">
                 <Icon path={icons.alert} className="mt-0.5 h-4 w-4 shrink-0" />
-                <span>{errorText}</span>
+                <span className="whitespace-pre-line">{errorText}</span>
               </p>
             )}
 

@@ -92,6 +92,10 @@ export type Product = {
   cost_price: string
   sale_price: string
   default_price: string
+  /** Coût, prix et marge réellement pratiqués en caisse (variante active par défaut, sinon fiche produit). */
+  reference_cost: string | null
+  reference_price: string
+  margin: string | null
   currency: string
   tags: string[]
   image_urls: string[]
@@ -193,6 +197,8 @@ export type ReferenceCatalogResponse = {
     source_doc: string
     imported: string
     has_amm: boolean
+    letter: string
+    sort: string
   }
   counts: {
     all: number
@@ -200,6 +206,7 @@ export type ReferenceCatalogResponse = {
     base_filtered: number
     imported: number
     missing: number
+    letters?: Record<string, number>
   }
   pagination: { page: number; pages: number; page_size: number; total: number }
   results: ReferenceCatalogItem[]
@@ -291,6 +298,28 @@ export type EquivalentsResponse = {
   product: EquivalentTarget
   count: number
   results: EquivalentItem[]
+}
+
+export type BulkMarginSample = {
+  id: number
+  name: string
+  cost: string | null
+  old_price: string
+  new_price: string
+  old_margin: string | null
+  new_margin: string
+}
+
+export type BulkMarginResult = {
+  dry_run: boolean
+  matched: number
+  updated: number
+  unchanged: number
+  skipped: number
+  skipped_details: { id: number; name: string; reason: string }[]
+  sample: BulkMarginSample[]
+  mode: 'set' | 'add'
+  value: string
 }
 
 export type ProductVariant = {

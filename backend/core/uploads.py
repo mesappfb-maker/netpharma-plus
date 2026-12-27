@@ -13,6 +13,7 @@ from io import BytesIO
 from PIL import Image, ImageOps, UnidentifiedImageError
 
 IMAGE_MAX_BYTES = 2 * 1024 * 1024
+RECEIPT_MAX_BYTES = 5 * 1024 * 1024
 # Un PNG de 2 Mo peut se décompresser en milliards de pixels et épuiser la mémoire du poste.
 IMAGE_MAX_PIXELS = 24_000_000
 
@@ -67,3 +68,26 @@ def read_image(upload, field: str):
     except (UnidentifiedImageError, OSError, ValueError, Image.DecompressionBombError):
         return _reject("invalid_image", "Fichier image illisible : envoyez une image PNG ou JPEG.")
     return extension, None, output.getvalue()
+
+
+def read_receipt(upload, field: str = "file"):
+    """Justificatif de dépense : photo PNG/JPEG ré-encodée (2 Mo) ou PDF authentique (5 Mo)."""
+    if upload is None:
+        return _reject("missing_file", "Aucun justificatif reçu : choisissez une photo ou un PDF.")
+    if not upload.size:
+        return _reject("empty_file", "Le justificatif choisi est vide.")
+    if upload.size > RECEIPT_MAX_BYTES:
+        return _reject(
+            "file_too_large", "Justificatif trop volumineux : 5 Mo maximum (2 Mo pour une image)."
+        )
+
+    head = upload.read(8)
+    upload.seek(0)
+    if head.startswith(b"%PDF-"):
+        content = upload.read()
+        upload.seek(0)
+        if b"%%EOF" not in content[-1024:]:
+            return _reject("invalid_pdf", "Fichier PDF illisible ou incomplet : renvoyez le document original.")
+        return ".pdf", None, content
+
+    return read_image(upload, field)

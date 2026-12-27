@@ -1,5 +1,6 @@
 """Shared settings for NetPharma+."""
 
+import secrets
 from datetime import timedelta
 from pathlib import Path
 
@@ -12,8 +13,27 @@ env = environ.Env()
 env_file = BASE_DIR.parent / ".env"
 if env_file.exists():
     environ.Env.read_env(str(env_file))
+backend_env_file = BASE_DIR / ".env"
+if backend_env_file.exists():
+    environ.Env.read_env(str(backend_env_file), overwrite=False)
 
-SECRET_KEY = env("DJANGO_SECRET_KEY", default="insecure-dev-key-change-me")
+
+def _local_secret_key():
+    """Clé aléatoire persistée sur le poste quand DJANGO_SECRET_KEY n'est pas posée (dév local)."""
+    key_file = BASE_DIR / "secret.key"
+    try:
+        if key_file.exists():
+            existing = key_file.read_text(encoding="utf-8").strip()
+            if len(existing) >= 32:
+                return existing
+        value = secrets.token_urlsafe(50)
+        key_file.write_text(value, encoding="utf-8")
+        return value
+    except OSError:
+        return secrets.token_urlsafe(50)
+
+
+SECRET_KEY = env("DJANGO_SECRET_KEY", default="").strip() or _local_secret_key()
 DEBUG = env.bool("DJANGO_DEBUG", default=False)
 ALLOWED_HOSTS = env.list("DJANGO_ALLOWED_HOSTS", default=["localhost", "127.0.0.1"])
 
@@ -105,12 +125,21 @@ TEMPLATES = [
     },
 ]
 
-DATABASES = {
-    "default": env.db(
-        "DATABASE_URL",
-        default=f"sqlite:///{BASE_DIR / 'netpharma.db'}",
-    )
-}
+_default_database = env.db(
+    "DATABASE_URL",
+    default=f"sqlite:///{BASE_DIR / 'netpharma.db'}",
+)
+if (
+    _default_database.get("ENGINE") == "django.db.backends.sqlite3"
+    and str(_default_database.get("NAME", "")) != ":memory:"
+):
+    _default_database["OPTIONS"] = {
+        "timeout": 30,
+        "transaction_mode": "IMMEDIATE",
+        "init_command": "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL",
+        **_default_database.get("OPTIONS", {}),
+    }
+DATABASES = {"default": _default_database}
 
 AUTH_USER_MODEL = "accounts.User"
 
@@ -192,7 +221,7 @@ SIMPLE_JWT = {
 SPECTACULAR_SETTINGS = {
     "TITLE": "NetPharma+ API",
     "DESCRIPTION": "API de gestion commerciale multi-boutique, multi-branche et omnicanale.",
-    "VERSION": "1.1.0",
+    "VERSION": "1.1.2",
     "SERVE_INCLUDE_SCHEMA": False,
     "COMPONENT_SPLIT_REQUEST": True,
     "SORT_OPERATIONS": False,
@@ -233,13 +262,12 @@ CELERY_TASK_SERIALIZER = "json"
 CELERY_TIMEZONE = TIME_ZONE
 
 EMAIL_BACKEND = env("EMAIL_BACKEND", default="django.core.mail.backends.console.EmailBackend")
+EMAIL_HOST = env("EMAIL_HOST", default="localhost")
+EMAIL_PORT = env.int("EMAIL_PORT", default=25)
+EMAIL_HOST_USER = env("EMAIL_HOST_USER", default="")
+EMAIL_HOST_PASSWORD = env("EMAIL_HOST_PASSWORD", default="")
+EMAIL_USE_TLS = env.bool("EMAIL_USE_TLS", default=False)
 DEFAULT_FROM_EMAIL = env("DEFAULT_FROM_EMAIL", default="noreply@netpharma.local")
-
-STORAGE_BACKEND = env("STORAGE_BACKEND", default="local")  # local | s3 | supabase
-AWS_S3_ENDPOINT_URL = env("AWS_S3_ENDPOINT_URL", default=None)
-AWS_ACCESS_KEY_ID = env("AWS_ACCESS_KEY_ID", default=None)
-AWS_SECRET_ACCESS_KEY = env("AWS_SECRET_ACCESS_KEY", default=None)
-AWS_STORAGE_BUCKET_NAME = env("AWS_STORAGE_BUCKET_NAME", default=None)
 
 FRONTEND_BASE_URL = env("FRONTEND_BASE_URL", default="http://localhost:5173")
 

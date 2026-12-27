@@ -24,15 +24,26 @@ import type {
 } from '../api/resources'
 import { useAsync, useMutation } from '../api/useAsync'
 import type { ReferenceCatalogItem, ReferenceCatalogReport } from '../api/types'
-import { plural } from '../lib/format'
+import { groupThousands, plural } from '../lib/format'
 
-const PAGE_SIZE = 25
+const PAGE_SIZE = 100
 const PAGE_REPORT_ROWS = 8
+const TH =
+  'sticky top-0 z-10 whitespace-nowrap border-b border-l border-teal-950/40 bg-teal-800 px-2 py-1.5 dark:bg-teal-900'
 
 type ImportTarget = ReferenceCatalogImportInput
+type CatalogSort = 'name' | '-name' | 'ref'
+
+const ALPHABET: { value: string; label: string }[] = [
+  ...Array.from({ length: 26 }, (_, index) => {
+    const code = String.fromCharCode(65 + index)
+    return { value: code, label: code }
+  }),
+  { value: '#', label: '0-9' },
+]
 
 function countLabel(count: number) {
-  return count.toLocaleString('fr-FR')
+  return groupThousands(count.toLocaleString('fr-FR'))
 }
 
 function verificationTone(value: string): 'green' | 'amber' | 'slate' {
@@ -227,6 +238,8 @@ export default function ReferenceCatalog() {
   const [verification, setVerification] = useState('')
   const [imported, setImported] = useState('')
   const [hasAmm, setHasAmm] = useState(false)
+  const [letter, setLetter] = useState('')
+  const [sort, setSort] = useState<CatalogSort>('name')
   const [page, setPage] = useState(1)
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [report, setReport] = useState<ReferenceCatalogReport | null>(null)
@@ -247,11 +260,13 @@ export default function ReferenceCatalog() {
     verification: verification || undefined,
     imported: imported || undefined,
     has_amm: hasAmm || undefined,
+    letter: letter || undefined,
+    sort,
   }
 
   const view = useAsync(
     () => referenceCatalog.list({ ...filters, page, page_size: PAGE_SIZE }),
-    [search, category, verification, imported, hasAmm, page, branch?.id, branch?.company],
+    [search, category, verification, imported, hasAmm, letter, sort, page, branch?.id, branch?.company],
     active,
   )
 
@@ -267,6 +282,7 @@ export default function ReferenceCatalog() {
 
   const meta = view.data?.meta
   const counts = view.data?.counts
+  const letters = counts?.letters ?? {}
   const rows = view.data?.results ?? []
   const pagination = view.data?.pagination
   const busy = preview.pending || commit.pending
@@ -305,6 +321,7 @@ export default function ReferenceCatalog() {
     if (verification) payload.verification = verification
     if (imported === 'yes' || imported === 'no') payload.imported = imported
     if (hasAmm) payload.has_amm = true
+    if (letter) payload.letter = letter
     return payload
   }
 
@@ -343,6 +360,8 @@ export default function ReferenceCatalog() {
     setVerification('')
     setImported('')
     setHasAmm(false)
+    setLetter('')
+    setSort('name')
     setPage(1)
   }
 
@@ -365,8 +384,8 @@ export default function ReferenceCatalog() {
   const nothingToImport = report !== null && report.summary.created + report.summary.updated === 0
 
   return (
-    <div className="space-y-4">
-      <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+    <div className="flex h-full min-h-0 flex-col gap-3">
+      <div className="grid shrink-0 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Stat
           label="Références disponibles"
           value={meta ? countLabel(meta.total) : '…'}
@@ -397,18 +416,20 @@ export default function ReferenceCatalog() {
         />
       </div>
 
-      <div className="rounded-2xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-relaxed text-amber-900 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-200">
-        <p className="font-semibold">Catalogue d’identification pharmaceutique — ni prix, ni posologie</p>
-        <p className="mt-1">
-          {meta?.notice ??
-            'Référentiel d’identification : aucun prix, aucune posologie et aucune indication ne sont fournis. Les champs absents restent à compléter par le pharmacien.'}{' '}
-          Les prix sont laissés à <strong>0 FC</strong> lors de l’import : renseignez-les avant la première vente.
-          Chaque produit importé peut ensuite recevoir sa notice, son AMM, ses photos ou son certificat dans son
-          dossier documentaire.
+      <div
+        className="flex shrink-0 items-center gap-2 border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] leading-snug text-amber-900 dark:border-amber-500/25 dark:bg-amber-500/10 dark:text-amber-200"
+        title={`${meta?.notice ?? 'Référentiel d’identification : aucun prix, aucune posologie et aucune indication ne sont fournis.'} Les prix sont laissés à 0 FC lors de l’import : renseignez-les avant la première vente. Chaque produit importé peut ensuite recevoir sa notice, son AMM, ses photos ou son certificat dans son dossier documentaire.`}
+      >
+        <Icon path={icons.alert} className="h-3.5 w-3.5 shrink-0" />
+        <p className="min-w-0">
+          <span className="font-semibold">Identification seule : ni prix, ni posologie.</span>{' '}
+          Prix laissés à 0 FC à l’import, à renseigner avant la première vente · notice, AMM et photos à joindre
+          dans le dossier documentaire.
         </p>
       </div>
 
       <Card
+        className="flex min-h-0 flex-1 flex-col [&>header]:shrink-0"
         title="Catalogue de référence"
         subtitle={`${meta?.source_application ?? 'Source'} · ${meta ? countLabel(meta.source_rows) : '…'} produits d’origine, désignations en majuscules et sans doublon.`}
         action={
@@ -419,7 +440,7 @@ export default function ReferenceCatalog() {
           ) : null
         }
       >
-        <div className="space-y-3 border-b border-slate-100 px-4 py-4 dark:border-white/5">
+        <div className="shrink-0 space-y-3 border-b border-slate-100 px-4 py-3 dark:border-white/5">
           <div className="flex flex-wrap items-center gap-2">
             <div className="relative min-w-[240px] flex-1">
               <Icon path={icons.search} className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -523,6 +544,80 @@ export default function ReferenceCatalog() {
             </div>
           </div>
 
+          <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2.5 dark:border-white/5">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+              Alphabet
+            </span>
+            <div className="flex flex-wrap items-center gap-1" role="group" aria-label="Filtrer par lettre initiale">
+              <button
+                type="button"
+                onClick={() => {
+                  setLetter('')
+                  setPage(1)
+                }}
+                aria-pressed={letter === ''}
+                className={cx(
+                  'h-7 rounded-md px-2 text-xs font-semibold transition-colors',
+                  letter === ''
+                    ? 'bg-teal-700 text-white dark:bg-teal-600'
+                    : 'border border-slate-200 bg-white text-slate-700 hover:border-teal-400 hover:text-teal-800 dark:border-white/10 dark:bg-slate-900 dark:text-slate-200',
+                )}
+              >
+                Tous
+              </button>
+              {ALPHABET.map((item) => {
+                const count = letters[item.value] ?? 0
+                const isActive = letter === item.value
+                const disabled = count === 0 && !isActive
+                const scopeLabel =
+                  item.value === '#' ? 'Noms commençant par un chiffre (0-9)' : `Lettre ${item.label}`
+                return (
+                  <button
+                    key={item.value}
+                    type="button"
+                    disabled={disabled}
+                    aria-pressed={isActive}
+                    title={`${scopeLabel} : ${countLabel(count)} référence${count > 1 ? 's' : ''}`}
+                    onClick={() => {
+                      setLetter(isActive ? '' : item.value)
+                      setPage(1)
+                    }}
+                    className={cx(
+                      'h-7 min-w-7 rounded-md px-1.5 text-xs font-semibold tabular-nums transition-colors disabled:cursor-not-allowed disabled:opacity-35',
+                      isActive
+                        ? 'bg-teal-700 text-white dark:bg-teal-600'
+                        : 'border border-slate-200 bg-white text-slate-700 hover:border-teal-400 hover:text-teal-800 dark:border-white/10 dark:bg-slate-900 dark:text-slate-200',
+                    )}
+                  >
+                    {item.label}
+                  </button>
+                )
+              })}
+            </div>
+            <div className="ml-auto flex flex-wrap items-center gap-3">
+              {letter && (
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  {letter === '#' ? 'Chiffres (0-9)' : `Lettre ${letter}`} ·{' '}
+                  {countLabel(counts?.filtered ?? 0)} référence{(counts?.filtered ?? 0) > 1 ? 's' : ''}
+                </span>
+              )}
+              <div className="w-40">
+                <Select
+                  value={sort}
+                  onChange={(event) => {
+                    setSort(event.target.value as CatalogSort)
+                    setPage(1)
+                  }}
+                  aria-label="Ordre alphabétique"
+                >
+                  <option value="name">Nom : A → Z</option>
+                  <option value="-name">Nom : Z → A</option>
+                  <option value="ref">Ordre d’origine</option>
+                </Select>
+              </div>
+            </div>
+          </div>
+
           {!canImport && (
             <p className="rounded-xl bg-slate-50 px-3 py-2 text-xs text-slate-500 dark:bg-white/5">
               Vous pouvez rechercher et consulter le catalogue de référence. L’import demande la permission
@@ -557,80 +652,94 @@ export default function ReferenceCatalog() {
           />
         ) : (
           <>
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[1180px] text-sm">
-                <thead className="border-b border-slate-100 dark:border-white/10">
-                  <tr>
-                    <th className="w-10 px-4 py-3 text-left">
+            <div className="min-h-0 flex-1 overflow-auto border-t border-slate-200 bg-white dark:border-white/10 dark:bg-slate-900">
+              <table className="w-full min-w-[1040px] border-collapse text-left text-xs">
+                <thead>
+                  <tr className="bg-teal-800 text-[10px] font-semibold uppercase tracking-[0.07em] text-teal-50 dark:bg-teal-900">
+                    <th scope="col" className={cx(TH, 'w-8 text-center')}>
                       <input
                         type="checkbox"
                         checked={allOnPage}
                         onChange={togglePage}
                         disabled={!canImport}
                         aria-label="Sélectionner toutes les références de cette page"
-                        className="h-4 w-4 accent-brand-700 disabled:opacity-40"
+                        className="h-3.5 w-3.5 accent-teal-700 disabled:opacity-40"
                       />
                     </th>
-                    <th className="px-3 py-3 text-left text-[11px] font-bold uppercase tracking-wide text-slate-500">Réf.</th>
-                    <th className="px-3 py-3 text-left text-[11px] font-bold uppercase tracking-wide text-slate-500">Produit</th>
-                    <th className="px-3 py-3 text-left text-[11px] font-bold uppercase tracking-wide text-slate-500">Catégorie</th>
-                    <th className="px-3 py-3 text-left text-[11px] font-bold uppercase tracking-wide text-slate-500">Code-barres</th>
-                    <th className="px-3 py-3 text-left text-[11px] font-bold uppercase tracking-wide text-slate-500">Vérification</th>
-                    <th className="px-3 py-3 text-left text-[11px] font-bold uppercase tracking-wide text-slate-500">AMM</th>
-                    <th className="px-4 py-3 text-right text-[11px] font-bold uppercase tracking-wide text-slate-500">NetPharma+</th>
+                    <th scope="col" className={TH}>Réf.</th>
+                    <th
+                      scope="col"
+                      className={TH}
+                      aria-sort={sort === 'name' ? 'ascending' : sort === '-name' ? 'descending' : 'none'}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSort((current) => (current === 'name' ? '-name' : 'name'))
+                          setPage(1)
+                        }}
+                        className="inline-flex items-center gap-1.5 uppercase tracking-[0.07em] hover:text-white"
+                        title="Trier par ordre alphabétique (A → Z ou Z → A)"
+                      >
+                        Produit
+                        <span className="font-normal normal-case text-teal-100">
+                          {sort === 'name' ? 'A→Z ↑' : sort === '-name' ? 'Z→A ↓' : '↕'}
+                        </span>
+                      </button>
+                    </th>
+                    <th scope="col" className={TH}>Catégorie</th>
+                    <th scope="col" className={TH}>Code-barres</th>
+                    <th scope="col" className={TH}>Vérification</th>
+                    <th scope="col" className={TH}>AMM</th>
+                    <th scope="col" className={cx(TH, 'text-right')}>NetPharma+</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                <tbody>
                   {rows.map((item) => {
                     const checked = selected.has(item.id)
                     const line = sourceLine(item)
+                    const details = [item.dci, item.dosage, item.form, item.brand, item.packaging].filter(Boolean).join(' · ')
+                    const full = [item.name, details, line ? `Source : ${line}` : '', item.source_note ?? ''].filter(Boolean).join('\n')
                     return (
                       <tr
                         key={item.id}
                         className={cx(
-                          'align-top transition',
+                          'border-b border-slate-200 dark:border-white/5',
                           checked
-                            ? 'bg-brand-50/60 dark:bg-brand-500/10'
-                            : 'hover:bg-slate-50/80 dark:hover:bg-white/5',
+                            ? 'bg-teal-50/80 dark:bg-teal-950/50'
+                            : 'odd:bg-white even:bg-slate-50/70 hover:bg-teal-50 dark:odd:bg-slate-900 dark:even:bg-slate-900/60 dark:hover:bg-teal-950/40',
                         )}
                       >
-                        <td className="px-4 py-3">
+                        <td className="border-l border-slate-100 px-2 py-1 text-center align-middle dark:border-white/5">
                           <input
                             type="checkbox"
                             checked={checked}
                             onChange={() => toggleRow(item.id)}
                             disabled={!canImport}
                             aria-label={`Sélectionner ${item.name}`}
-                            className="h-4 w-4 accent-brand-700 disabled:opacity-40"
+                            className="h-3.5 w-3.5 align-middle accent-teal-700 disabled:opacity-40"
                           />
                         </td>
-                        <td className="px-3 py-3 align-top">
-                          <p className="font-mono text-[11px] text-slate-600 dark:text-slate-300">{item.id}</p>
-                          <p className="text-[10px] text-slate-400">n° {item.n}</p>
+                        <td className="whitespace-nowrap border-l border-slate-100 px-2 py-1 align-middle dark:border-white/5">
+                          <p className="font-mono text-[11px] leading-4 text-slate-600 dark:text-slate-300">{item.id}</p>
+                          <p className="text-[10px] leading-3 text-slate-400">n° {item.n}</p>
                         </td>
-                        <td className="max-w-[360px] px-3 py-3">
-                          <p className="font-bold uppercase text-slate-800 dark:text-slate-100">
-                            {item.name.toUpperCase()}
+                        <td className="max-w-[320px] border-l border-slate-100 px-2 py-1 align-middle dark:border-white/5" title={full}>
+                          <p className="truncate font-semibold uppercase text-slate-800 dark:text-slate-100">
+                            {item.name}
                           </p>
-                          <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-300">
-                            {[item.dci, item.dosage, item.form].filter(Boolean).join(' · ') || 'DCI, dosage et forme à compléter'}
+                          <p className="truncate text-[10px] text-slate-500">
+                            {details || 'DCI, dosage et forme à compléter'}
                           </p>
-                          <p className="mt-0.5 text-[11px] text-slate-500">
-                            {[item.brand, item.packaging].filter(Boolean).join(' · ') || 'Marque et conditionnement à compléter'}
-                          </p>
-                          {line && <p className="mt-0.5 text-[10px] text-slate-400">Source : {line}</p>}
-                          {item.source_note && (
-                            <p className="mt-0.5 line-clamp-2 text-[10px] text-slate-400">{item.source_note}</p>
-                          )}
                         </td>
-                        <td className="px-3 py-3 text-xs text-slate-600 dark:text-slate-300">{item.category}</td>
-                        <td className="px-3 py-3">
+                        <td className="border-l border-slate-100 px-2 py-1 align-middle text-slate-600 dark:border-white/5 dark:text-slate-300">{item.category}</td>
+                        <td className="whitespace-nowrap border-l border-slate-100 px-2 py-1 align-middle dark:border-white/5">
                           {item.barcode ? (
                             <>
-                              <p className="font-mono text-[11px] text-slate-700 dark:text-slate-200">{item.barcode}</p>
+                              <p className="font-mono text-[11px] leading-4 text-slate-700 dark:text-slate-200">{item.barcode}</p>
                               {item.alternate_barcodes.length > 0 && (
                                 <p
-                                  className="mt-0.5 text-[10px] text-slate-400"
+                                  className="text-[10px] leading-3 text-slate-400"
                                   title={item.alternate_barcodes.join(', ')}
                                 >
                                   +{item.alternate_barcodes.length} autre{item.alternate_barcodes.length > 1 ? 's' : ''}
@@ -638,32 +747,32 @@ export default function ReferenceCatalog() {
                               )}
                             </>
                           ) : (
-                            <span className="text-[11px] text-slate-400">à compléter</span>
+                            <span className="text-[10px] text-slate-400">à compléter</span>
                           )}
                         </td>
-                        <td className="px-3 py-3">
+                        <td className="whitespace-nowrap border-l border-slate-100 px-2 py-1 align-middle dark:border-white/5">
                           <Badge tone={verificationTone(item.verification)}>{item.verification_label}</Badge>
-                          <p className="mt-1 text-[10px] text-slate-400">
+                          <p className="mt-0.5 text-[10px] leading-3 text-slate-400">
                             {item.sale_mode_label}
                             {item.package_size ? ` · colis ${item.package_size}` : ''}
                           </p>
                         </td>
-                        <td className="px-3 py-3">
+                        <td className="whitespace-nowrap border-l border-slate-100 px-2 py-1 align-middle dark:border-white/5">
                           {item.amm ? (
                             <span title={item.amm_doc || item.amm}>
                               <Badge tone="green">AMM</Badge>
-                              <p className="mt-1 max-w-[130px] truncate font-mono text-[10px] text-slate-500">{item.amm}</p>
+                              <p className="mt-0.5 max-w-[120px] truncate font-mono text-[10px] leading-3 text-slate-500">{item.amm}</p>
                             </span>
                           ) : (
-                            <span className="text-[11px] text-slate-400">—</span>
+                            <span className="text-[10px] text-slate-400">—</span>
                           )}
                         </td>
-                        <td className="px-4 py-3 text-right">
+                        <td className="whitespace-nowrap border-l border-slate-100 px-2 py-1 text-right align-middle dark:border-white/5">
                           {item.imported ? (
                             <>
                               <Badge tone="green">Importé{item.product_id ? ` #${item.product_id}` : ''}</Badge>
                               {item.product_status && item.product_status !== 'active' && (
-                                <p className="mt-1 text-[10px] text-slate-400">{item.product_status}</p>
+                                <p className="mt-0.5 text-[10px] leading-3 text-slate-400">{item.product_status}</p>
                               )}
                             </>
                           ) : (
@@ -677,7 +786,7 @@ export default function ReferenceCatalog() {
               </table>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 px-4 py-3 text-xs dark:border-white/5">
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-slate-100 px-4 py-2 text-xs dark:border-white/5">
               <span className="text-slate-500">
                 Page {pagination?.page ?? 1} sur {pagination?.pages ?? 1} · {plural(pagination?.total ?? rows.length, 'référence')}
                 {someOnPage && !allOnPage ? ` · ${countLabel(selected.size)} sélectionnée${selected.size > 1 ? 's' : ''}` : ''}

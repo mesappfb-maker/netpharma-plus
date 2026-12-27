@@ -2,6 +2,7 @@ from django.db import transaction
 from rest_framework import serializers
 
 from branches.models import Branch
+from companies.models import Company
 
 
 class BranchSerializer(serializers.ModelSerializer):
@@ -70,10 +71,22 @@ class BranchSerializer(serializers.ModelSerializer):
         if value is None:
             return value
         request = self.context["request"]
-        if request.user.is_super_admin:
-            return value
-        if not value.branches.exists() and not value.is_super_admin:
+        if not value.is_super_admin and not value.branches.exists():
             raise serializers.ValidationError("Le gérant doit être rattaché à au moins une branche.")
+        raw = self.initial_data.get("company") if isinstance(self.initial_data, dict) else None
+        if raw not in (None, ""):
+            company = Company.objects.filter(pk=raw).first() if str(raw).isdigit() else None
+        else:
+            company = self.instance.company if self.instance is not None else None
+        if company is None:
+            return value
+        if not request.user.is_super_admin:
+            allowed = {branch.company_id for branch in request.user.branches.all()}
+            if company.id not in allowed:
+                raise serializers.ValidationError("Cette entreprise est hors de votre périmètre.")
+        # Le gérant doit appartenir à l'entreprise de la branche qu'il pilote, sauf super-administrateur.
+        if not value.is_super_admin and not value.branches.filter(company=company).exists():
+            raise serializers.ValidationError("Le gérant doit être rattaché à une branche de cette entreprise.")
         return value
 
     @transaction.atomic

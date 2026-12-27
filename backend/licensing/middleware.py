@@ -37,6 +37,20 @@ class LicenseGateMiddleware:
             return self.get_response(request)
         path = request.path
         normalized = path if path.endswith("/") else f"{path}/"
+        # Les médias (logos, photos produits) sont servis par Django hors /api/ : sans contrôle,
+        # une simple URL /media/... livrait les fichiers du commerce sans jeton de licence. Une
+        # balise <img> ne porte pas d'en-tête : le jeton signé est accepté en `?t=` pour ce seul
+        # préfixe, jamais pour l'API.
+        media_prefix = f"/{settings.MEDIA_URL.strip('/')}/"
+        if path.startswith(media_prefix):
+            token = (request.headers.get(LICENSE_HEADER) or request.GET.get("t") or "").strip()
+            if not token:
+                return _refuse(MISSING_MESSAGE)
+            try:
+                services.check_token(token)
+            except LicenseRefused as refusal:
+                return _refuse(str(refusal.detail))
+            return self.get_response(request)
         # Le préflight CORS (OPTIONS) ne porte ni jeton ni données : il doit passer pour que
         # le webview Tauri puisse ensuite envoyer l'en-tête de licence.
         if not path.startswith("/api/") or request.method == "OPTIONS" or normalized in EXEMPT_PATHS:

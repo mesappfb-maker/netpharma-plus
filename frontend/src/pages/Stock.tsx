@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   Badge,
   Button,
@@ -20,7 +20,9 @@ import {
 } from '../components/ui'
 import type { Column, PeriodValue } from '../components/ui'
 import { useApp } from '../components/AppShell'
+import { ApiError, apiFailure } from '../api/client'
 import { branches, products, stock, transfers } from '../api/resources'
+import { session } from '../api/session'
 import { useAsync, useMutation } from '../api/useAsync'
 import type { BranchBrief, Lot, Stock as StockRow, StockMovement, StockSnapshot, StockTransfer, TransferLine } from '../api/types'
 import { dateLabel, dateTimeLabel, moneyOf, monthYearLabel, num, plural, qtyOf } from '../lib/format'
@@ -87,6 +89,8 @@ const LOT_STATUS: Record<Lot['status'], { label: string; tone: 'red' | 'amber' |
 export default function Stock() {
   const { user, branch, can } = useApp()
   const canView = can('stock.view')
+  const canQuantity = can('stock.quantity')
+  const canCost = can('product.cost')
   const canAdjust = can('stock.adjust')
   const canSeeTransfers = can('transfer.view')
   const canManageTransfers = can('transfer.manage')
@@ -129,7 +133,8 @@ export default function Stock() {
   }, [lotQuery])
 
   const branchId = branch?.id
-  const scoped = Boolean(branch) && canView
+  const scoped = Boolean(branch) && session.isAuthenticated && canView
+  const canAlerts = scoped && canQuantity
 
   const stockView = useAsync(
     () =>
@@ -144,8 +149,8 @@ export default function Stock() {
     scoped,
   )
 
-  const valuation = useAsync(() => stock.valuation(), [], scoped)
-  const alerts = useAsync(async () => (await stock.alerts()) as AlertsPayload, [], scoped)
+  const valuation = useAsync(() => stock.valuation(), [], scoped && canQuantity && canCost)
+  const alerts = useAsync(async () => (await stock.alerts()) as AlertsPayload, [], canAlerts)
 
   const movements = useAsync(
     () =>
@@ -261,13 +266,15 @@ export default function Stock() {
           label="Valorisation au coût"
           tone="blue"
           icon={<Icon path={icons.stock} className="h-5 w-5" />}
-          value={valuation.loading ? '…' : valuation.data ? moneyOf(valuation.data.cost_value) : '—'}
+          value={valuation.loading ? '…' : valuation.data ? moneyOf(valuation.data.cost_value, 2) : '—'}
+          valueClassName="text-[19px] 2xl:text-[22px]"
         />
         <Stat
           label="Valeur de détail"
           tone="violet"
           icon={<Icon path={icons.cash} className="h-5 w-5" />}
-          value={valuation.loading ? '…' : valuation.data ? moneyOf(valuation.data.retail_value) : '—'}
+          value={valuation.loading ? '…' : valuation.data ? moneyOf(valuation.data.retail_value, 2) : '—'}
+          valueClassName="text-[19px] 2xl:text-[22px]"
         />
         <Stat
           label="Unités en stock"
@@ -294,7 +301,7 @@ export default function Stock() {
                 )}
               </span>
             ) : (
-              '…'
+              canAlerts ? '…' : '—'
             )
           }
         />
@@ -672,6 +679,11 @@ export default function Stock() {
 
             <Card title="Alertes de la branche" subtitle="Stock sous le seuil et ruptures signalées par la caisse.">
               <div className="space-y-3 px-5 py-4">
+                {!canAlerts && (
+                  <p className="text-xs text-slate-500">
+                    Les alertes détaillées demandent la permission de consulter les quantités de stock.
+                  </p>
+                )}
                 {alerts.loading && <Skeleton rows={3} />}
                 {alerts.error && <ErrorState message={alerts.error} onRetry={alerts.refetch} />}
                 {alerts.data && (
@@ -1385,7 +1397,7 @@ function CancelTransferModal({
           </p>
         )}
         <p className="text-[11px] text-slate-500">
-          Le serveur n’enregistre pas ce motif sur le transfert : il figure dans la confirmation et l’audit d’annulation.
+          L’application n’enregistre pas ce motif sur le transfert : il figure dans la confirmation et l’audit d’annulation.
         </p>
       </div>
     </Modal>
@@ -1413,9 +1425,13 @@ function TransferCreateModal({
   const [dispatchNow, setDispatchNow] = useState(false)
   const [lines, setLines] = useState<TransferLineDraft[]>([])
   const [localError, setLocalError] = useState('')
+  const [summary, setSummary] = useState('')
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
+  const createdTransferIdRef = useRef<number | null>(null)
+  const [createdId, setCreatedId] = useState<number | null>(null)
 
-  const allBranches = useAsync(() => branches.list(), [], true)
-  const sourceVariants = useAsync(() => products.variants({ branch: sourceId, ordering: 'sku' }), [sourceId], sourceId > 0)
+  const allBranches = useAsync(() => branches.list(), [], session.isAuthenticated)
+  const sourceVariants = useAsync(() => products.variants({ branch: sourceId, ordering: 'sku' }), [sourceId], session.isAuthenticated && sourceId > 0)
 
   const source = sources.find((b) => b.id === sourceId) ?? null
   const targets = (allBranches.data ?? []).filter((b) => b.is_active && b.company === source?.company && b.id !== sourceId)
@@ -1424,16 +1440,28 @@ function TransferCreateModal({
   const availability = useAsync(
     async () => (await transfers.availability(sourceId, variantKey.split(',').map(Number))).availability,
     [sourceId, variantKey],
-    variantKey !== '',
+    session.isAuthenticated && variantKey !== '',
   )
 
-  const create = useMutation(async (body: Parameters<typeof transfers.create>[0]) => {
-    const created = await transfers.create(body)
-    if (dispatchNow) await transfers.dispatch(created.id)
-    return created
-  })
+  const create = useMutation((body: Parameters<typeof transfers.create>[0]) => transfers.create(body))
+  const dispatchCreated = useMutation((id: number) => transfers.dispatch(id))
+  const busy = create.pending || dispatchCreated.pending
+
+  function closeModal() {
+    if (busy) return
+    createdTransferIdRef.current = null
+    setCreatedId(null)
+    onClose()
+  }
+
+  function clearFieldError(key: string) {
+    setFieldErrors((prev) => ({ ...prev, [key]: '' }))
+    setLocalError('')
+    setSummary('')
+  }
 
   function addLine() {
+    if (createdTransferIdRef.current !== null) return
     const chosen = (sourceVariants.data ?? []).find((v) => v.id === Number(variantId))
     const count = num(quantity)
     if (!chosen) {
@@ -1449,6 +1477,7 @@ function TransferCreateModal({
       return
     }
     setLocalError('')
+    setSummary('')
     setLines((prev) => [...prev, { variant: chosen.id, sku: chosen.sku, name: `${chosen.product_name} · ${chosen.name}`, quantity: quantity.trim() }])
     setVariantId('')
     setQuantity('')
@@ -1456,7 +1485,8 @@ function TransferCreateModal({
 
   const availableOf = (variant: number) => availability.data?.find((a) => a.variant === variant)?.available
 
-  function submit() {
+  async function submit() {
+    if (busy) return
     if (!source) {
       setLocalError('La branche source doit appartenir à votre compte.')
       return
@@ -1478,14 +1508,32 @@ function TransferCreateModal({
       return
     }
     setLocalError('')
-    void create
-      .run({
-        from_branch: source.id,
-        to_branch: targetId,
-        note: note.trim() || undefined,
-        lines: lines.map((l) => ({ variant: l.variant, quantity: l.quantity })),
-      })
-      .then((ok) => ok && onCreated())
+    setSummary('')
+    setFieldErrors({})
+    try {
+      let id = createdTransferIdRef.current
+      if (id === null) {
+        const body: Parameters<typeof transfers.create>[0] = {
+          from_branch: source.id,
+          to_branch: targetId,
+          note: note.trim() || undefined,
+          lines: lines.map((l) => ({ variant: l.variant, quantity: l.quantity })),
+        }
+        const created = await create.runOrThrow(body)
+        id = created.id
+        createdTransferIdRef.current = id
+        setCreatedId(id)
+      }
+      if (dispatchNow) {
+        await dispatchCreated.runOrThrow(id)
+      }
+      createdTransferIdRef.current = null
+      setCreatedId(null)
+      onCreated()
+    } catch (cause) {
+      setFieldErrors(cause instanceof ApiError ? cause.fieldErrors : {})
+      setSummary(apiFailure(cause))
+    }
   }
 
   return (
@@ -1493,25 +1541,40 @@ function TransferCreateModal({
       open
       title="Créer un transfert"
       width="max-w-2xl"
-      onClose={onClose}
+      onClose={closeModal}
       footer={
         <>
-          <Button variant="ghost" onClick={onClose}>Annuler</Button>
-          <Button onClick={submit} disabled={create.pending} icon={<Icon path={icons.transfer} className="h-4 w-4" />}>
-            {create.pending ? 'Envoi…' : dispatchNow ? 'Créer et expédier' : 'Créer le transfert'}
+          <Button variant="ghost" onClick={closeModal} disabled={busy}>Annuler</Button>
+          <Button onClick={() => void submit()} disabled={busy} icon={<Icon path={icons.transfer} className="h-4 w-4" />}>
+            {busy
+              ? 'Envoi…'
+              : createdId !== null
+                ? 'Expédier le transfert créé'
+                : dispatchNow
+                  ? 'Créer et expédier'
+                  : 'Créer le transfert'}
           </Button>
         </>
       }
     >
       <div className="space-y-4">
+        {createdId !== null && (
+          <p className="rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold leading-relaxed text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+            Le transfert a été créé (en attente), mais son expédition n’a pas abouti. Corrigez la cause indiquée puis
+            relancez : le même transfert sera expédié, sans en créer un second. Les branches et les lignes sont verrouillées
+            ; vous pouvez aussi fermer cette fenêtre et expédier ce transfert depuis la liste.
+          </p>
+        )}
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Branche source" required hint="Limitée aux branches de votre compte.">
+          <Field label="Branche source" required error={fieldErrors.from_branch} hint="Limitée aux branches de votre compte.">
             <Select
               value={String(sourceId)}
+              disabled={createdId !== null}
               onChange={(e) => {
                 setSourceId(Number(e.target.value))
                 setTargetId(0)
                 setLines([])
+                clearFieldError('from_branch')
               }}
             >
               {sources.map((b) => (
@@ -1519,8 +1582,15 @@ function TransferCreateModal({
               ))}
             </Select>
           </Field>
-          <Field label="Branche destination" required hint="Branches actives de la même entreprise.">
-            <Select value={targetId === 0 ? '' : String(targetId)} onChange={(e) => setTargetId(Number(e.target.value))}>
+          <Field label="Branche destination" required error={fieldErrors.to_branch} hint="Branches actives de la même entreprise.">
+            <Select
+              value={targetId === 0 ? '' : String(targetId)}
+              disabled={createdId !== null}
+              onChange={(e) => {
+                setTargetId(Number(e.target.value))
+                clearFieldError('to_branch')
+              }}
+            >
               <option value="">— Choisir —</option>
               {allBranches.loading && <option value="">Chargement des branches…</option>}
               {targets.map((b) => (
@@ -1529,6 +1599,9 @@ function TransferCreateModal({
             </Select>
           </Field>
         </div>
+        {allBranches.error && (
+          <p className="text-xs font-semibold text-rose-600">Liste des destinations indisponible : {allBranches.error}</p>
+        )}
 
         <div className="rounded-2xl border border-slate-200 p-4 dark:border-white/10">
           <p className="mb-3 text-xs font-bold uppercase tracking-wide text-slate-400">Lignes</p>
@@ -1538,9 +1611,10 @@ function TransferCreateModal({
               onChange={(e) => {
                 setVariantId(e.target.value)
                 setLocalError('')
+                setSummary('')
               }}
               className="min-w-[220px] flex-1"
-              disabled={sourceVariants.loading}
+              disabled={sourceVariants.loading || createdId !== null}
             >
               <option value="">{sourceVariants.loading ? 'Chargement des variantes…' : '— Variante de la source —'}</option>
               {(sourceVariants.data ?? []).map((v) => (
@@ -1550,9 +1624,9 @@ function TransferCreateModal({
               ))}
             </Select>
             <div className="w-28">
-              <Input value={quantity} onChange={(e) => setQuantity(e.target.value)} inputMode="decimal" placeholder="Qté" />
+              <Input value={quantity} disabled={createdId !== null} onChange={(e) => setQuantity(e.target.value)} inputMode="decimal" placeholder="Qté" />
             </div>
-            <Button variant="secondary" onClick={addLine} icon={<Icon path={icons.plus} className="h-4 w-4" />}>
+            <Button variant="secondary" onClick={addLine} disabled={createdId !== null} icon={<Icon path={icons.plus} className="h-4 w-4" />}>
               Ajouter
             </Button>
           </div>
@@ -1570,6 +1644,7 @@ function TransferCreateModal({
                     <div className="w-24">
                       <Input
                         value={l.quantity}
+                        disabled={createdId !== null}
                         onChange={(e) => setLines((prev) => prev.map((row) => (row.variant === l.variant ? { ...row, quantity: e.target.value } : row)))}
                         inputMode="decimal"
                       />
@@ -1577,9 +1652,11 @@ function TransferCreateModal({
                     <Badge tone={available === undefined ? 'slate' : short ? 'red' : 'green'}>
                       {available === undefined ? 'dispo…' : `dispo ${qtyOf(available)}`}
                     </Badge>
-                    <button onClick={() => setLines((prev) => prev.filter((row) => row.variant !== l.variant))} className="text-slate-400 hover:text-rose-600" title="Retirer la ligne">
-                      <Icon path={icons.trash} className="h-4 w-4" />
-                    </button>
+                    {createdId === null && (
+                      <button type="button" onClick={() => setLines((prev) => prev.filter((row) => row.variant !== l.variant))} className="text-slate-400 hover:text-rose-600" title="Retirer la ligne">
+                        <Icon path={icons.trash} className="h-4 w-4" />
+                      </button>
+                    )}
                   </li>
                 )
               })}
@@ -1587,13 +1664,16 @@ function TransferCreateModal({
             </ul>
           )}
         </div>
+        {(fieldErrors.lines || fieldErrors.variants) && (
+          <p className="whitespace-pre-line text-xs font-semibold text-rose-600 dark:text-rose-400">{fieldErrors.lines ?? fieldErrors.variants}</p>
+        )}
 
-        <Field label="Note interne" hint="Reprise sur le bon de transfert.">
-          <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Ex. réapprovisionnement saison" />
+        <Field label="Note interne" error={fieldErrors.note} hint="Reprise sur le bon de transfert.">
+          <Input value={note} disabled={createdId !== null} onChange={(e) => { setNote(e.target.value); clearFieldError('note') }} placeholder="Ex. réapprovisionnement saison" />
         </Field>
 
         <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
-          <input type="checkbox" checked={dispatchNow} onChange={(e) => setDispatchNow(e.target.checked)} />
+          <input type="checkbox" checked={dispatchNow} disabled={createdId !== null} onChange={(e) => setDispatchNow(e.target.checked)} />
           Expédier immédiatement (décrémente le stock source dès la création)
         </label>
 
@@ -1602,9 +1682,9 @@ function TransferCreateModal({
           réception validée ; tout écart devra être justifié par un ajustement.
         </div>
 
-        {(localError || create.error) && (
-          <p className="shake rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
-            {localError || create.error}
+        {(localError || summary) && (
+          <p className="shake whitespace-pre-line rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+            {localError || summary}
           </p>
         )}
       </div>
@@ -1912,8 +1992,8 @@ function snapshotColumns(onDetail: (s: StockSnapshot) => void): Column<StockSnap
     { key: 'branch', label: 'Branche', cell: (s) => <span className="text-xs">{s.branch_name} ({s.branch_code})</span> },
     { key: 'items', label: 'Lignes', align: 'right', cell: (s) => <Badge tone="slate">{s.total_items}</Badge> },
     { key: 'units', label: 'Unités', align: 'right', cell: (s) => qtyOf(s.total_units) },
-    { key: 'cost', label: 'Valeur (coût)', align: 'right', cell: (s) => <span className="font-semibold">{moneyOf(s.cost_value)}</span> },
-    { key: 'retail', label: 'Valeur détail', align: 'right', cell: (s) => moneyOf(s.retail_value) },
+    { key: 'cost', label: 'Valeur (coût)', align: 'right', cell: (s) => <span className="font-semibold">{moneyOf(s.cost_value, 2)}</span> },
+    { key: 'retail', label: 'Valeur détail', align: 'right', cell: (s) => moneyOf(s.retail_value, 2) },
     {
       key: 'author',
       label: 'Archivé par',
@@ -2020,8 +2100,8 @@ function SnapshotDetailModal({ snapshot, onClose }: { snapshot: StockSnapshot; o
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           {cell('Lignes', String(snapshot.total_items))}
           {cell('Unités', qtyOf(snapshot.total_units))}
-          {cell('Valeur coût', moneyOf(snapshot.cost_value))}
-          {cell('Valeur détail', moneyOf(snapshot.retail_value))}
+          {cell('Valeur coût', moneyOf(snapshot.cost_value, 2))}
+          {cell('Valeur détail', moneyOf(snapshot.retail_value, 2))}
         </div>
         {snapshot.note && <p className="text-xs text-slate-500">{snapshot.note}</p>}
         <div className="relative">
@@ -2053,8 +2133,8 @@ function SnapshotDetailModal({ snapshot, onClose }: { snapshot: StockSnapshot; o
                   </td>
                   <td className="px-3 py-2 text-right font-semibold">{qtyOf(l.quantity)}</td>
                   <td className="px-3 py-2 text-right">{moneyOf(l.unit_cost)}</td>
-                  <td className="px-3 py-2 text-right font-semibold">{moneyOf(l.cost_value)}</td>
-                  <td className="px-3 py-2 text-right">{moneyOf(l.retail_value)}</td>
+                  <td className="px-3 py-2 text-right font-semibold">{moneyOf(l.cost_value, 2)}</td>
+                  <td className="px-3 py-2 text-right">{moneyOf(l.retail_value, 2)}</td>
                 </tr>
               ))}
               {lines.length === 0 && (

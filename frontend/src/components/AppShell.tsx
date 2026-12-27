@@ -4,6 +4,7 @@ import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import { Badge, Icon, icons, cx, Button, Modal, ServerRemedy } from './ui'
 import { AlertsBell } from './AlertsBell'
 import { PasswordModal } from './PasswordModal'
+import { ListZoom } from './ListZoom'
 import { ScreenGuard } from './ScreenGuard'
 import { useAlerts } from '../lib/useAlerts'
 import { auth } from '../api/resources'
@@ -125,6 +126,14 @@ const NET_LABEL: Record<Net, { text: string; tone: 'green' | 'amber' | 'red' | '
 
 /** Un incident d'écran se raconte avec le nom du menu, jamais avec « /app/entrees ». */
 const screenTitle = (path: string) => NAV.find((item) => item.to === path)?.label ?? 'Caisse'
+
+/** Date du bandeau calculée hors du rendu pour ne pas violer la pureté du composant. */
+const HEADER_DATE_LABEL = new Date().toLocaleDateString('fr-FR', {
+  weekday: 'long',
+  day: 'numeric',
+  month: 'long',
+  year: 'numeric',
+})
 
 const initials = (name: string) =>
   name
@@ -393,7 +402,7 @@ function Topbar({
       <div className="mr-auto min-w-0">
         <h1 className="truncate text-[17px] font-semibold tracking-tight text-slate-900 dark:text-white">{title}</h1>
         <p className="hidden text-[11px] uppercase tracking-[0.08em] text-slate-500 sm:block">
-          {new Date().toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}
+          {HEADER_DATE_LABEL}
         </p>
       </div>
 
@@ -666,7 +675,7 @@ function StatusBar({
   return (
     <div
       className={cx(
-        'flex flex-wrap items-center gap-x-3 gap-y-2 border-t px-4 py-2 text-xs font-semibold',
+        'flex flex-wrap items-center gap-x-3 gap-y-2 border-t py-2 pl-4 pr-16 text-xs font-semibold',
         TONE[tone],
       )}
     >
@@ -732,6 +741,7 @@ const SHORTCUTS: { keys: string; label: string }[] = [
   { keys: 'Alt+R', label: 'Rapports' },
   { keys: 'Alt+G', label: 'Paramètres' },
   { keys: 'Alt+R (caisse)', label: 'Signaler le produit sélectionné en rupture' },
+  { keys: 'Ctrl+E (caisse)', label: 'Rechercher un produit et voir ses produits en relation' },
   { keys: 'F8 (caisse)', label: 'Ouvrir l’encaissement' },
 ]
 
@@ -858,6 +868,7 @@ export function AppShell() {
         </main>
         <SyncBar />
       </div>
+      <ListZoom />
       <PasswordModal open={passwordOpen} onClose={() => setPasswordOpen(false)} />
       <Modal
         open={shortcutsOpen}

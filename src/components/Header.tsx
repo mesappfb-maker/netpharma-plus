@@ -29,7 +29,7 @@ export function Header({
         <Link href="/" className="header__brand" aria-label={`${pharmacyName} — Accueil`}>
           <span className="header__logo-tile" aria-hidden="true">
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/brand/embleme.svg" alt="" width={52} height={52} />
+            <img src="/brand/embleme.png" alt="" width={52} height={52} />
           </span>
           <span className="header__brand-text">
             <span className="header__name">{pharmacyName}</span>

@@ -229,6 +229,26 @@ describe("demandeInputSchema", () => {
     expect(demandeInputSchema.safeParse({ ...valid, phone: "+33 6 12 34 56 78" }).success).toBe(false);
   });
 
+  it("accepte un e-mail Gmail facultatif et le normalise", () => {
+    const withoutEmail = demandeInputSchema.safeParse(valid);
+    expect(withoutEmail.success).toBe(true);
+    if (withoutEmail.success) expect(withoutEmail.data.email).toBe("");
+    const blank = demandeInputSchema.safeParse({ ...valid, email: "   " });
+    expect(blank.success).toBe(true);
+    if (blank.success) expect(blank.data.email).toBe("");
+    const withEmail = demandeInputSchema.safeParse({ ...valid, email: "  Awa.K@Gmail.com " });
+    expect(withEmail.success).toBe(true);
+    if (withEmail.success) expect(withEmail.data.email).toBe("awa.k@gmail.com");
+  });
+
+  it("refuse un e-mail invalide sans bloquer une demande sans e-mail", () => {
+    expect(demandeInputSchema.safeParse({ ...valid, email: "pas-un-email" }).success).toBe(false);
+    expect(demandeInputSchema.safeParse({ ...valid, email: "a b@gmail.com" }).success).toBe(false);
+    expect(
+      demandeInputSchema.safeParse({ ...valid, email: `${"a".repeat(120)}@gmail.com` }).success
+    ).toBe(false);
+  });
+
   it("refuse une photo SVG ou HTML déguisée", () => {
     const svg = `data:image/svg+xml;base64,${btoa("<svg></svg>")}`;
     const html = `data:text/html;base64,${btoa("<script>alert(1)</script>")}`;

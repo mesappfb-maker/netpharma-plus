@@ -96,6 +96,7 @@ export async function POST(request: Request) {
     const record = await createStoredRequest({
       name: input.name,
       phone: input.phone,
+      email: input.email,
       note: input.note,
       productId: product.id,
       productSlug: product.slug,

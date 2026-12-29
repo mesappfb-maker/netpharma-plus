@@ -13,7 +13,7 @@ export default async function AdminLiaisonPage() {
   const host =
     requestHeaders.get("x-forwarded-host") ??
     requestHeaders.get("host") ??
-    "site-officine.egliseevangeliquelaconquete.workers.dev";
+    "site-officine.mesappfb.workers.dev";
   const isLocal = host.startsWith("127.0.0.1") || host.startsWith("localhost");
   const proto = requestHeaders.get("x-forwarded-proto") ?? (isLocal ? "http" : "https");
   const baseUrl = `${proto}://${host}`;

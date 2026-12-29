@@ -25,7 +25,7 @@ const plexMono = IBM_Plex_Mono({
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://site-officine.egliseevangeliquelaconquete.workers.dev"),
+  metadataBase: new URL("https://site-officine.mesappfb.workers.dev"),
   title: {
     default: "BELLA LAND & F PHARMA — Votre santé, notre priorité",
     template: "%s · BELLA LAND & F PHARMA",
@@ -41,7 +41,7 @@ export const metadata: Metadata = {
   },
   icons: {
     icon: [
-      { url: "/icon.svg", type: "image/svg+xml" },
+      { url: "/icon.png", sizes: "96x96", type: "image/png" },
       { url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
       { url: "/icons/icon-512.png", sizes: "512x512", type: "image/png" },
     ],

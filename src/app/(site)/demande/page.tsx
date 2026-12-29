@@ -42,6 +42,8 @@ export default async function DemandePage({
           <p className="page-hero__text">
             Indiquez le produit et la quantité souhaités. La pharmacie vous répond
             personnellement dans votre suivi — le prix n&apos;est jamais publié en ligne.
+            Aucune inscription n&apos;est nécessaire : votre téléphone (obligatoire) et, si vous
+            le souhaitez, votre e-mail Gmail.
           </p>
         </div>
       </header>

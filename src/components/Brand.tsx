@@ -40,7 +40,7 @@ export function BrandLockup({
     <span className={classes}>
       {/* eslint-disable-next-line @next/next/no-img-element */}
       <img
-        src={variant === "light" ? "/brand/embleme-clair.svg" : "/brand/embleme.svg"}
+        src="/brand/embleme.png"
         alt=""
         width={46}
         height={46}

@@ -196,6 +196,7 @@ const ID_PATTERN = /^[a-f0-9]{8,32}$/;
 export interface CreateRequestInput {
   name: string;
   phone: string;
+  email?: string;
   note: string;
   productId: string;
   productSlug: string;
@@ -223,6 +224,7 @@ export async function createStoredRequest(input: CreateRequestInput): Promise<Re
     createdAt: new Date().toISOString(),
     name: input.name,
     phone: input.phone,
+    email: (input.email ?? "").trim().toLowerCase(),
     note: input.note,
     productId: input.productId,
     productSlug: input.productSlug,

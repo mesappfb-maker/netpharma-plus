@@ -67,7 +67,7 @@ npx wrangler login        # une seule fois
 npm run deploy
 ```
 
-- Worker déployé : `site-officine` — `https://site-officine.egliseevangeliquelaconquete.workers.dev`
+- Worker déployé : `site-officine` — `https://site-officine.mesappfb.workers.dev`
 - Mesure du build de l'étape 1 : **Total Upload 4 330,15 KiB / gzip 904,06 KiB** (~0,88 Mo compressé), très en dessous de la limite de 3 MiB de l'offre gratuite Workers et du budget « sous 3 Mo » du cahier des charges. Temps de démarrage mesuré au déploiement : ~140 ms.
 - Pour mesurer la taille sans déployer : `npm run build` non requis, lancer `npx opennextjs-cloudflare build` puis `npx wrangler deploy --dry-run`.
 - `next/image` est configuré avec `images.unoptimized: true` : le binding Cloudflare Images facture à l'usage et n'entre pas dans le budget de l'offre gratuite.

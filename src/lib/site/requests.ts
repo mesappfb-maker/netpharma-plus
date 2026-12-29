@@ -64,6 +64,26 @@ export function buildWhatsAppUrl(
   return `https://wa.me/${digits}?text=${encodeURIComponent(message)}`;
 }
 
+export function buildGmailReplyUrl(
+  email: string,
+  pickupNo: string,
+  reply: string,
+  pharmacyName: string
+): string | null {
+  const address = email.trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address) || !reply.trim()) return null;
+  const subject = `Votre demande ${pickupNo} — ${pharmacyName}`;
+  const query = [
+    "view=cm",
+    "fs=1",
+    "tf=1",
+    `to=${encodeURIComponent(address)}`,
+    `su=${encodeURIComponent(subject)}`,
+    `body=${encodeURIComponent(reply)}`,
+  ].join("&");
+  return `https://mail.google.com/mail/?${query}`;
+}
+
 export function telephoneHref(normalizedPhone: string): string {
   const trimmed = normalizedPhone.trim();
   if (!trimmed) return "";

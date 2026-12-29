@@ -45,6 +45,7 @@ export function DemandeForm({ products, defaultSlug = "", whatsapp, pharmacyName
   const [quantity, setQuantity] = useState("1");
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
+  const [email, setEmail] = useState("");
   const [note, setNote] = useState("");
   const [consent, setConsent] = useState(false);
   const [website, setWebsite] = useState("");
@@ -109,6 +110,9 @@ export function DemandeForm({ products, defaultSlug = "", whatsapp, pharmacyName
     if (!slug) clientErrors.productSlug = "Choisissez un produit.";
     if (name.trim().length < 2) clientErrors.name = "Indiquez votre nom (2 caractères minimum).";
     if (!phone.trim()) clientErrors.phone = "Le numéro de téléphone est obligatoire.";
+    else if (email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      clientErrors.email = "Saisissez une adresse e-mail valide (ex. nom@gmail.com) ou laissez vide.";
+    }
     if (prescriptionRequired && !photo) {
       clientErrors.prescriptionPhoto = "Ce produit exige une photo lisible de votre ordonnance.";
     }
@@ -131,6 +135,7 @@ export function DemandeForm({ products, defaultSlug = "", whatsapp, pharmacyName
           quantity: Number.parseInt(quantity, 10) || 1,
           name: name.trim(),
           phone: phone.trim(),
+          email: email.trim(),
           note: note.trim(),
           consent,
           prescriptionPhoto: prescriptionRequired && photo ? photo : "",
@@ -226,6 +231,13 @@ export function DemandeForm({ products, defaultSlug = "", whatsapp, pharmacyName
 
   return (
     <form className="form-card" onSubmit={handleSubmit} noValidate>
+      <p className="form-intro">
+        <ShieldCheckIcon width={17} height={17} />
+        <span>
+          <strong>Sans inscription ni compte</strong> : remplissez simplement ce formulaire. Le
+          numéro de téléphone est obligatoire ; l&apos;e-mail Gmail est facultatif.
+        </span>
+      </p>
       <div className="form-grid">
         <Field
           kind="select"
@@ -280,13 +292,29 @@ export function DemandeForm({ products, defaultSlug = "", whatsapp, pharmacyName
           inputMode="tel"
           autoComplete="tel"
           placeholder="081 234 5678"
-          hint="Format accepté : 081 234 5678 ou +243 81 234 5678. Sert uniquement à vous répondre en privé."
+          hint="Obligatoire. Format accepté : 081 234 5678 ou +243 81 234 5678. Sert uniquement à vous répondre en privé."
           required
           value={phone}
           error={errors.phone}
           onChange={(event) => {
             setPhone(event.target.value);
             clearError("phone");
+          }}
+        />
+        <Field
+          id="demande-email"
+          name="email"
+          label="Votre e-mail / Gmail (facultatif)"
+          type="email"
+          inputMode="email"
+          autoComplete="email"
+          placeholder="nom@gmail.com"
+          hint="Facultatif : la pharmacie peut aussi vous répondre par Gmail. Le téléphone reste obligatoire."
+          value={email}
+          error={errors.email}
+          onChange={(event) => {
+            setEmail(event.target.value);
+            clearError("email");
           }}
         />
       </div>

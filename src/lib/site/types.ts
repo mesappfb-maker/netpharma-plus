@@ -141,6 +141,7 @@ export const requestRecordSchema = z.strictObject({
   createdAt: z.string().min(1),
   name: z.string(),
   phone: z.string(),
+  email: z.string().max(120).optional(),
   note: z.string(),
   productId: z.string(),
   productSlug: z.string(),
@@ -205,6 +206,16 @@ export const demandeInputSchema = z.strictObject({
       error: "Saisissez un numéro congolais valide, par exemple 081 234 5678 ou +243 81 234 5678.",
     })
     .transform((value) => normalizePhoneCd(value) as string),
+  email: z
+    .string()
+    .trim()
+    .max(120, "Adresse e-mail trop longue (120 caractères maximum).")
+    .refine((value) => value === "" || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value), {
+      error: "Saisissez une adresse e-mail valide (ex. nom@gmail.com) ou laissez vide.",
+    })
+    .transform((value) => value.toLowerCase())
+    .optional()
+    .default(""),
   note: z
     .string()
     .trim()

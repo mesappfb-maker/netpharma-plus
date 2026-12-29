@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import {
+  buildGmailReplyUrl,
   buildWhatsAppUrl,
   dataUrlMimeType,
   decodeDataUrl,
@@ -129,12 +130,34 @@ describe("WhatsApp et téléphone", () => {
     expect(buildWhatsAppUrl("", "D-1041", "Pharmacie")).toBeNull();
     expect(buildWhatsAppUrl("12", "D-1041", "Pharmacie")).toBeNull();
   });
-
   it("formate les liens et l'affichage du téléphone", () => {
     expect(telephoneHref("+243812345678")).toBe("tel:+243812345678");
     expect(telephoneHref("")).toBe("");
     expect(formatPhoneDisplay("+243812345678")).toBe("+243 81 234 5678");
     expect(formatPhoneDisplay("inconnu")).toBe("inconnu");
+  });
+});
+
+describe("buildGmailReplyUrl — réponse facultative par Gmail", () => {
+  it("prépare un brouillon Gmail avec le destinataire, l'objet et la réponse", () => {
+    const reply = "Prix confirmé : 15 000 FC & retrait sous 24 h.\nPrésentez le suivi D-1041.";
+    const url = buildGmailReplyUrl("awa.k@gmail.com", "D-1041", reply, "BELLA LAND & F PHARMA");
+    expect(url).not.toBeNull();
+    expect(url?.startsWith("https://mail.google.com/mail/?")).toBe(true);
+    expect(url).toContain("view=cm");
+    expect(url).toContain("to=awa.k%40gmail.com");
+    expect(url).not.toContain(" ");
+    const decoded = decodeURIComponent(url?.split("body=")[1] ?? "");
+    expect(decoded).toBe(reply);
+    const subject = decodeURIComponent((url?.match(/su=([^&]+)/) ?? [])[1] ?? "");
+    expect(subject).toContain("D-1041");
+    expect(subject).toContain("BELLA LAND & F PHARMA");
+  });
+
+  it("renvoie null sans adresse valide ou sans réponse", () => {
+    expect(buildGmailReplyUrl("", "D-1041", "Réponse", "Pharmacie")).toBeNull();
+    expect(buildGmailReplyUrl("pas-un-email", "D-1041", "Réponse", "Pharmacie")).toBeNull();
+    expect(buildGmailReplyUrl("awa.k@gmail.com", "D-1041", "   ", "Pharmacie")).toBeNull();
   });
 });
 

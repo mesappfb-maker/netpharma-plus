@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { Button } from "@/components/Button";
+import { Button, ButtonLink } from "@/components/Button";
 import { ConfirmSubmit } from "@/app/admin/_components/ConfirmSubmit";
 import { ReplyForm } from "@/app/admin/_components/ReplyForm";
 import { markRequestStatusAction } from "@/app/admin/actions";
@@ -15,6 +15,7 @@ import {
   ShieldCheckIcon,
 } from "@/components/icons";
 import {
+  buildGmailReplyUrl,
   buildWhatsAppUrl,
   formatDateTimeFr,
   formatPhoneDisplay,
@@ -47,6 +48,11 @@ export default async function AdminDemandeDetailPage({
   const { settings } = data;
   const phoneHref = telephoneHref(record.phone);
   const clientWhatsApp = buildWhatsAppUrl(settings.whatsapp, record.pickupNo, settings.pharmacyName);
+  const clientEmail = record.email ?? "";
+  const gmailReplyUrl =
+    clientEmail && record.reply
+      ? buildGmailReplyUrl(clientEmail, record.pickupNo, record.reply, settings.pharmacyName)
+      : null;
   const repliedAtLabel = record.repliedAt ? formatDateTimeFr(record.repliedAt) : undefined;
 
   return (
@@ -110,6 +116,14 @@ export default async function AdminDemandeDetailPage({
                     Ouvrir la conversation
                     <ExternalIcon width={14} height={14} />
                   </a>
+                </dd>
+              </div>
+            ) : null}
+            {clientEmail ? (
+              <div>
+                <dt>E-mail (Gmail)</dt>
+                <dd>
+                  <a href={`mailto:${clientEmail}`}>{clientEmail}</a>
                 </dd>
               </div>
             ) : null}
@@ -202,6 +216,29 @@ export default async function AdminDemandeDetailPage({
         repliedAtLabel={repliedAtLabel}
         alreadyTreated={record.status === "traitee"}
       />
+
+      {gmailReplyUrl ? (
+        <section className="admin-panel" aria-labelledby="gmail-titre">
+          <div className="admin-panel__head">
+            <h2 id="gmail-titre">Réponse par Gmail (facultatif)</h2>
+            <p className="admin-panel__hint">
+              Le client a laissé l&apos;adresse {clientEmail}. Ouvre Gmail avec la réponse déjà
+              rédigée : il reste à cliquer sur Envoyer depuis votre compte Gmail.
+            </p>
+          </div>
+          <div className="admin-form__actions">
+            <ButtonLink
+              href={gmailReplyUrl}
+              variant="ghost"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <ExternalIcon width={15} height={15} />
+              Répondre par Gmail à {clientEmail}
+            </ButtonLink>
+          </div>
+        </section>
+      ) : null}
 
       <section className="admin-panel" aria-labelledby="gestion-titre">
         <div className="admin-panel__head">

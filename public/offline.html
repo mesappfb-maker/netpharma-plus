@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#06291f" />
+    <title>Hors ligne · BELLA LAND &amp; F PHARMA</title>
+    <style>
+      :root {
+        color-scheme: light;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100svh;
+        display: grid;
+        place-items: center;
+        padding: 1.5rem;
+        background: #f5f2e7;
+        color: #14211c;
+        font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+        line-height: 1.55;
+      }
+      main {
+        max-width: 30rem;
+        text-align: center;
+      }
+      .embleme {
+        width: 84px;
+        height: 84px;
+        margin: 0 auto 1.25rem;
+        border-radius: 50%;
+        background: #06291f;
+        display: grid;
+        place-items: center;
+      }
+      .embleme img {
+        width: 68px;
+        height: 68px;
+        display: block;
+      }
+      .eyebrow {
+        margin: 0 0 0.5rem;
+        font-size: 0.72rem;
+        letter-spacing: 0.16em;
+        text-transform: uppercase;
+        color: #0e5c45;
+        font-weight: 700;
+      }
+      h1 {
+        margin: 0 0 0.75rem;
+        font-size: 1.9rem;
+        line-height: 1.15;
+        font-weight: 600;
+        color: #06291f;
+      }
+      p {
+        margin: 0 0 1.4rem;
+        color: #3c4a44;
+      }
+      button {
+        appearance: none;
+        border: 1px solid #0e5c45;
+        background: #0e5c45;
+        color: #fffdf8;
+        font: inherit;
+        font-weight: 600;
+        padding: 0.75rem 1.4rem;
+        border-radius: 999px;
+        cursor: pointer;
+      }
+      .nom {
+        margin-top: 1.8rem;
+        font-size: 0.78rem;
+        letter-spacing: 0.12em;
+        text-transform: uppercase;
+        color: #51625b;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="embleme">
+        <img src="/brand/embleme-clair.svg" alt="" width="68" height="68" />
+      </div>
+      <p class="eyebrow">Connexion indisponible</p>
+      <h1>Vous êtes hors ligne</h1>
+      <p>
+        Vérifiez votre connexion Internet puis réessayez. Vos demandes enregistrées sur cet appareil
+        restent sur votre téléphone et réapparaîtront dès le retour du réseau.
+      </p>
+      <button type="button" onclick="window.location.reload()">Réessayer</button>
+      <p class="nom">BELLA LAND &amp; F PHARMA</p>
+    </main>
+  </body>
+</html>

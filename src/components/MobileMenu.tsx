@@ -13,7 +13,8 @@ export interface MobileMenuProps {
   onClose: () => void;
   dialogId?: string;
   pharmacyName?: string;
-  cartCount?: number;
+  baseline?: string;
+  phoneHref?: string;
   returnFocusRef?: RefObject<HTMLElement | null>;
 }
 
@@ -22,7 +23,8 @@ export function MobileMenu({
   onClose,
   dialogId = "mobile-menu-dialog",
   pharmacyName,
-  cartCount,
+  baseline,
+  phoneHref,
   returnFocusRef,
 }: MobileMenuProps) {
   const pathname = usePathname();
@@ -92,9 +94,10 @@ export function MobileMenu({
           <MobileMenuPanel
             pathname={pathname}
             pharmacyName={pharmacyName}
+            baseline={baseline}
+            phoneHref={phoneHref}
             onClose={onClose}
             onNavigate={onClose}
-            cartCount={cartCount}
           />
         ) : null}
       </div>

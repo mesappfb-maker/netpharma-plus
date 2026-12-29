@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Button, ButtonLink } from "@/components/Button";
 import { Field } from "@/components/Field";
 import { Footer } from "@/components/Footer";
+import { DEFAULT_SETTINGS } from "@/lib/site/seed";
 import { HeartIcon, ShieldCheckIcon } from "@/components/icons";
 import {
   InteractiveFieldDemo,
@@ -17,14 +18,14 @@ export const metadata: Metadata = {
 };
 
 const SWATCHES = [
-  { token: "--brand-900", hex: "#06291f", label: "Vert profond (titres accents, pied de page)" },
+  { token: "--brand-900", hex: "#06291f", label: "Vert profond (bandeaux, pied de page, titres)" },
   { token: "--brand-700", hex: "#0e5c45", label: "Accent unique (boutons, liens, focus)" },
-  { token: "--brand-100", hex: "#e3f0eb", label: "Fond teinté doux, badges" },
-  { token: "--bg", hex: "#f7f9f8", label: "Fond général de page" },
-  { token: "--surface", hex: "#ffffff", label: "Surfaces et cartes" },
-  { token: "--ink", hex: "#14211c", label: "Texte principal (contraste élevé)" },
+  { token: "--brand-100", hex: "#e3f0eb", label: "Pastille d'icône, fond teinté discret" },
+  { token: "--bg", hex: "#f5f2e7", label: "Fond général ivoire" },
+  { token: "--surface", hex: "#fffdf8", label: "Surfaces et cartes" },
+  { token: "--ink", hex: "#14211c", label: "Texte principal (encre)" },
   { token: "--muted", hex: "#51625b", label: "Texte secondaire (conforme AA)" },
-  { token: "--line", hex: "#dce5e1", label: "Bordures discrètes" },
+  { token: "--line", hex: "#d8d2c0", label: "Filets et bordures" },
 ] as const;
 
 export default function StyleguidePage() {
@@ -32,12 +33,13 @@ export default function StyleguidePage() {
     <>
       <section className="section" style={{ paddingBottom: "1rem" }}>
         <div className="container">
-          <span className="badge">Étape 1 — Fondations et design</span>
+          <span className="badge">Guide de style</span>
           <h1 style={{ marginTop: "0.75rem" }}>Guide de style</h1>
           <p style={{ maxWidth: "46rem", color: "var(--muted)" }}>
-            Tokens repris de la section 4 du cahier des charges, polices Catamaran et Poppins
-            auto-hébergées via <code>next/font</code>, fond clair et un seul accent vert profond. Aucun
-            prix n&apos;apparaît dans les composants produits : le bouton « Demander le prix » le remplace.
+            Fond ivoire, encre, un seul accent vert profond. Polices Instrument Serif (titres),
+            Manrope (texte courant) et IBM Plex Mono (numéros de suivi, repères), auto-hébergées via{" "}
+            <code>next/font</code>. Aucun prix n&apos;apparaît dans les composants produits : le bouton
+            « Demander le prix » le remplace.
           </p>
         </div>
       </section>
@@ -70,17 +72,17 @@ export default function StyleguidePage() {
         <section className="sg-section" aria-labelledby="sg-typo">
           <div className="sg-section-head">
             <h2 id="sg-typo">2. Typographie</h2>
-            <p>Titres en Catamaran (graisse 700/800), texte courant en Poppins (400/500/600).</p>
+            <p>Titres en Instrument Serif (400), texte courant en Manrope (400/600/700), repères chiffrés en IBM Plex Mono.</p>
           </div>
           <div className="sg-panel">
             <span className="badge">Badge d&apos;information</span>{" "}
-            <span className="badge badge--neutral">Disponible</span>{" "}
-            <span className="badge badge--out">Indisponible</span>
+            <span className="pill pill--wait">En attente</span>{" "}
+            <span className="pill pill--ok">Réponse reçue</span>
             <h1 style={{ marginTop: "1rem" }}>Titre de niveau 1 — h1</h1>
             <h2>Titre de niveau 2 — h2</h2>
             <h3 style={{ fontSize: "1.25rem" }}>Titre de niveau 3 — h3</h3>
             <p>
-              Texte courant en Poppins : parapharmacie, cosmétique, diagnostic et premiers secours. Les
+              Texte courant en Manrope : parapharmacie, cosmétique, diagnostic et premiers secours. Les
               liens dans un texte sont toujours soulignés et restent <a href="#sg-typo">faciles à repérer</a>.
             </p>
             <p className="price-ask">
@@ -194,8 +196,10 @@ export default function StyleguidePage() {
             <h2 id="sg-produits">5. ProductCard (sans aucun prix)</h2>
             <p>
               Grille <code>.grid-products</code> : 2 colonnes sur téléphone, 3 dès 768 px, 4 dès 1100 px.
-              Bouton favori de 44×44 px avec <code>aria-pressed</code>, badge de disponibilité et bouton
-              « Demander le prix ». Les 3 objets ci-dessous illustrent uniquement les états de la carte.
+              Bouton favori de 44×44 px avec <code>aria-pressed</code>, mentions « Ordonnance requise »
+              et « Exemple », lien « Demander le prix » vers <code>/demande?produit=…</code>. Aucun
+              prix, aucune mention de rupture. Les 3 objets ci-dessous illustrent uniquement les états
+              de la carte.
             </p>
           </div>
           <ProductShowcase />
@@ -244,31 +248,29 @@ export default function StyleguidePage() {
               <code>layout.tsx</code>. Aperçu supplémentaire du pied de page :
             </p>
           </div>
-          <Footer />
+          <Footer settings={DEFAULT_SETTINGS} />
         </section>
 
         <section className="sg-section" aria-labelledby="sg-hero">
           <div className="sg-section-head">
-            <h2 id="sg-hero">9. Bloc Hero CSS de la section 4</h2>
+            <h2 id="sg-hero">9. Bandeau ordonnance et page d&apos;accueil</h2>
             <p>
-              Classes <code>.hero</code>, <code>.hero__content</code> de la section 4. La scène 3D
-              React Three Fiber sera ajoutée à l&apos;étape 7, avec image de repli si WebGL est absent ou si
-              l&apos;utilisateur préfère réduire les animations.
+              La page d&apos;accueil utilise <code>.home-hero</code>, <code>.strip-promises</code>,{" "}
+              <code>.cat-index</code>, <code>.steps-band</code>, <code>.rx-band</code> et{" "}
+              <code>.pharma-band</code>. Aperçu du bandeau ordonnance :
             </p>
           </div>
-          <div className="hero" style={{ minHeight: "52svh", borderRadius: "var(--radius)" }}>
-            <div className="hero__content" style={{ margin: "1.5rem" }}>
-              <span className="badge">Premiers secours et diagnostic</span>
-              <h2 style={{ marginTop: "0.75rem" }}>Retrouvez le matériel essentiel en un geste.</h2>
-              <p>Vérifiez la disponibilité avant de vous déplacer auprès de la pharmacie.</p>
-              <div className="hero__actions">
-                <ButtonLink href="#produits" variant="primary">
-                  Voir les produits
-                </ButtonLink>
-                <ButtonLink href="#sg-champs" variant="ghost">
-                  Envoyer mon ordonnance
-                </ButtonLink>
-              </div>
+          <div className="rx-band">
+            <div className="rx-band__icon" aria-hidden="true">
+              <ShieldCheckIcon width={28} height={28} />
+            </div>
+            <div className="rx-band__copy">
+              <p className="eyebrow">Produits sur ordonnance</p>
+              <h2>Certains produits ne partent jamais sans ordonnance</h2>
+              <p>
+                Photo exigée pour les produits signalés, conservée en privé et supprimée après 15
+                jours. Les médicaments réglementés ne sont jamais publiés sur le site.
+              </p>
             </div>
           </div>
         </section>

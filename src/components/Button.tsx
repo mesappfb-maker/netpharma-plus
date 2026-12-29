@@ -1,7 +1,7 @@
 import Link from "next/link";
 import type { AnchorHTMLAttributes, ButtonHTMLAttributes, ReactNode, Ref } from "react";
 
-export type ButtonVariant = "primary" | "ghost";
+export type ButtonVariant = "primary" | "ghost" | "light";
 export type ButtonSize = "md" | "sm";
 
 export function buttonClassName(options?: {
@@ -11,16 +11,17 @@ export function buttonClassName(options?: {
   className?: string;
 }): string {
   const { variant = "primary", size = "md", fullWidth = false, className } = options ?? {};
-  const classes = [
+  const variantClass =
+    variant === "ghost" ? "btn--ghost" : variant === "light" ? "btn--light" : "btn--primary";
+  return [
     "btn",
-    variant === "ghost" ? "btn--ghost" : "btn--primary",
+    variantClass,
     size === "sm" ? "btn--sm" : "",
     fullWidth ? "btn--full" : "",
     className ?? "",
   ]
     .filter(Boolean)
     .join(" ");
-  return classes;
 }
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {

@@ -7,8 +7,15 @@
   "workers_dev": true,
   "assets": {
     "directory": ".open-next/assets",
-    "binding": "ASSETS"
+    "binding": "ASSETS",
+    "html_handling": "none"
   },
+  "kv_namespaces": [
+    {
+      "binding": "SITE_DATA",
+      "id": "966cdb5b974c4eda8c8248d95092d8d6"
+    }
+  ],
   "services": [
     {
       "binding": "WORKER_SELF_REFERENCE",

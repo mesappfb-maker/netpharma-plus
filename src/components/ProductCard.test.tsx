@@ -6,54 +6,100 @@ import type { ProductCardProps } from "./ProductCard";
 
 type Assert<T extends true> = T;
 type NoPricePropOnCard = Assert<"price" extends keyof ProductCardProps ? false : true>;
-const _typeProof: NoPricePropOnCard = true;
+type NoStockPropOnCard = Assert<"inStock" extends keyof ProductCardProps ? false : true>;
+const _typeProof: [NoPricePropOnCard, NoStockPropOnCard] = [true, true];
 void _typeProof;
 
 const baseProps: ProductCardProps = {
-  slug: "tensiometre",
-  name: "Tensiomètre",
+  slug: "tensiometre-digital",
+  name: "Tensiomètre digital",
+  summary: "Mesure fiable de la tension à domicile.",
   categoryLabel: "Diagnostic",
-  imageUrl: "/illustrations/tensiometre.svg",
-  imageAlt: "Tensiomètre",
+  imageUrl: "/produits/tensiometre.jpg",
+  imageAlt: "Tensiomètre digital",
 };
 
-describe("ProductCard — confidentialité des prix et interactions", () => {
-  it("n'affiche aucun prix ni devise et remplace par « Demander le prix »", () => {
+const FORBIDDEN = /(FC|CDF|USD|\$|€|£|\bprix\s*:|rupture|indisponible|en stock|stock)/i;
+
+describe("ProductCard — aucun prix, demande privée", () => {
+  it("n'affiche aucun prix, devise, stock ni mention de rupture", () => {
     const { container } = render(<ProductCard {...baseProps} />);
     const text = container.textContent ?? "";
-    expect(text).not.toMatch(/(\d[\d\s.,]*\s?(FC|CDF|USD|\$)|\$\s*\d)/i);
-    expect(text).toContain("Demander le prix");
-    expect(screen.getByRole("button", { name: "Demander le prix de Tensiomètre" })).toBeVisible();
+    expect(text).not.toMatch(FORBIDDEN);
+    expect(text).not.toMatch(/\d[\d\s.,]*\s?(FC|CDF|USD|\$)/i);
+    expect(text).toContain("Prix communiqué en privé, uniquement à vous.");
   });
 
-  it("appelle onAskPrice avec le slug quand on demande le prix", async () => {
-    const user = userEvent.setup();
-    const onAskPrice = vi.fn();
-    render(<ProductCard {...baseProps} onAskPrice={onAskPrice} />);
-    await user.click(screen.getByRole("button", { name: "Demander le prix de Tensiomètre" }));
-    expect(onAskPrice).toHaveBeenCalledTimes(1);
-    expect(onAskPrice).toHaveBeenCalledWith("tensiometre");
+  it("renvoie vers le formulaire de demande avec le produit présélectionné", () => {
+    render(<ProductCard {...baseProps} />);
+    const ask = screen.getByRole("link", { name: "Demander le prix de Tensiomètre digital" });
+    expect(ask).toBeVisible();
+    expect(ask).toHaveAttribute("href", "/demande?produit=tensiometre-digital");
+    expect(ask).toHaveTextContent("Demander le prix");
   });
 
-  it("gère le favori avec aria-pressed et le bouton de 44px", async () => {
-    const user = userEvent.setup();
-    const onToggleWishlist = vi.fn();
-    render(<ProductCard {...baseProps} onToggleWishlist={onToggleWishlist} />);
+  it("lie le titre et l'image à la fiche produit", () => {
+    render(<ProductCard {...baseProps} />);
+    const titleLink = screen.getByRole("link", { name: "Tensiomètre digital" });
+    expect(titleLink).toHaveAttribute("href", "/produit/tensiometre-digital");
+    expect(screen.getByText("Diagnostic")).toBeInTheDocument();
+    expect(screen.getByText("Mesure fiable de la tension à domicile.")).toBeInTheDocument();
+  });
 
-    const wishButton = screen.getByRole("button", { name: "Ajouter Tensiomètre aux favoris" });
-    expect(wishButton).toHaveAttribute("aria-pressed", "false");
-
-    await user.click(wishButton);
-    expect(onToggleWishlist).toHaveBeenCalledWith("tensiometre", true);
-    expect(screen.getByRole("button", { name: "Retirer Tensiomètre des favoris" })).toHaveAttribute(
-      "aria-pressed",
-      "true"
+  it("respecte un href personnalisé", () => {
+    render(<ProductCard {...baseProps} href="/produit/autre" />);
+    expect(screen.getByRole("link", { name: "Tensiomètre digital" })).toHaveAttribute(
+      "href",
+      "/produit/autre"
     );
   });
 
-  it("affiche l'état indisponible sans inventer de stock", () => {
-    render(<ProductCard {...baseProps} inStock={false} />);
-    expect(screen.getByText("Indisponible")).toBeInTheDocument();
-    expect(screen.queryByText("Disponible")).not.toBeInTheDocument();
+  it("n'affiche aucun drapeau par défaut", () => {
+    render(<ProductCard {...baseProps} />);
+    expect(screen.queryByText("Ordonnance requise")).not.toBeInTheDocument();
+    expect(screen.queryByText("Exemple")).not.toBeInTheDocument();
+  });
+
+  it("affiche les drapeaux ordonnance et exemple quand ils sont demandés", () => {
+    render(<ProductCard {...baseProps} prescriptionRequired demo />);
+    expect(screen.getByText("Ordonnance requise")).toBeInTheDocument();
+    expect(screen.getByText("Exemple")).toBeInTheDocument();
+  });
+
+  it("gère le favori en interne avec aria-pressed", async () => {
+    const user = userEvent.setup();
+    render(<ProductCard {...baseProps} />);
+    const wish = screen.getByRole("button", { name: "Ajouter Tensiomètre digital aux favoris" });
+    expect(wish).toHaveAttribute("aria-pressed", "false");
+    await user.click(wish);
+    expect(
+      screen.getByRole("button", { name: "Retirer Tensiomètre digital des favoris" })
+    ).toHaveAttribute("aria-pressed", "true");
+  });
+
+  it("notifie le parent au clic sur le favori", async () => {
+    const user = userEvent.setup();
+    const onToggleWishlist = vi.fn();
+    render(<ProductCard {...baseProps} onToggleWishlist={onToggleWishlist} />);
+    await user.click(screen.getByRole("button", { name: "Ajouter Tensiomètre digital aux favoris" }));
+    expect(onToggleWishlist).toHaveBeenCalledWith("tensiometre-digital", true);
+  });
+
+  it("reste contrôlé lorsque wishlisted est fourni", async () => {
+    const user = userEvent.setup();
+    const onToggleWishlist = vi.fn();
+    render(
+      <ProductCard {...baseProps} wishlisted={false} onToggleWishlist={onToggleWishlist} />
+    );
+    const wish = screen.getByRole("button", { name: "Ajouter Tensiomètre digital aux favoris" });
+    await user.click(wish);
+    expect(onToggleWishlist).toHaveBeenCalledWith("tensiometre-digital", true);
+    expect(wish).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("échappe le slug dans l'URL de demande", () => {
+    render(<ProductCard {...baseProps} slug="gel main" />);
+    const ask = screen.getByRole("link", { name: "Demander le prix de Tensiomètre digital" });
+    expect(ask).toHaveAttribute("href", "/demande?produit=gel%20main");
   });
 });

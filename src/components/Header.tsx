@@ -1,20 +1,24 @@
 "use client";
 
-import Image from "next/image";
 import Link from "next/link";
 import { useRef, useState } from "react";
 import { usePathname } from "next/navigation";
 import { MAIN_NAV, isNavActive } from "@/lib/navigation";
+import { ButtonLink } from "./Button";
 import { MobileMenu } from "./MobileMenu";
-import { CartIcon, CrossMarkIcon, MenuIcon, SearchIcon, UserIcon } from "./icons";
+import { ArrowRightIcon, BellIcon, MenuIcon } from "./icons";
 
 export interface HeaderProps {
   pharmacyName?: string;
-  logoUrl?: string | null;
-  cartCount?: number;
+  baseline?: string;
+  phoneHref?: string;
 }
 
-export function Header({ pharmacyName = "Ma pharmacie", logoUrl = null, cartCount = 0 }: HeaderProps) {
+export function Header({
+  pharmacyName = "BELLA LAND & F PHARMA",
+  baseline = "Votre santé, notre priorité",
+  phoneHref,
+}: HeaderProps) {
   const pathname = usePathname();
   const [menuOpen, setMenuOpen] = useState(false);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
@@ -23,14 +27,14 @@ export function Header({ pharmacyName = "Ma pharmacie", logoUrl = null, cartCoun
     <header className="header">
       <div className="container header__inner">
         <Link href="/" className="header__brand" aria-label={`${pharmacyName} — Accueil`}>
-          {logoUrl ? (
-            <Image src={logoUrl} alt="" width={40} height={40} className="brand-logo" unoptimized />
-          ) : (
-            <span className="brand-mark" aria-hidden="true">
-              <CrossMarkIcon />
-            </span>
-          )}
-          <span className="header__brand-text">{pharmacyName}</span>
+          <span className="header__logo-tile" aria-hidden="true">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src="/brand/embleme.svg" alt="" width={52} height={52} />
+          </span>
+          <span className="header__brand-text">
+            <span className="header__name">{pharmacyName}</span>
+            <span className="header__tagline">Commande en ligne · Retrait &amp; livraison</span>
+          </span>
         </Link>
 
         <nav className="header__nav" aria-label="Navigation principale">
@@ -47,20 +51,13 @@ export function Header({ pharmacyName = "Ma pharmacie", logoUrl = null, cartCoun
         </nav>
 
         <div className="header__actions">
-          <Link href="/recherche" className="icon-btn header__icon-secondary" aria-label="Rechercher un produit">
-            <SearchIcon />
+          <Link href="/suivi" className="header__icon-btn" aria-label="Suivi de mes demandes">
+            <BellIcon width={18} height={18} />
           </Link>
-          <Link href="/panier" className="icon-btn" aria-label={cartCount > 0 ? `Panier (${cartCount} article${cartCount > 1 ? "s" : ""})` : "Panier"}>
-            <CartIcon />
-            {cartCount > 0 ? (
-              <span className="icon-btn__count" aria-hidden="true">
-                {cartCount > 99 ? "99+" : cartCount}
-              </span>
-            ) : null}
-          </Link>
-          <Link href="/mon-compte" className="icon-btn header__icon-secondary" aria-label="Mon compte">
-            <UserIcon />
-          </Link>
+          <ButtonLink href="/demande" size="sm" className="header__cta">
+            Faire une demande
+            <ArrowRightIcon width={16} height={16} />
+          </ButtonLink>
 
           <button
             ref={menuButtonRef}
@@ -80,7 +77,8 @@ export function Header({ pharmacyName = "Ma pharmacie", logoUrl = null, cartCoun
         open={menuOpen}
         onClose={() => setMenuOpen(false)}
         pharmacyName={pharmacyName}
-        cartCount={cartCount}
+        baseline={baseline}
+        phoneHref={phoneHref}
         returnFocusRef={menuButtonRef}
       />
     </header>

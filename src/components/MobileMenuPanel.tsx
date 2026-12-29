@@ -2,28 +2,31 @@
 
 import Link from "next/link";
 import { MAIN_NAV, isNavActive } from "@/lib/navigation";
+import { BrandLockup } from "./Brand";
 import { ButtonLink } from "./Button";
-import { CartIcon, CloseIcon, SearchIcon, UserIcon } from "./icons";
+import { ArrowRightIcon, CloseIcon, PhoneIcon } from "./icons";
 
 export interface MobileMenuPanelProps {
   pathname: string;
   pharmacyName?: string;
+  baseline?: string;
+  phoneHref?: string;
   onClose?: () => void;
   onNavigate?: () => void;
-  cartCount?: number;
 }
 
 export function MobileMenuPanel({
   pathname,
-  pharmacyName = "Ma pharmacie",
+  pharmacyName = "BELLA LAND & F PHARMA",
+  baseline = "Votre santé, notre priorité",
+  phoneHref,
   onClose,
   onNavigate,
-  cartCount = 0,
 }: MobileMenuPanelProps) {
   return (
     <div className="menu-panel">
       <div className="menu-panel__header">
-        <p className="menu-panel__title">Menu · {pharmacyName}</p>
+        <BrandLockup pharmacyName={pharmacyName} baseline={baseline} className="brand-lockup--compact" />
         {onClose ? (
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Fermer le menu">
             <CloseIcon />
@@ -41,33 +44,25 @@ export function MobileMenuPanel({
             onClick={onNavigate}
           >
             {item.label}
+            <ArrowRightIcon width={16} height={16} />
           </Link>
         ))}
       </nav>
 
       <div className="menu-panel__secondary">
-        <ButtonLink href="/recherche" variant="ghost" fullWidth onClick={onNavigate}>
-          <SearchIcon width={19} height={19} />
-          Rechercher un produit
+        <ButtonLink href="/demande" variant="primary" fullWidth onClick={onNavigate}>
+          Faire une demande
+          <ArrowRightIcon width={17} height={17} />
         </ButtonLink>
-        <ButtonLink
-          href="/panier"
-          variant="ghost"
-          fullWidth
-          onClick={onNavigate}
-        >
-          <CartIcon width={19} height={19} />
-          Panier{cartCount > 0 ? ` (${cartCount})` : ""}
-        </ButtonLink>
-        <ButtonLink
-          href="/mon-compte"
-          variant="primary"
-          fullWidth
-          onClick={onNavigate}
-        >
-          <UserIcon width={19} height={19} />
-          Mon compte
-        </ButtonLink>
+        {phoneHref ? (
+          <a href={phoneHref} className="menu-panel__phone" onClick={onNavigate}>
+            <PhoneIcon width={18} height={18} />
+            Appeler la pharmacie
+          </a>
+        ) : null}
+        <p className="menu-panel__note">
+          Prix communiqués en privé. Retrait et paiement au comptoir.
+        </p>
       </div>
     </div>
   );

@@ -15,32 +15,35 @@ const SHOWCASE_PRODUCTS = [
   {
     slug: "trousse-premiers-secours",
     name: "Trousse de premiers secours",
+    summary: "Trousse complète pour les petits soins du quotidien.",
     categoryLabel: "Premiers secours",
-    imageUrl: "/illustrations/trousse-premiers-secours.svg",
-    imageAlt: "Trousse de premiers secours verte avec croix blanche",
-    inStock: true,
+    imageUrl: "/produits/trousse-premiers-secours.jpg",
+    imageAlt: "Trousse de premiers secours",
+    prescriptionRequired: false,
   },
   {
-    slug: "tensiometre",
-    name: "Tensiomètre",
+    slug: "tensiometre-electronique",
+    name: "Tensiomètre électronique",
+    summary: "Mesure tensionnelle à domicile, brassard adulte.",
     categoryLabel: "Diagnostic",
-    imageUrl: "/illustrations/tensiometre.svg",
+    imageUrl: "/produits/tensiometre-electronique.jpg",
     imageAlt: "Tensiomètre électronique avec brassard",
-    inStock: true,
+    prescriptionRequired: false,
   },
   {
-    slug: "oxymetre",
-    name: "Oxymètre de pouls",
-    categoryLabel: "Diagnostic",
-    imageUrl: "/illustrations/oxymetre.svg",
-    imageAlt: "Oxymètre de pouls à écran",
-    inStock: false,
+    slug: "compresses-steriles",
+    name: "Compresses stériles",
+    summary: "Compresses stériles à usage unique pour pansements.",
+    categoryLabel: "Premiers secours",
+    imageUrl: "/produits/compresses-steriles.jpg",
+    imageAlt: "Compresses stériles",
+    prescriptionRequired: true,
   },
 ] as const;
 
 export function ProductShowcase() {
   const [wished, setWished] = useState<Record<string, boolean>>({
-    "tensiometre": true,
+    "tensiometre-electronique": true,
   });
   const [feedback, setFeedback] = useState<string>("");
 
@@ -52,18 +55,20 @@ export function ProductShowcase() {
             key={product.slug}
             slug={product.slug}
             name={product.name}
+            summary={product.summary}
             categoryLabel={product.categoryLabel}
             imageUrl={product.imageUrl}
             imageAlt={product.imageAlt}
-            inStock={product.inStock}
+            prescriptionRequired={product.prescriptionRequired}
+            demo
             wishlisted={Boolean(wished[product.slug])}
             onToggleWishlist={(slug, next) => {
-              setWished((prev) => ({ ...prev, [slug]: next }));
-            }}
-            onAskPrice={(slug) => {
               const found = SHOWCASE_PRODUCTS.find((item) => item.slug === slug);
+              setWished((prev) => ({ ...prev, [slug]: next }));
               setFeedback(
-                `Action « Demander le prix » déclenchée pour : ${found?.name ?? slug}. Aucun prix n'est affiché sur la page.`
+                next
+                  ? `Favori ajouté : ${found?.name ?? slug}.`
+                  : `Favori retiré : ${found?.name ?? slug}.`
               );
             }}
           />
@@ -135,7 +140,7 @@ export function InteractiveFieldDemo() {
           value={values.topic}
           error={errors.topic}
           options={[
-            { value: "commande", label: "Commande de produits" },
+            { value: "commande", label: "Demande de prix" },
             { value: "ordonnance", label: "Ordonnance" },
             { value: "conseil", label: "Conseil parapharmacie" },
             { value: "autre", label: "Autre question" },

@@ -1,32 +1,52 @@
 import type { Metadata, Viewport } from "next";
-import { Catamaran, Poppins } from "next/font/google";
+import { IBM_Plex_Mono, Instrument_Serif, Manrope } from "next/font/google";
 import type { ReactNode } from "react";
-import { Footer } from "@/components/Footer";
-import { Header } from "@/components/Header";
 import "./globals.css";
 
-const catamaran = Catamaran({
+const instrumentSerif = Instrument_Serif({
   subsets: ["latin"],
-  weight: ["700", "800"],
-  variable: "--font-catamaran",
+  weight: "400",
+  style: ["normal", "italic"],
+  variable: "--font-serif",
   display: "swap",
 });
 
-const poppins = Poppins({
+const manrope = Manrope({
   subsets: ["latin"],
-  weight: ["400", "500", "600"],
-  variable: "--font-poppins",
+  variable: "--font-sans",
+  display: "swap",
+});
+
+const plexMono = IBM_Plex_Mono({
+  subsets: ["latin"],
+  weight: ["400", "500"],
+  variable: "--font-mono",
   display: "swap",
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://site-officine.egliseevangeliquelaconquete.workers.dev"),
   title: {
-    default: "Ma pharmacie — Parapharmacie et premiers secours",
-    template: "%s · Ma pharmacie",
+    default: "BELLA LAND & F PHARMA — Votre santé, notre priorité",
+    template: "%s · BELLA LAND & F PHARMA",
   },
   description:
-    "Parapharmacie, cosmétique, diagnostic et premiers secours. Prix communiqués en privé sur demande et retrait au comptoir.",
-  applicationName: "Ma pharmacie",
+    "Parapharmacie, cosmétique, hygiène et matériel de soin. Aucun prix public : demandez le prix, la pharmacie vous répond en privé. Retrait au comptoir.",
+  applicationName: "BELLA LAND & F PHARMA",
+  manifest: "/manifest.webmanifest",
+  appleWebApp: {
+    capable: true,
+    title: "BELLA PHARMA",
+    statusBarStyle: "default",
+  },
+  icons: {
+    icon: [
+      { url: "/icon.svg", type: "image/svg+xml" },
+      { url: "/icons/icon-192.png", sizes: "192x192", type: "image/png" },
+      { url: "/icons/icon-512.png", sizes: "512x512", type: "image/png" },
+    ],
+    apple: "/icons/apple-touch-icon.png",
+  },
   formatDetection: {
     telephone: false,
   },
@@ -35,21 +55,15 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  themeColor: "#0e5c45",
+  themeColor: "#082B52",
   colorScheme: "light",
+  viewportFit: "cover",
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="fr" className={`${catamaran.variable} ${poppins.variable}`}>
-      <body>
-        <a href="#contenu-principal" className="skip-link">
-          Aller au contenu principal
-        </a>
-        <Header />
-        <main id="contenu-principal">{children}</main>
-        <Footer />
-      </body>
+    <html lang="fr" className={`${instrumentSerif.variable} ${manrope.variable} ${plexMono.variable}`}>
+      <body>{children}</body>
     </html>
   );
 }

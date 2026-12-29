@@ -1,0 +1,18 @@
+node_modules/
+.next/
+.open-next/
+.wrangler/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+cloudflare-env.d.ts
+
+.dev.vars
+.env
+.env.local
+.env.*.local
+public/sw.js
+public/sw.js.map
+
+# Documents de travail internes
+*.docx

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800" role="img" aria-label="Trousse de premiers secours">
+  <rect width="800" height="800" fill="#eef5f2"/>
+  <ellipse cx="400" cy="645" rx="265" ry="32" fill="#d4e6de"/>
+  <path d="M285 245v-48c0-42 34-76 76-76h78c42 0 76 34 76 76v48h-44v-44c0-20-16-36-36-36h-70c-20 0-36 16-36 36v44z" fill="#06291f"/>
+  <rect x="135" y="230" width="530" height="395" rx="44" fill="#0e5c45"/>
+  <path d="M135 340h530" stroke="#06291f" stroke-width="10"/>
+  <rect x="175" y="374" width="450" height="205" rx="22" fill="#f7f9f8"/>
+  <path d="M215 326h370" stroke="#e3f0eb" stroke-width="12" stroke-linecap="round"/>
+  <rect x="380" y="306" width="40" height="38" rx="6" fill="#06291f"/>
+  <path d="M383 432h34v42h42v34h-42v42h-34v-42h-42v-34h42z" fill="#0e5c45"/>
+</svg>

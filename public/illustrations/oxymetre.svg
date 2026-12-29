@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800" role="img" aria-label="Oxymètre de pouls">
+  <rect width="800" height="800" fill="#eef5f2"/>
+  <ellipse cx="400" cy="648" rx="230" ry="30" fill="#d4e6de"/>
+  <g transform="rotate(-16 400 400)">
+    <rect x="235" y="175" width="330" height="390" rx="86" fill="#ffffff" stroke="#0e5c45" stroke-width="10"/>
+    <rect x="268" y="210" width="264" height="170" rx="30" fill="#06291f"/>
+    <path d="M292 298h34l16-34 22 62 20-42 14 14h88" fill="none" stroke="#8ee0bf" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M295 342h120" stroke="#8ee0bf" stroke-width="8" stroke-linecap="round" opacity="0.65"/>
+    <circle cx="400" cy="435" r="28" fill="#0e5c45"/>
+    <rect x="235" y="480" width="330" height="85" rx="40" fill="#e3f0eb" stroke="#0e5c45" stroke-width="8"/>
+    <rect x="330" y="560" width="140" height="28" rx="14" fill="#0e5c45"/>
+  </g>
+</svg>

@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 800" role="img" aria-label="Tensiomètre">
+  <rect width="800" height="800" fill="#eef5f2"/>
+  <ellipse cx="400" cy="652" rx="270" ry="30" fill="#d4e6de"/>
+  <path d="M430 470c30 90 130 110 150 20 16-70-40-125-10-170" fill="none" stroke="#06291f" stroke-width="12" stroke-linecap="round"/>
+  <rect x="165" y="155" width="290" height="360" rx="42" fill="#ffffff" stroke="#0e5c45" stroke-width="8"/>
+  <rect x="197" y="192" width="226" height="150" rx="18" fill="#e3f0eb"/>
+  <path d="M216 272h42l18-38 24 74 22-52 14 16h60" fill="none" stroke="#0e5c45" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="310" cy="424" r="36" fill="#0e5c45"/>
+  <circle cx="310" cy="424" r="22" fill="#e3f0eb"/>
+  <rect x="495" y="255" width="168" height="290" rx="34" fill="#0e5c45"/>
+  <rect x="515" y="280" width="128" height="240" rx="20" fill="#06291f" opacity="0.18"/>
+  <path d="M495 335h168M495 465h168" stroke="#06291f" stroke-width="8"/>
+</svg>

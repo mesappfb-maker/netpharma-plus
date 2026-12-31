@@ -7,12 +7,14 @@ import type { ZodError } from "zod";
 import {
   adminAccountExists,
   assertAdmin,
+  changeAdminPassword,
   endAdminSession,
   setupAdminPassword,
   startAdminSession,
   verifyAdminPassword,
 } from "@/lib/site/auth";
 import { notifyRequestReply } from "@/lib/site/notify";
+import { isCatalogueProduct } from "@/lib/site/catalogue";
 import { PASSWORD_MIN_LENGTH, randomHex } from "@/lib/site/password";
 import { sha256Hex } from "@/lib/site/push";
 import { checkRateLimit, getClientIp } from "@/lib/site/rateLimit";
@@ -26,11 +28,13 @@ import {
 } from "@/lib/site/rules";
 import {
   deleteHeroImage,
+  deleteProductImage,
   readSiteData,
   saveRequestReply,
   updateRequestStatus,
   writeHeroImage,
   writeLiaisonKeyHash,
+  writeProductImage,
   writeSiteData,
 } from "@/lib/site/store";
 import {
@@ -134,6 +138,75 @@ export async function logoutAction(): Promise<void> {
   redirect("/admin/connexion");
 }
 
+export async function changePasswordAction(
+  _prev: ActionState,
+  formData: FormData
+): Promise<ActionState> {
+  await assertAdmin();
+  const requestHeaders = await headers();
+  const ip = getClientIp(requestHeaders);
+  const limit = checkRateLimit(`admin-password:${ip}`, 8, 10 * 60 * 1000);
+  if (!limit.allowed) {
+    return {
+      ok: false,
+      message: `Trop de tentatives. Réessayez dans ${limit.retryAfterSeconds} secondes.`,
+    };
+  }
+
+  const currentPassword = readString(formData, "currentPassword");
+  const newPassword = readString(formData, "newPassword");
+  const confirmPassword = readString(formData, "confirmPassword");
+
+  if (!currentPassword) {
+    return { ok: false, fieldErrors: { currentPassword: "Saisissez votre mot de passe actuel." } };
+  }
+  if (newPassword.length < PASSWORD_MIN_LENGTH) {
+    return {
+      ok: false,
+      fieldErrors: {
+        newPassword: `Choisissez au moins ${PASSWORD_MIN_LENGTH} caractères.`,
+      },
+    };
+  }
+  if (newPassword !== confirmPassword) {
+    return {
+      ok: false,
+      fieldErrors: { confirmPassword: "Les deux mots de passe ne correspondent pas." },
+    };
+  }
+  if (newPassword === currentPassword) {
+    return {
+      ok: false,
+      fieldErrors: { newPassword: "Choisissez un mot de passe différent de l'actuel." },
+    };
+  }
+
+  const result = await changeAdminPassword(currentPassword, newPassword);
+  if (result === "invalid-current") {
+    return { ok: false, fieldErrors: { currentPassword: "Mot de passe actuel incorrect." } };
+  }
+  if (result === "weak") {
+    return {
+      ok: false,
+      fieldErrors: { newPassword: `Choisissez au moins ${PASSWORD_MIN_LENGTH} caractères.` },
+    };
+  }
+  if (result === "missing-account") {
+    return {
+      ok: false,
+      message: "Aucun compte administrateur : reconnectez-vous pour le créer.",
+    };
+  }
+
+  // Toutes les anciennes sessions sont révoquées ; on rouvre la session en cours.
+  await startAdminSession();
+  revalidatePath("/admin", "layout");
+  return {
+    ok: true,
+    message: "Mot de passe modifié. Les autres appareils connectés ont été déconnectés.",
+  };
+}
+
 export async function saveSettingsAction(
   _prev: ActionState,
   formData: FormData
@@ -177,6 +250,7 @@ export async function saveSettingsAction(
     heroTitle: readString(formData, "heroTitle"),
     heroText: readString(formData, "heroText"),
     heroImageUrl,
+    heroImageOnly: readChecked(formData, "heroImageOnly"),
     ctaPrimary: {
       label: readString(formData, "ctaPrimaryLabel"),
       href: readString(formData, "ctaPrimaryHref"),
@@ -270,6 +344,8 @@ export async function saveCoordonneesAction(
     address: readString(formData, "address"),
     openingHours: readString(formData, "openingHours"),
     itineraryUrl: readString(formData, "itineraryUrl"),
+    latitude: readString(formData, "latitude"),
+    longitude: readString(formData, "longitude"),
   };
   const parsed = siteSettingsSchema.safeParse(candidate);
   if (!parsed.success) {
@@ -309,6 +385,29 @@ export async function saveProductAction(
         slugify(name),
         data.products.map((product) => product.slug)
       );
+
+  // Visuel téléversé depuis l'admin (facultatif) : remplace l'adresse du visuel.
+  const imageFile = formData.get("imageFile");
+  let uploadedImageDataUrl: string | null = null;
+  if (imageFile && typeof imageFile !== "string" && imageFile.size > 0) {
+    if (imageFile.size > HERO_IMAGE_MAX_BYTES) {
+      return {
+        ok: false,
+        message: "L'image du produit est trop lourde (3 Mo maximum).",
+        fieldErrors: { imageFile: "Image trop lourde (3 Mo maximum)." },
+      };
+    }
+    const imageBytes = new Uint8Array(await imageFile.arrayBuffer());
+    const imageMime = sniffImageMime(imageBytes);
+    if (!imageMime) {
+      return {
+        ok: false,
+        message: "Choisissez une image JPEG, PNG ou WebP pour le produit.",
+        fieldErrors: { imageFile: "Format non reconnu (JPEG, PNG ou WebP)." },
+      };
+    }
+    uploadedImageDataUrl = `data:${imageMime};base64,${bytesToBase64(imageBytes)}`;
+  }
 
   const candidate = {
     id: existing?.id ?? `prod-${randomHex(6)}`,
@@ -352,6 +451,22 @@ export async function saveProductAction(
     notice = " Un produit non publié ne peut pas être mis en avant : la mise en avant a été retirée.";
   }
 
+  if (uploadedImageDataUrl) {
+    const stored = await writeProductImage(product.id, uploadedImageDataUrl);
+    if (!stored) {
+      return {
+        ok: false,
+        message: "L'image du produit n'a pas pu être enregistrée. Réessayez.",
+        fieldErrors: { imageFile: "Enregistrement impossible." },
+      };
+    }
+    product = {
+      ...product,
+      demo: false,
+      imageUrl: `/api/media/produit/${product.id}?v=${Date.now()}`,
+    };
+  }
+
   const products = existing
     ? data.products.map((item) => (item.id === existing.id ? product : item))
     : [...data.products, product];
@@ -380,6 +495,7 @@ export async function deleteProductAction(formData: FormData): Promise<void> {
     ...data,
     products: data.products.filter((product) => product.id !== id),
   });
+  await deleteProductImage(id);
   revalidateSite();
   redirect("/admin/produits?supprime=1");
 }
@@ -407,6 +523,7 @@ export async function addCategoryAction(
     name,
     description,
     allowedOnSite: !regulated,
+    hidden: false,
   });
   if (!parsed.success) {
     return {
@@ -443,13 +560,21 @@ export async function toggleCategoryAction(formData: FormData): Promise<void> {
     redirect("/admin/categories?reglementee=1");
   }
   const categories: SiteCategory[] = data.categories.map((category) =>
-    category.id === target.id ? { ...category, allowedOnSite: nextAllowed } : category
+    category.id === target.id
+      ? { ...category, allowedOnSite: nextAllowed, hidden: false }
+      : category
   );
   let products = data.products;
   if (!nextAllowed) {
     products = data.products.map((product) =>
       product.categoryId === target.id
         ? { ...product, published: false, featured: false }
+        : product
+    );
+  } else {
+    products = data.products.map((product) =>
+      product.categoryId === target.id && isCatalogueProduct(product)
+        ? { ...product, published: true }
         : product
     );
   }
@@ -460,6 +585,33 @@ export async function toggleCategoryAction(formData: FormData): Promise<void> {
       ? "/admin/categories?autorisee=1"
       : "/admin/categories?bloquee=1"
   );
+}
+
+/**
+ * Masque une catégorie des menus, rayons et listes sans la dépublier : ses produits
+ * restent accessibles via la recherche et les liens directs.
+ */
+export async function toggleCategoryMenuAction(formData: FormData): Promise<void> {
+  await assertAdmin();
+  const id = readString(formData, "id");
+  const data = await readSiteData();
+  const target = data.categories.find((category) => category.id === id);
+  if (!target) {
+    redirect("/admin/categories?introuvable=1");
+  }
+  if (isRegulatedCategory(target)) {
+    redirect("/admin/categories?reglementee=1");
+  }
+  if (!target.allowedOnSite) {
+    redirect("/admin/categories?bloquee=1");
+  }
+  const nextHidden = target.hidden !== true;
+  const categories: SiteCategory[] = data.categories.map((category) =>
+    category.id === target.id ? { ...category, hidden: nextHidden } : category
+  );
+  await writeSiteData({ ...data, categories });
+  revalidateSite();
+  redirect(nextHidden ? "/admin/categories?menu=masque" : "/admin/categories?menu=affiche");
 }
 
 export async function replyToRequestAction(

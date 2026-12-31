@@ -2,14 +2,14 @@ import type { Metadata } from "next";
 import Image from "next/image";
 import { ButtonLink } from "@/components/Button";
 import { ArrowRightIcon, BellIcon, LockIcon, ShieldCheckIcon, StoreIcon } from "@/components/icons";
+import { SITE_CONFIG } from "@/lib/site/brand";
 import { readSiteData } from "@/lib/site/store";
 
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "À propos",
-  description:
-    "BELLA LAND & F PHARMA — Votre santé, notre priorité. Nous vendons des génériques et des spécialités.",
+  description: `${SITE_CONFIG.pharmacyName} — ${SITE_CONFIG.baseline}. Nous vendons des génériques et des spécialités.`,
 };
 
 export default async function AProposPage() {
@@ -31,7 +31,7 @@ export default async function AProposPage() {
           <figure className="about-figure">
             <Image
               src="/ambiances/comptoir.jpg"
-              alt="Pharmacienne au comptoir de BELLA LAND & F PHARMA"
+              alt={`Pharmacienne au comptoir de ${SITE_CONFIG.pharmacyName}`}
               width={1200}
               height={800}
               sizes="(min-width: 960px) 48vw, 100vw"
@@ -83,8 +83,8 @@ export default async function AProposPage() {
               <li>
                 <StoreIcon width={18} height={18} />
                 <span>
-                  <strong>Le retrait au comptoir.</strong> Aucun paiement en ligne : vous réglez
-                  et retirez votre produit sur place.
+                  <strong>Le retrait au comptoir ou la livraison.</strong> Aucun paiement en ligne :
+                  vous réglez et retirez votre produit sur place, ou vous vous faites livrer.
                 </span>
               </li>
             </ul>

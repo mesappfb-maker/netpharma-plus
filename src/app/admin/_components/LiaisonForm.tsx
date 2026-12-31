@@ -3,6 +3,8 @@
 import { useActionState, useState } from "react";
 import { Button } from "@/components/Button";
 import { CheckIcon } from "@/components/icons";
+import { formatDateTimeFr } from "@/lib/site/requests";
+import type { CatalogueMeta } from "@/lib/site/types";
 import { saveLiaisonKeyAction } from "../actions";
 import type { ActionState } from "../action-state";
 
@@ -10,9 +12,10 @@ export interface LiaisonFormProps {
   configured: boolean;
   configuredAt: string | null;
   baseUrl: string;
+  catalogue: CatalogueMeta | null;
 }
 
-export function LiaisonForm({ configured, configuredAt, baseUrl }: LiaisonFormProps) {
+export function LiaisonForm({ configured, configuredAt, baseUrl, catalogue }: LiaisonFormProps) {
   const [state, formAction, pending] = useActionState<ActionState, FormData>(
     saveLiaisonKeyAction,
     { ok: false }
@@ -103,11 +106,66 @@ export function LiaisonForm({ configured, configuredAt, baseUrl }: LiaisonFormPr
         </div>
       </form>
 
+      <div className="liaison__catalogue">
+        <h2 className="liaison__catalogue-title">Catalogue NetPharma+ → boutique</h2>
+        {catalogue ? (
+          <>
+            <p className="liaison__status">
+              <CheckIcon width={16} height={16} /> Dernière synchronisation le{" "}
+              {formatDateTimeFr(catalogue.syncedAt)}
+            </p>
+            <dl className="admin-facts">
+              <div>
+                <dt>Branche</dt>
+                <dd>
+                  {catalogue.brancheCode}
+                  {catalogue.brancheNom ? ` — ${catalogue.brancheNom}` : ""}
+                </dd>
+              </div>
+              <div>
+                <dt>Produits publiés</dt>
+                <dd>
+                  {catalogue.publishedCount} / {catalogue.productCount}
+                </dd>
+              </div>
+              <div>
+                <dt>Catégories</dt>
+                <dd>{catalogue.categoryCount}</dd>
+              </div>
+            </dl>
+          </>
+        ) : (
+          <p className="liaison__status">
+            Aucun catalogue synchronisé pour le moment. Publiez la liste des produits de la branche
+            depuis NetPharma+ (ou avec l&apos;outil <code>outils/publier-catalogue</code>) : elle
+            alimente la boutique automatiquement.
+          </p>
+        )}
+        <p className="field__hint">
+          Les produits venant de NetPharma+ ne sont jamais supprimés du côté de l&apos;application :
+          le site ne reçoit que les noms, catégories et conditionnements, aucun prix. Les catégories
+          réglementées (médicaments, antibiotiques, psychotropes…) restent verrouillées et leurs
+          produits restent en brouillon.
+        </p>
+      </div>
+
       <dl className="liaison__docs">
         <div>
           <dt>Adresse du site</dt>
           <dd>
             <code>{baseUrl}</code>
+          </dd>
+        </div>
+        <div>
+          <dt>Synchroniser le catalogue de la branche</dt>
+          <dd>
+            <code>POST {baseUrl}/api/liaison/catalogue</code>
+          </dd>
+        </div>
+        <div>
+          <dt>État de la dernière synchronisation</dt>
+          <dd>
+            <code>GET {baseUrl}/api/liaison/catalogue</code>
           </dd>
         </div>
         <div>

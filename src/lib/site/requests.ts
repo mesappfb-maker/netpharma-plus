@@ -1,4 +1,4 @@
-import type { PublicTrackingView, RequestRecord } from "./types";
+import type { PublicTrackingView, RequestItem, RequestRecord } from "./types";
 
 export function formatPickupNo(sequence: number): string {
   return `D-${sequence}`;
@@ -16,14 +16,39 @@ export function toPublicTrackingView(record: RequestRecord): PublicTrackingView 
   return {
     id: record.id,
     pickupNo: record.pickupNo,
-    productName: record.productName,
-    quantity: record.quantity,
+    items: record.items.map((item) => ({
+      name: item.productName,
+      quantity: item.quantity,
+      free: item.free === true,
+      requiresPrescription: item.requiresPrescription,
+    })),
     createdAt: record.createdAt,
     requiresPrescription: record.requiresPrescription,
     status: record.status,
     reply: record.reply ?? "",
     repliedAt: record.repliedAt ?? "",
   };
+}
+
+/** Libellé court pour les listes : premier produit + nombre d'autres lignes. */
+export function summarizeRequestItems(items: readonly RequestItem[]): string {
+  const first = items[0];
+  if (!first) return "Demande";
+  const others = items.length - 1;
+  if (others <= 0) return first.productName;
+  return `${first.productName} +${others} autre${others > 1 ? "s" : ""}`;
+}
+
+export function summarizeTrackingItems(items: readonly { name: string }[]): string {
+  const first = items[0];
+  if (!first) return "Demande";
+  const others = items.length - 1;
+  if (others <= 0) return first.name;
+  return `${first.name} +${others} autre${others > 1 ? "s" : ""}`;
+}
+
+export function countRequestArticles(items: readonly Pick<RequestItem, "quantity">[]): number {
+  return items.reduce((sum, item) => sum + item.quantity, 0);
 }
 
 export type SniffedImageMime = "image/jpeg" | "image/png" | "image/webp";

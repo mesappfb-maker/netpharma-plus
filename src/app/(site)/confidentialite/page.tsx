@@ -1,13 +1,13 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { SITE_CONFIG } from "@/lib/site/brand";
 import { readSiteData } from "@/lib/site/store";
 
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "Politique de confidentialité",
-  description:
-    "Comment la pharmacie BELLA LAND & F PHARMA traite vos données de demande de prix, vos photos d'ordonnance et vos notifications.",
+  description: `Comment la pharmacie ${SITE_CONFIG.pharmacyName} traite vos données de demande de prix, vos photos d'ordonnance et vos notifications.`,
 };
 
 export default async function ConfidentialitePage() {
@@ -50,8 +50,26 @@ export default async function ConfidentialitePage() {
             <li>
               lorsque le produit l&apos;exige, la photo de votre ordonnance ;
             </li>
-            <li>la date et l&apos;heure de la demande, ainsi qu&apos;un numéro de suivi.</li>
+            <li>
+              si vous choisissez de partager votre position, vos coordonnées GPS (uniquement
+              pour estimer la distance et organiser une livraison) ;
+            </li>
+            <li>la date et l&apos;heure de la demande, ainsi qu&apos;un numéro de suivi ;</li>
+            <li>
+              si vous créez un compte client facultatif, votre nom, votre téléphone, votre
+              e-mail éventuel et un mot de passe conservé uniquement sous forme d&apos;empreinte
+              chiffrée (jamais en clair).
+            </li>
           </ul>
+          <p>
+            Le compte client est entièrement facultatif : vous pouvez envoyer une demande sans
+            compte. Le compte sert uniquement à retrouver vos demandes et les réponses de la
+            pharmacie dans un même espace personnel.
+          </p>
+          <p>
+            Le partage de position est toujours facultatif : il n&apos;est demandé qu&apos;après
+            votre accord explicite et vous pouvez envoyer votre demande sans le faire.
+          </p>
           <p>
             Un identifiant technique aléatoire est également créé pour permettre le suivi de votre
             demande depuis ce téléphone.
@@ -61,8 +79,8 @@ export default async function ConfidentialitePage() {
           <p>
             Ces données servent exclusivement à répondre à votre demande : établir le prix,
             vérifier l&apos;ordonnance lorsque cela est requis, vous communiquer la réponse et
-            organiser le retrait au comptoir. Elles ne sont ni vendues, ni utilisées à des fins
-            publicitaires, ni communiquées à des tiers.
+            organiser le retrait au comptoir ou la livraison. Elles ne sont ni vendues, ni
+            utilisées à des fins publicitaires, ni communiquées à des tiers.
           </p>
 
           <h2>4. Aucun prix public</h2>
@@ -118,8 +136,11 @@ export default async function ConfidentialitePage() {
           <h2>10. Vos droits</h2>
           <p>
             Vous pouvez demander l&apos;accès, la rectification ou la suppression de vos données
-            en contactant la pharmacie via la page <Link href="/contact">Contact</Link>. La
-            suppression automatique intervient au plus tard 15 jours après votre demande.
+            en contactant la pharmacie via la page <Link href="/contact">Contact</Link>. Si vous
+            avez créé un compte client, vous pouvez modifier vos informations ou supprimer
+            définitivement votre compte à tout moment depuis la page{" "}
+            <Link href="/mon-compte">Mon compte</Link>. La suppression automatique des demandes
+            intervient au plus tard 15 jours après leur envoi.
           </p>
         </div>
       </section>

@@ -5,6 +5,7 @@ export interface NavItem {
 
 export const MAIN_NAV: readonly NavItem[] = [
   { label: "Accueil", href: "/" },
+  { label: "Départements", href: "/shop-by-department" },
   { label: "Boutique", href: "/boutique" },
   { label: "À propos", href: "/a-propos" },
   { label: "FAQ", href: "/faq" },

@@ -3,6 +3,7 @@
 import { useEffect, useRef } from "react";
 import type { RefObject } from "react";
 import { usePathname } from "next/navigation";
+import type { HeaderCategory } from "./Header";
 import { MobileMenuPanel } from "./MobileMenuPanel";
 
 const FOCUSABLE =
@@ -15,6 +16,8 @@ export interface MobileMenuProps {
   pharmacyName?: string;
   baseline?: string;
   phoneHref?: string;
+  clientName?: string | null;
+  categories?: readonly HeaderCategory[];
   returnFocusRef?: RefObject<HTMLElement | null>;
 }
 
@@ -25,6 +28,8 @@ export function MobileMenu({
   pharmacyName,
   baseline,
   phoneHref,
+  clientName = null,
+  categories = [],
   returnFocusRef,
 }: MobileMenuProps) {
   const pathname = usePathname();
@@ -96,6 +101,8 @@ export function MobileMenu({
             pharmacyName={pharmacyName}
             baseline={baseline}
             phoneHref={phoneHref}
+            clientName={clientName}
+            categories={categories}
             onClose={onClose}
             onNavigate={onClose}
           />

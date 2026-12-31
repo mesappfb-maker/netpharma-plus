@@ -3,6 +3,8 @@ import Link from "next/link";
 import { ButtonLink } from "@/components/Button";
 import { DemandeForm } from "@/components/DemandeForm";
 import { BellIcon, LockIcon, ShieldCheckIcon, StoreIcon } from "@/components/icons";
+import { getCurrentClient } from "@/lib/site/clientAuth";
+import { parseGeoPoint } from "@/lib/site/geo";
 import { categoryById, getPublicProducts } from "@/lib/site/rules";
 import { readSiteData } from "@/lib/site/store";
 
@@ -11,7 +13,7 @@ export const dynamic = "force-dynamic";
 export const metadata: Metadata = {
   title: "Faire une demande",
   description:
-    "Demandez le prix d'un produit : la pharmacie vous répond en privé dans votre suivi. Photo d'ordonnance exigée pour les produits signalés.",
+    "Composez votre sélection de produits et demandez leur prix : la pharmacie vous répond en privé dans votre suivi. Produit introuvable ? Décrivez-le. Photo d'ordonnance exigée pour les produits signalés.",
 };
 
 export default async function DemandePage({
@@ -21,6 +23,7 @@ export default async function DemandePage({
 }) {
   const params = await searchParams;
   const data = await readSiteData();
+  const client = await getCurrentClient();
   const products = getPublicProducts(data).map((product) => ({
     slug: product.slug,
     name: product.name,
@@ -32,18 +35,19 @@ export default async function DemandePage({
     typeof params.produit === "string" && products.some((p) => p.slug === params.produit)
       ? params.produit
       : "";
+  const pharmacyCoords = parseGeoPoint(data.settings.latitude, data.settings.longitude);
 
   return (
     <>
       <header className="page-hero">
         <div className="container">
           <p className="eyebrow">Demande privée</p>
-          <h1>Faire une demande de prix</h1>
+          <h1>Faire ma demande de prix</h1>
           <p className="page-hero__text">
-            Indiquez le produit et la quantité souhaités. La pharmacie vous répond
-            personnellement dans votre suivi — le prix n&apos;est jamais publié en ligne.
-            Aucune inscription n&apos;est nécessaire : votre téléphone (obligatoire) et, si vous
-            le souhaitez, votre e-mail Gmail.
+            Sélectionnez un ou plusieurs produits et leurs quantités, ou décrivez celui que vous
+            recherchez. La pharmacie vous répond personnellement dans votre suivi — le prix
+            n&apos;est jamais publié en ligne. Aucune inscription n&apos;est nécessaire : votre
+            téléphone (obligatoire) et, si vous le souhaitez, votre e-mail Gmail.
           </p>
         </div>
       </header>
@@ -51,27 +55,16 @@ export default async function DemandePage({
       <section className="section section--tight">
         <div className="container demande-layout">
           <div>
-            {products.length > 0 ? (
-              <DemandeForm
-                products={products}
-                defaultSlug={defaultSlug}
-                whatsapp={data.settings.whatsapp}
-                pharmacyName={data.settings.pharmacyName}
-              />
-            ) : (
-              <div className="empty-state">
-                <h2>La boutique en ligne se prépare</h2>
-                <p>
-                  Aucun produit n&apos;est publié pour le moment. Revenez bientôt ou contactez la
-                  pharmacie directement.
-                </p>
-                <div className="empty-state__actions">
-                  <ButtonLink href="/contact" variant="primary">
-                    Nous contacter
-                  </ButtonLink>
-                </div>
-              </div>
-            )}
+            <DemandeForm
+              products={products}
+              defaultSlug={defaultSlug}
+              defaultName={client?.name ?? ""}
+              defaultPhone={client?.phone ?? ""}
+              defaultEmail={client?.email ?? ""}
+              whatsapp={data.settings.whatsapp}
+              pharmacyName={data.settings.pharmacyName}
+              pharmacyCoords={pharmacyCoords}
+            />
           </div>
 
           <aside className="demande-aside" aria-label="Informations pratiques">
@@ -88,7 +81,7 @@ export default async function DemandePage({
                   <span>2</span>
                   <p>
                     La pharmacie examine votre demande et vous répond en privé : prix,
-                    disponibilité et instructions de retrait.
+                    disponibilité et instructions de retrait ou de livraison.
                   </p>
                 </li>
                 <li>
@@ -100,7 +93,10 @@ export default async function DemandePage({
                 </li>
                 <li>
                   <span>4</span>
-                  <p>Vous retirez et payez au comptoir en présentant votre numéro de suivi.</p>
+                  <p>
+                    Vous retirez et payez au comptoir en présentant votre numéro de suivi, ou
+                    vous vous faites livrer : la livraison est possible.
+                  </p>
                 </li>
               </ol>
               <ButtonLink href="/suivi" variant="ghost" size="sm" fullWidth>
@@ -128,7 +124,7 @@ export default async function DemandePage({
                 </li>
                 <li>
                   <StoreIcon width={16} height={16} />
-                  <span>Aucun paiement en ligne : tout se règle au comptoir.</span>
+                  <span>Aucun paiement en ligne : tout se règle au comptoir ou à la livraison.</span>
                 </li>
               </ul>
               <p className="aside-note">

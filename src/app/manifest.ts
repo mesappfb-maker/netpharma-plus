@@ -1,19 +1,19 @@
 import type { MetadataRoute } from "next";
+import { SITE_CONFIG } from "@/lib/site/brand";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: "BELLA LAND & F PHARMA",
-    short_name: "BELLA PHARMA",
-    description:
-      "Votre santé, notre priorité. Demandez le prix d'un produit, la pharmacie vous répond en privé.",
+    name: SITE_CONFIG.pharmacyName,
+    short_name: SITE_CONFIG.shortName,
+    description: `${SITE_CONFIG.baseline}. Demandez le prix d'un produit, la pharmacie vous répond en privé.`,
     lang: "fr",
     dir: "ltr",
     start_url: "/",
     scope: "/",
     display: "standalone",
     orientation: "portrait-primary",
-    background_color: "#f5f2e7",
-    theme_color: "#06291f",
+    background_color: "#f3f7f8",
+    theme_color: SITE_CONFIG.themeColor,
     categories: ["shopping", "health", "medical"],
     icons: [
       {
@@ -37,7 +37,7 @@ export default function manifest(): MetadataRoute.Manifest {
     ],
     shortcuts: [
       {
-        name: "Suivi de ma demande",
+        name: "Mon tableau de bord",
         short_name: "Suivi",
         description: "Voir les réponses de la pharmacie et activer les alertes",
         url: "/suivi",
@@ -46,7 +46,7 @@ export default function manifest(): MetadataRoute.Manifest {
       {
         name: "Faire une demande",
         short_name: "Demande",
-        description: "Demander le prix d'un produit",
+        description: "Sélectionner des produits et demander leur prix",
         url: "/demande",
         icons: [{ src: "/icons/icon-192.png", sizes: "192x192", type: "image/png" }],
       },

@@ -255,9 +255,10 @@ export default function StyleguidePage() {
           <div className="sg-section-head">
             <h2 id="sg-hero">9. Bandeau ordonnance et page d&apos;accueil</h2>
             <p>
-              La page d&apos;accueil utilise <code>.home-hero</code>, <code>.strip-promises</code>,{" "}
-              <code>.cat-index</code>, <code>.steps-band</code>, <code>.rx-band</code> et{" "}
-              <code>.pharma-band</code>. Aperçu du bandeau ordonnance :
+              La page d&apos;accueil utilise <code>.home-hero</code>, <code>.home-dept</code>,{" "}
+              <code>.strip-promises</code>, <code>.steps-band</code>, <code>.rx-band</code> et{" "}
+              <code>.pharma-band</code> ; la page <code>/shop-by-department</code> utilise{" "}
+              <code>.dept-grid</code>. Aperçu du bandeau ordonnance :
             </p>
           </div>
           <div className="rx-band">

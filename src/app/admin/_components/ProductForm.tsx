@@ -21,6 +21,7 @@ export function ProductForm({
   const [categoryId, setCategoryId] = useState(
     product?.categoryId ?? categories[0]?.id ?? ""
   );
+  const [imagePreview, setImagePreview] = useState<string | null>(product?.imageUrl ?? null);
   const category = categories.find((item) => item.id === categoryId);
   const blocked = Boolean(category && !category.allowedOnSite);
   const errors = state.fieldErrors ?? {};
@@ -197,14 +198,52 @@ export function ProductForm({
               aria-describedby="product-image-url-hint"
             />
             <p className="field__hint" id="product-image-url-hint">
-              Chemin d&apos;un visuel du site (/produits/…) ou adresse https:// d&apos;une image.
-              Les visuels existants se trouvent dans public/produits.
+              Chemin d&apos;un visuel du site (/produits/…), adresse https:// d&apos;une image, ou
+              visuel envoyé depuis le champ ci-dessous. Les visuels existants se trouvent dans
+              public/produits.
             </p>
             {errors.imageUrl ? (
               <p className="field__error" role="alert">
                 {errors.imageUrl}
               </p>
             ) : null}
+          </div>
+
+          <div className="field admin-form-grid__full">
+            <label htmlFor="product-image-file">Ajouter ou remplacer l&apos;image du produit</label>
+            <div className="product-image-upload">
+              <span className="product-image-upload__preview" aria-hidden="true">
+                {imagePreview ? (
+                  /* eslint-disable-next-line @next/next/no-img-element */
+                  <img src={imagePreview} alt="" />
+                ) : (
+                  <span>Pas d&apos;image</span>
+                )}
+              </span>
+              <span className="product-image-upload__controls">
+                <input
+                  id="product-image-file"
+                  name="imageFile"
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp"
+                  aria-invalid={errors.imageFile ? true : undefined}
+                  onChange={(event) => {
+                    const file = event.target.files?.[0];
+                    if (file) setImagePreview(URL.createObjectURL(file));
+                  }}
+                />
+                <span className="field__hint">
+                  JPEG, PNG ou WebP (3 Mo maximum). L&apos;image envoyée remplace l&apos;adresse
+                  ci-dessus et s&apos;affiche tout de suite dans la boutique. Laissez vide pour
+                  conserver l&apos;image actuelle.
+                </span>
+                {errors.imageFile ? (
+                  <span className="field__error" role="alert">
+                    {errors.imageFile}
+                  </span>
+                ) : null}
+              </span>
+            </div>
           </div>
         </div>
 

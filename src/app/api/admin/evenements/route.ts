@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { isAdminAuthenticated } from "@/lib/site/auth";
 import { checkRateLimit, getClientIp } from "@/lib/site/rateLimit";
+import { summarizeRequestItems } from "@/lib/site/requests";
 import { listRequests, readSiteRevision } from "@/lib/site/store";
 import type { RequestStatus } from "@/lib/site/types";
 
@@ -30,7 +31,7 @@ async function buildSummary(revision: string | null): Promise<AdminSummary> {
       .map((record) => ({
         id: record.id,
         pickupNo: record.pickupNo,
-        productName: record.productName,
+        productName: summarizeRequestItems(record.items),
         name: record.name,
         createdAt: record.createdAt,
       })),

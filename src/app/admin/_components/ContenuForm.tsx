@@ -92,6 +92,21 @@ export function ContenuForm({
           Cette image s&apos;affiche en grand derrière le titre de la page d&apos;accueil, avec un
           léger effet de parallaxe. Formats acceptés : JPEG, PNG ou WebP (3 Mo maximum).
         </p>
+        <label className="check hero-admin__mode">
+          <input
+            type="checkbox"
+            name="heroImageOnly"
+            defaultChecked={settings.heroImageOnly}
+          />
+          <span>
+            <strong>Mode publicité : image seule en fond</strong>
+            <span>
+              Masque le texte, les boutons et la présentation du bandeau pour afficher uniquement
+              l&apos;image en fond, sur toute la largeur. Idéal pour une affiche ou une bannière
+              publicitaire.
+            </span>
+          </span>
+        </label>
         <div className="hero-admin">
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img

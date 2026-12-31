@@ -1,7 +1,7 @@
 import { sha256Hex } from "./push";
 import { timingSafeStringEqual } from "./rateLimit";
 import { readLiaison } from "./store";
-import type { RequestRecord, RequestStatus } from "./types";
+import type { RequestItem, RequestRecord, RequestStatus } from "./types";
 
 export function extractLiaisonKey(headers: Headers): string {
   const direct = headers.get("x-liaison-cle");
@@ -28,10 +28,7 @@ export interface LiaisonDemande {
   name: string;
   phone: string;
   note: string;
-  productId: string;
-  productSlug: string;
-  productName: string;
-  quantity: number;
+  items: RequestItem[];
   requiresPrescription: boolean;
   hasPrescriptionPhoto: boolean;
   status: RequestStatus;
@@ -48,10 +45,7 @@ export function toLiaisonDemande(record: RequestRecord): LiaisonDemande {
     name: record.name,
     phone: record.phone,
     note: record.note,
-    productId: record.productId,
-    productSlug: record.productSlug,
-    productName: record.productName,
-    quantity: record.quantity,
+    items: record.items,
     requiresPrescription: record.requiresPrescription,
     hasPrescriptionPhoto: record.hasPrescriptionPhoto,
     status: record.status,

@@ -3,8 +3,8 @@
 import Image from "next/image";
 import Link from "next/link";
 import { useState } from "react";
+import { AddToSelectionButton } from "./AddToSelectionButton";
 import { ButtonLink } from "./Button";
-import { Parallax } from "./Parallax";
 import { HeartIcon, LockIcon } from "./icons";
 
 export interface ProductCardProps {
@@ -62,17 +62,15 @@ export function ProductCard({
     <article className="card" data-product-slug={slug}>
       <div className="card__media-wrap">
         <Link href={detailHref} className="card__media-link" tabIndex={-1} aria-hidden="true">
-          <Parallax speed={0.04} clamp={14} className="card__media-shift">
-            <Image
-              src={imageUrl}
-              alt={imageAlt}
-              width={800}
-              height={800}
-              className="card__media"
-              priority={priority}
-              sizes="(min-width: 1100px) 25vw, (min-width: 768px) 33vw, 50vw"
-            />
-          </Parallax>
+          <Image
+            src={imageUrl}
+            alt={imageAlt}
+            width={800}
+            height={800}
+            className="card__media"
+            priority={priority}
+            sizes="(min-width: 1100px) 25vw, (min-width: 768px) 33vw, 50vw"
+          />
         </Link>
         <button
           type="button"
@@ -104,6 +102,7 @@ export function ProductCard({
           <span>Prix communiqué en privé, uniquement à vous.</span>
         </p>
         <div className="card__action">
+          <AddToSelectionButton slug={slug} name={name} fullWidth />
           <ButtonLink
             href={`/demande?produit=${encodeURIComponent(slug)}`}
             variant="ghost"

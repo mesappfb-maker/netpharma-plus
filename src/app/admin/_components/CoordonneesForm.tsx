@@ -183,6 +183,59 @@ export function CoordonneesForm({ settings }: { settings: SiteSettings }) {
         </div>
       </fieldset>
 
+      <fieldset className="admin-fieldset">
+        <legend>Position de la pharmacie (distance de livraison)</legend>
+        <div className="admin-form-grid">
+          <div className="field">
+            <label htmlFor="settings-latitude">Latitude</label>
+            <input
+              id="settings-latitude"
+              name="latitude"
+              type="text"
+              inputMode="decimal"
+              maxLength={20}
+              placeholder="Ex. : -4.325"
+              defaultValue={settings.latitude}
+              aria-invalid={errors.latitude ? true : undefined}
+              aria-describedby="settings-coords-hint"
+            />
+            {errors.latitude ? (
+              <p className="field__error" role="alert">
+                {errors.latitude}
+              </p>
+            ) : null}
+          </div>
+          <div className="field">
+            <label htmlFor="settings-longitude">Longitude</label>
+            <input
+              id="settings-longitude"
+              name="longitude"
+              type="text"
+              inputMode="decimal"
+              maxLength={20}
+              placeholder="Ex. : 15.322"
+              defaultValue={settings.longitude}
+              aria-invalid={errors.longitude ? true : undefined}
+              aria-describedby="settings-coords-hint"
+            />
+            {errors.longitude ? (
+              <p className="field__error" role="alert">
+                {errors.longitude}
+              </p>
+            ) : null}
+          </div>
+          <div className="field admin-form-grid__full">
+            <p className="field__hint" id="settings-coords-hint">
+              Facultatif. Dans Google Maps, faites un clic droit sur la pharmacie puis copiez
+              les coordonnées (latitude, longitude). Lorsqu&apos;elles sont renseignées, le
+              formulaire de demande propose au client de partager sa position pour la livraison,
+              et la distance jusqu&apos;à la pharmacie est calculée. Laissez vide pour masquer
+              cette option.
+            </p>
+          </div>
+        </div>
+      </fieldset>
+
       {state.message ? (
         <p
           className={state.ok ? "form-success" : "form-error"}

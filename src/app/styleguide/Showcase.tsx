@@ -168,7 +168,7 @@ export function InteractiveFieldDemo() {
           id="sg-message"
           name="message"
           label="Votre message"
-          hint="Ne pas mentionner de détail de santé : le message sert uniquement à organiser le retrait."
+          hint="Ne pas mentionner de détail de santé : le message sert uniquement à organiser le retrait ou la livraison."
           required
           value={values.message}
           error={errors.message}

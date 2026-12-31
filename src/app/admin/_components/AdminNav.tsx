@@ -6,6 +6,7 @@ import {
   FolderIcon,
   GridIcon,
   InboxIcon,
+  LockIcon,
   MapPinIcon,
   PackageIcon,
   RefreshIcon,
@@ -20,6 +21,7 @@ const ITEMS = [
   { href: "/admin/contenu", label: "Page d'accueil", icon: SettingsIcon, exact: false },
   { href: "/admin/coordonnees", label: "Coordonnées", icon: MapPinIcon, exact: false },
   { href: "/admin/liaison", label: "Liaison NetPharma+", icon: RefreshIcon, exact: false },
+  { href: "/admin/mot-de-passe", label: "Mot de passe", icon: LockIcon, exact: false },
 ] as const;
 
 export function AdminNav() {

@@ -1,7 +1,12 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowRightIcon, BellIcon, MapPinIcon, PackageIcon } from "@/components/icons";
-import { formatDateTimeFr, formatPhoneDisplay } from "@/lib/site/requests";
+import {
+  countRequestArticles,
+  formatDateTimeFr,
+  formatPhoneDisplay,
+  summarizeRequestItems,
+} from "@/lib/site/requests";
 import { getPublicCategories, getPublicProducts } from "@/lib/site/rules";
 import { listRequests, readSiteData } from "@/lib/site/store";
 import type { RequestStatus } from "@/lib/site/types";
@@ -71,12 +76,12 @@ export default async function AdminHomePage() {
         <Link href="/admin/demandes?statut=repondue" className="stat-card">
           <span className="stat-card__label">Réponses envoyées</span>
           <strong className="stat-card__value">{answered.length}</strong>
-          <span className="stat-card__hint">En attente de retrait au comptoir</span>
+          <span className="stat-card__hint">En attente de remise (comptoir ou livraison)</span>
         </Link>
         <Link href="/admin/demandes?statut=traitee" className="stat-card">
           <span className="stat-card__label">Traitées</span>
           <strong className="stat-card__value">{treated.length}</strong>
-          <span className="stat-card__hint">Retraits clôturés</span>
+          <span className="stat-card__hint">Demandes clôturées</span>
         </Link>
         <Link href="/admin/produits" className="stat-card">
           <span className="stat-card__label">Produits publiés</span>
@@ -123,8 +128,11 @@ export default async function AdminHomePage() {
                       <span className="admin-table__sub">{formatPhoneDisplay(record.phone)}</span>
                     </td>
                     <td>
-                      {record.productName}
-                      <span className="admin-table__sub">Quantité : {record.quantity}</span>
+                      {summarizeRequestItems(record.items)}
+                      <span className="admin-table__sub">
+                        {countRequestArticles(record.items)} article
+                        {countRequestArticles(record.items) > 1 ? "s" : ""}
+                      </span>
                     </td>
                     <td>
                       <span

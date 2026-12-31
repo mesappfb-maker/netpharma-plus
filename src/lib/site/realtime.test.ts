@@ -80,8 +80,8 @@ function getRequest(
 
 function demandeBody(slug = "tensiometre-electronique", extra: Record<string, unknown> = {}) {
   return {
-    productSlug: slug,
-    quantity: 1,
+    items: [{ productSlug: slug, quantity: 1 }],
+    freeItems: [],
     name: "Jean Test",
     phone: "081 234 5678",
     note: "Test intégration",
@@ -159,8 +159,7 @@ interface DemandeCreated {
 interface TrackingItem {
   id: string;
   pickupNo: string;
-  productName: string;
-  quantity: number;
+  items: { name: string; quantity: number; free: boolean; requiresPrescription: boolean }[];
   createdAt: string;
   requiresPrescription: boolean;
   status: string;
@@ -173,8 +172,7 @@ interface LiaisonDemandeView {
   pickupNo: string;
   name: string;
   phone: string;
-  productName: string;
-  quantity: number;
+  items: { productName: string; quantity: number; free?: boolean }[];
   requiresPrescription: boolean;
   hasPrescriptionPhoto: boolean;
   status: string;
@@ -386,7 +384,7 @@ describe("flux temps réel site ↔ pharmacie", () => {
       id: created.id,
       pickupNo: created.pickupNo,
       name: "Awa K.",
-      productName: "Attelle de poignet réglable",
+      items: [{ productName: "Attelle de poignet réglable", quantity: 1, requiresPrescription: true }],
       requiresPrescription: true,
       hasPrescriptionPhoto: true,
       status: "nouvelle",
@@ -563,11 +561,15 @@ describe("flux temps réel site ↔ pharmacie", () => {
       name: "Awa K.",
       phone: "+243812345678",
       note: "",
-      productId: "prod-tensiometre-electronique",
-      productSlug: "tensiometre-electronique",
-      productName: "Tensiomètre électronique au bras",
-      quantity: 1,
-      requiresPrescription: false,
+      items: [
+        {
+          productId: "prod-tensiometre-electronique",
+          productSlug: "tensiometre-electronique",
+          productName: "Tensiomètre électronique au bras",
+          quantity: 1,
+          requiresPrescription: false,
+        },
+      ],
       prescriptionPhoto: null,
     });
     const rev1 = await readSiteRevision();

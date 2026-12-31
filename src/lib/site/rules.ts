@@ -23,7 +23,11 @@ export function getPublicProducts(data: SiteData): SiteProduct[] {
 
 export function getFeaturedProducts(data: SiteData, limit = 6): SiteProduct[] {
   return getPublicProducts(data)
-    .filter((product) => product.featured)
+    .filter((product) => {
+      if (!product.featured) return false;
+      const category = data.categories.find((item) => item.id === product.categoryId);
+      return category?.hidden !== true;
+    })
     .slice(0, limit);
 }
 
@@ -37,16 +41,24 @@ export function getRelatedProducts(data: SiteData, product: SiteProduct, limit =
     .slice(0, limit);
 }
 
+/** Catégorie visible dans les menus, rayons et listes (hors catégories « recherche uniquement »). */
+export function isCategoryInMenu(category: SiteCategory | undefined): boolean {
+  return isCategoryAllowed(category) && category?.hidden !== true;
+}
+
 export function getPublicCategories(data: SiteData): SiteCategory[] {
   const products = getPublicProducts(data);
   return data.categories.filter(
-    (category) => isCategoryAllowed(category) && products.some((product) => product.categoryId === category.id)
+    (category) =>
+      isCategoryInMenu(category) && products.some((product) => product.categoryId === category.id)
   );
 }
 
 export function countPublicProductsByCategory(data: SiteData): Record<string, number> {
   const counts: Record<string, number> = {};
   for (const product of getPublicProducts(data)) {
+    const category = data.categories.find((item) => item.id === product.categoryId);
+    if (!isCategoryInMenu(category)) continue;
     counts[product.categoryId] = (counts[product.categoryId] ?? 0) + 1;
   }
   return counts;
@@ -63,6 +75,12 @@ export function filterPublicProducts(
 
   return getPublicProducts(data).filter((product) => {
     if (options.categorySlug && (!category || product.categoryId !== category.id)) return false;
+    if (!query && !options.categorySlug) {
+      // Catégorie masquée des menus : ses produits ne s'affichent que via la recherche
+      // ou un lien direct vers son rayon.
+      const productCategory = data.categories.find((item) => item.id === product.categoryId);
+      if (productCategory?.hidden === true) return false;
+    }
     if (!query) return true;
     const haystack = `${product.name} ${product.summary} ${product.description}`.toLocaleLowerCase("fr");
     return haystack.includes(query);

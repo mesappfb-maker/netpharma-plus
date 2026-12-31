@@ -1,15 +1,17 @@
 import type { SiteCategory, SiteData, SiteProduct, SiteSettings } from "./types";
+import { SITE_CONFIG } from "./brand";
 
 export const SEED_CREATED_AT = "2026-12-29T00:00:00.000Z";
 
 export const DEFAULT_SETTINGS: SiteSettings = {
-  pharmacyName: "BELLA LAND & F PHARMA",
-  baseline: "Votre santé, notre priorité",
+  pharmacyName: SITE_CONFIG.pharmacyName,
+  baseline: SITE_CONFIG.baseline,
   heroEyebrow: "Parapharmacie · Cosmétique · Matériel de soin",
   heroTitle: "Le soin juste, à portée de main.",
   heroText:
     "Une sélection courte et exigeante de parapharmacie, de cosmétique et de matériel de santé. Le prix et la disponibilité de chaque produit vous sont communiqués en privé, sur simple demande.",
   heroImageUrl: "/ambiances/accueil.jpg",
+  heroImageOnly: false,
   ctaPrimary: { label: "Découvrir la boutique", href: "/boutique", style: "primary" },
   ctaSecondary: { label: "Faire une demande", href: "/demande", style: "ghost" },
   featuredTitle: "La sélection du moment",
@@ -21,6 +23,8 @@ export const DEFAULT_SETTINGS: SiteSettings = {
   address: "",
   openingHours: "",
   itineraryUrl: "",
+  latitude: "",
+  longitude: "",
 };
 
 export const SEED_CATEGORIES: SiteCategory[] = [
@@ -357,3 +361,7 @@ export function createSeedData(): SiteData {
 }
 
 export const SEED_PRODUCT_COUNT = PRODUCTS.length;
+export const SEED_PRODUCT_IDS: ReadonlySet<string> = new Set(
+  PRODUCTS.map((item) => `prod-${item.slug}`)
+);
+export const SEED_CATEGORY_PREFIX = "cat-";

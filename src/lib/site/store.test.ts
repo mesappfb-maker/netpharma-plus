@@ -4,12 +4,14 @@ import {
   adminSessionExists,
   createStoredRequest,
   deleteAdminSession,
+  deleteProductImage,
   deletePushSubscription,
   getPrescriptionPhoto,
   getRequest,
   listPushSubscriptions,
   listRequests,
   readAdminCredential,
+  readProductImage,
   readSiteData,
   readVapidKeys,
   savePushSubscription,
@@ -17,6 +19,7 @@ import {
   updateRequestStatus,
   writeAdminCredential,
   writeAdminSession,
+  writeProductImage,
   writeSiteData,
   writeVapidKeys,
 } from "./store";
@@ -33,11 +36,15 @@ const validRequest = {
   name: "Jean K.",
   phone: "+243812345678",
   note: "Merci",
-  productId: "prod-tensiometre-electronique",
-  productSlug: "tensiometre-electronique",
-  productName: "Tensiomètre électronique au bras",
-  quantity: 1,
-  requiresPrescription: false,
+  items: [
+    {
+      productId: "prod-tensiometre-electronique",
+      productSlug: "tensiometre-electronique",
+      productName: "Tensiomètre électronique au bras",
+      quantity: 1,
+      requiresPrescription: false,
+    },
+  ],
   prescriptionPhoto: null,
 };
 
@@ -89,11 +96,21 @@ describe("demandes", () => {
     expect(first.hasPrescriptionPhoto).toBe(false);
   });
 
+  it("conserve la position partagée pour la livraison, sans l'imposer", async () => {
+    const without = await createStoredRequest(validRequest);
+    expect(without.location).toBeUndefined();
+    const location = { latitude: -4.325, longitude: 15.322, accuracy: 30 };
+    const withLocation = await createStoredRequest({ ...validRequest, location });
+    expect(withLocation.location).toEqual(location);
+    const reloaded = await getRequest(withLocation.id);
+    expect(reloaded?.location).toEqual(location);
+  });
+
   it("stocke la photo d'ordonnance séparément avec la même durée de vie", async () => {
     const photo = "data:image/png;base64,iVBORw0KGgo=";
     const record = await createStoredRequest({
       ...validRequest,
-      requiresPrescription: true,
+      items: validRequest.items.map((item) => ({ ...item, requiresPrescription: true })),
       prescriptionPhoto: photo,
     });
     expect(record.hasPrescriptionPhoto).toBe(true);
@@ -201,5 +218,27 @@ describe("notifications push", () => {
     };
     await writeVapidKeys(keys);
     expect(await readVapidKeys()).toEqual(keys);
+  });
+});
+
+describe("visuels téléversés des produits", () => {
+  const dataUrl = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAFgwJ/lY3J0wAAAABJRU5ErkJggg==";
+
+  it("enregistre, relit et supprime le visuel d'un produit", async () => {
+    expect(await readProductImage("prod-abc123")).toBeNull();
+    expect(await writeProductImage("prod-abc123", dataUrl)).toBe(true);
+    const stored = await readProductImage("prod-abc123");
+    expect(stored?.dataUrl).toBe(dataUrl);
+    expect(memoryStore.__siteMemoryKv?.has("media:product:prod-abc123")).toBe(true);
+
+    await deleteProductImage("prod-abc123");
+    expect(await readProductImage("prod-abc123")).toBeNull();
+  });
+
+  it("refuse un identifiant de produit dangereux", async () => {
+    expect(await writeProductImage("../site:data", dataUrl)).toBe(false);
+    expect(await readProductImage("a/b")).toBeNull();
+    await deleteProductImage("../site:data");
+    expect(memoryStore.__siteMemoryKv?.has("media:product:../site:data")).not.toBe(true);
   });
 });

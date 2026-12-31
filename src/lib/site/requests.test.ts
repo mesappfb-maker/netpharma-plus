@@ -10,7 +10,10 @@ import {
   formatPickupNo,
   normalizePickupNo,
   normalizeWhatsAppDigits,
+  countRequestArticles,
   sniffImageMime,
+  summarizeRequestItems,
+  summarizeTrackingItems,
   telephoneHref,
   toPublicTrackingView,
 } from "./requests";
@@ -23,10 +26,23 @@ const record: RequestRecord = {
   name: "Jean Kabongo",
   phone: "+243812345678",
   note: "Appeler après 17 h",
-  productId: "prod-x",
-  productSlug: "x",
-  productName: "Tensiomètre électronique au bras",
-  quantity: 2,
+  items: [
+    {
+      productId: "prod-x",
+      productSlug: "x",
+      productName: "Tensiomètre électronique au bras",
+      quantity: 2,
+      requiresPrescription: false,
+    },
+    {
+      productId: "libre",
+      productSlug: "libre",
+      productName: "Doliprane 1000 mg",
+      quantity: 1,
+      requiresPrescription: false,
+      free: true,
+    },
+  ],
   requiresPrescription: false,
   hasPrescriptionPhoto: false,
   status: "repondue",
@@ -61,13 +77,21 @@ describe("toPublicTrackingView — vue visiteur minimale", () => {
     expect(Object.keys(view).sort()).toEqual([
       "createdAt",
       "id",
+      "items",
       "pickupNo",
-      "productName",
-      "quantity",
       "repliedAt",
       "reply",
       "requiresPrescription",
       "status",
+    ]);
+    expect(view.items).toEqual([
+      {
+        name: "Tensiomètre électronique au bras",
+        quantity: 2,
+        free: false,
+        requiresPrescription: false,
+      },
+      { name: "Doliprane 1000 mg", quantity: 1, free: true, requiresPrescription: false },
     ]);
     const serialized = JSON.stringify(view);
     expect(serialized).not.toContain(record.accessKey);
@@ -84,6 +108,28 @@ describe("toPublicTrackingView — vue visiteur minimale", () => {
     const view = toPublicTrackingView(fresh);
     expect(view.reply).toBe("");
     expect(view.repliedAt).toBe("");
+  });
+});
+
+describe("résumés des demandes multi-produits", () => {
+  it("résume une liste : premier produit puis nombre d'autres lignes", () => {
+    expect(summarizeRequestItems(record.items)).toBe("Tensiomètre électronique au bras +1 autre");
+    expect(summarizeRequestItems([])).toBe("Demande");
+    expect(
+      summarizeRequestItems([
+        { ...record.items[0]!, productName: "A" },
+        { ...record.items[0]!, productName: "B" },
+        { ...record.items[0]!, productName: "C" },
+      ])
+    ).toBe("A +2 autres");
+  });
+
+  it("résume les lignes de suivi et compte les articles", () => {
+    const lines = record.items.map((item) => ({ name: item.productName }));
+    expect(summarizeTrackingItems(lines)).toBe("Tensiomètre électronique au bras +1 autre");
+    expect(summarizeTrackingItems(lines.slice(0, 1))).toBe("Tensiomètre électronique au bras");
+    expect(summarizeTrackingItems([])).toBe("Demande");
+    expect(countRequestArticles(record.items)).toBe(3);
   });
 });
 

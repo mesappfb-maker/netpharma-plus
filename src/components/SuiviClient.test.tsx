@@ -23,8 +23,14 @@ function trackedItem(overrides: Record<string, unknown> = {}) {
   return {
     id: ENTRY_ID,
     pickupNo: "D-1041",
-    productName: "Tensiomètre électronique au bras",
-    quantity: 1,
+    items: [
+      {
+        name: "Tensiomètre électronique au bras",
+        quantity: 1,
+        free: false,
+        requiresPrescription: false,
+      },
+    ],
     createdAt: "2026-12-29T09:00:00.000Z",
     requiresPrescription: false,
     status: "nouvelle",
@@ -117,5 +123,45 @@ describe("SuiviClient — mise à jour en direct sans rechargement", () => {
     await screen.findByText(replyText);
     expect(screen.getByText("Réponse reçue")).toBeInTheDocument();
     expect(screen.queryByText("En attente de réponse")).not.toBeInTheDocument();
+  });
+
+  it("affiche plusieurs produits, la demande libre et les compteurs du tableau de bord", async () => {
+    render(<SuiviClient pharmacyName="BELLA LAND & F PHARMA" />);
+
+    await screen.findByText("D-1041");
+    await waitFor(() => expect(stream.controller).not.toBeNull());
+
+    await act(async () => {
+      stream.controller?.enqueue(
+        encoder.encode(
+          `event: suivi\ndata: ${JSON.stringify([
+            trackedItem({
+              items: [
+                {
+                  name: "Tensiomètre électronique au bras",
+                  quantity: 2,
+                  free: false,
+                  requiresPrescription: false,
+                },
+                {
+                  name: "Doliprane 1000 mg",
+                  quantity: 1,
+                  free: true,
+                  requiresPrescription: false,
+                },
+              ],
+            }),
+          ])}\n\n`
+        )
+      );
+    });
+
+    await screen.findByText("Doliprane 1000 mg");
+    expect(screen.getByText("Tensiomètre électronique au bras")).toBeInTheDocument();
+    expect(screen.getByText("Demande libre")).toBeInTheDocument();
+    expect(screen.getByText("× 2")).toBeInTheDocument();
+    expect(screen.getByText("Demandes suivies")).toBeInTheDocument();
+    expect(screen.getByText("En attente")).toBeInTheDocument();
+    expect(screen.getByText("Réponses reçues")).toBeInTheDocument();
   });
 });

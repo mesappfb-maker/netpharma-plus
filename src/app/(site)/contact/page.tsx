@@ -13,14 +13,14 @@ import {
   normalizeWhatsAppDigits,
   telephoneHref,
 } from "@/lib/site/requests";
+import { SITE_CONFIG } from "@/lib/site/brand";
 import { readSiteData } from "@/lib/site/store";
 
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "Contact",
-  description:
-    "Coordonnées, horaires et itinéraire de la pharmacie BELLA LAND & F PHARMA. Écrivez-nous ou venez au comptoir.",
+  description: `Coordonnées, horaires et itinéraire de la pharmacie ${SITE_CONFIG.pharmacyName}. Écrivez-nous ou venez au comptoir.`,
 };
 
 export default async function ContactPage() {
@@ -52,9 +52,9 @@ export default async function ContactPage() {
 
       <section className="section section--tight">
         <div className="container contact-grid">
-          <div className="contact-card">
-            <h2>Coordonnées de la pharmacie</h2>
-            {hasDirect ? (
+          {hasDirect ? (
+            <div className="contact-card">
+              <h2>Coordonnées de la pharmacie</h2>
               <dl className="contact-list">
                 {settings.address ? (
                   <div>
@@ -115,38 +115,35 @@ export default async function ContactPage() {
                   </div>
                 ) : null}
               </dl>
-            ) : (
-              <p>
-                Les coordonnées (adresse, horaires, téléphone) seront publiées ici dès leur mise à
-                jour par la pharmacie.
-              </p>
-            )}
 
-            <div className="contact-actions">
-              {settings.itineraryUrl ? (
-                <ButtonLink
-                  href={settings.itineraryUrl}
-                  variant="primary"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  Ouvrir l&apos;itinéraire
-                  <ExternalIcon width={16} height={16} />
-                </ButtonLink>
-              ) : null}
-              {whatsappDigits ? (
-                <ButtonLink
-                  href={`https://wa.me/${whatsappDigits}`}
-                  variant={settings.itineraryUrl ? "ghost" : "primary"}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  Écrire sur WhatsApp
-                  <ExternalIcon width={16} height={16} />
-                </ButtonLink>
+              {settings.itineraryUrl || whatsappDigits ? (
+                <div className="contact-actions">
+                  {settings.itineraryUrl ? (
+                    <ButtonLink
+                      href={settings.itineraryUrl}
+                      variant="primary"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      Ouvrir l&apos;itinéraire
+                      <ExternalIcon width={16} height={16} />
+                    </ButtonLink>
+                  ) : null}
+                  {whatsappDigits ? (
+                    <ButtonLink
+                      href={`https://wa.me/${whatsappDigits}`}
+                      variant={settings.itineraryUrl ? "ghost" : "primary"}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      Écrire sur WhatsApp
+                      <ExternalIcon width={16} height={16} />
+                    </ButtonLink>
+                  ) : null}
+                </div>
               ) : null}
             </div>
-          </div>
+          ) : null}
 
           <div className="contact-card contact-card--tint">
             <h2>Demander le prix d&apos;un produit</h2>

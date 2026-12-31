@@ -1,6 +1,7 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { clearSelection } from "@/lib/selection";
 import { ProductCard } from "./ProductCard";
 import type { ProductCardProps } from "./ProductCard";
 
@@ -22,6 +23,10 @@ const baseProps: ProductCardProps = {
 const FORBIDDEN = /(FC|CDF|USD|\$|€|£|\bprix\s*:|rupture|indisponible|en stock|stock)/i;
 
 describe("ProductCard — aucun prix, demande privée", () => {
+  afterEach(() => {
+    clearSelection();
+  });
+
   it("n'affiche aucun prix, devise, stock ni mention de rupture", () => {
     const { container } = render(<ProductCard {...baseProps} />);
     const text = container.textContent ?? "";
@@ -101,5 +106,22 @@ describe("ProductCard — aucun prix, demande privée", () => {
     render(<ProductCard {...baseProps} slug="gel main" />);
     const ask = screen.getByRole("link", { name: "Demander le prix de Tensiomètre digital" });
     expect(ask).toHaveAttribute("href", "/demande?produit=gel%20main");
+  });
+
+  it("bascule le produit dans la sélection locale", async () => {
+    const user = userEvent.setup();
+    render(<ProductCard {...baseProps} />);
+    const add = screen.getByRole("button", { name: "Ajouter Tensiomètre digital à ma sélection" });
+    expect(add).toHaveAttribute("aria-pressed", "false");
+    await user.click(add);
+    const remove = screen.getByRole("button", {
+      name: "Retirer Tensiomètre digital de ma sélection",
+    });
+    expect(remove).toHaveAttribute("aria-pressed", "true");
+    expect(remove).toHaveTextContent("Dans ma sélection");
+    await user.click(remove);
+    expect(
+      screen.getByRole("button", { name: "Ajouter Tensiomètre digital à ma sélection" })
+    ).toHaveAttribute("aria-pressed", "false");
   });
 });

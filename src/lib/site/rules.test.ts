@@ -201,3 +201,36 @@ describe("slugify et uniqueSlug", () => {
     expect(uniqueSlug("creme", ["autre"])).toBe("creme");
   });
 });
+
+describe("catégorie masquée des menus mais trouvable par la recherche", () => {
+  const data = createSeedData();
+  const target = data.categories.find((category) => category.id === "cat-cosmetique");
+  const sample = getPublicProducts(data).find((item) => item.categoryId === "cat-cosmetique");
+
+  it("dispose d'une catégorie et d'un produit d'exemple", () => {
+    expect(target).toBeTruthy();
+    expect(sample).toBeTruthy();
+  });
+
+  it("retire la catégorie des menus, compteurs et listes, mais pas de la recherche", () => {
+    if (!target || !sample) throw new Error("Données de test manquantes");
+    const hiddenData: SiteData = {
+      ...data,
+      categories: data.categories.map((category) =>
+        category.id === target.id ? { ...category, hidden: true } : category
+      ),
+    };
+    expect(getPublicCategories(hiddenData).some((category) => category.id === target.id)).toBe(false);
+    expect(countPublicProductsByCategory(hiddenData)[target.id]).toBeUndefined();
+    expect(filterPublicProducts(hiddenData, {}).some((item) => item.id === sample.id)).toBe(false);
+    expect(
+      filterPublicProducts(hiddenData, { query: sample.name }).some((item) => item.id === sample.id)
+    ).toBe(true);
+    expect(
+      filterPublicProducts(hiddenData, { categorySlug: target.slug }).some(
+        (item) => item.id === sample.id
+      )
+    ).toBe(true);
+    expect(getPublicProductBySlug(hiddenData, sample.slug)?.id).toBe(sample.id);
+  });
+});

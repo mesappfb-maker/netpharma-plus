@@ -106,6 +106,7 @@ self.addEventListener("push", (event) => {
     }
   }
   const title = typeof payload.title === "string" && payload.title ? payload.title : "BELLA LAND & F PHARMA";
+  /* Marque du client : remplacée par outils/nouveau-client.mjs pour un nouveau site. */
   const body =
     typeof payload.body === "string" && payload.body
       ? payload.body

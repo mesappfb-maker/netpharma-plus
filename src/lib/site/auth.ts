@@ -5,7 +5,9 @@ import {
   ADMIN_SESSION_TTL_SECONDS,
   adminSessionExists,
   deleteAdminSession,
+  deleteAllAdminSessions,
   readAdminCredential,
+  replaceAdminCredential,
   writeAdminCredential,
   writeAdminSession,
 } from "./store";
@@ -26,6 +28,25 @@ export async function verifyAdminPassword(password: string): Promise<boolean> {
   const stored = await readAdminCredential();
   if (!stored) return false;
   return verifyPassword(password, stored);
+}
+
+export type ChangePasswordResult = "ok" | "invalid-current" | "weak" | "missing-account";
+
+/**
+ * Change le mot de passe administrateur après vérification de l'actuel.
+ * Toutes les sessions existantes sont invalidées (y compris les autres appareils).
+ */
+export async function changeAdminPassword(
+  currentPassword: string,
+  newPassword: string
+): Promise<ChangePasswordResult> {
+  if (!(await adminAccountExists())) return "missing-account";
+  if (newPassword.length < PASSWORD_MIN_LENGTH) return "weak";
+  if (!(await verifyAdminPassword(currentPassword))) return "invalid-current";
+  const stored = await hashPassword(newPassword);
+  await replaceAdminCredential(stored);
+  await deleteAllAdminSessions();
+  return "ok";
 }
 
 export async function startAdminSession(): Promise<void> {

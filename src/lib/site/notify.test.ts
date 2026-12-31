@@ -87,11 +87,15 @@ async function makeReplyRecord(reply: string): Promise<RequestRecord> {
     name: "Jean K.",
     phone: "+243812345678",
     note: "",
-    productId: "prod-tensiometre-electronique",
-    productSlug: "tensiometre-electronique",
-    productName: "Tensiomètre électronique au bras",
-    quantity: 1,
-    requiresPrescription: false,
+    items: [
+      {
+        productId: "prod-tensiometre-electronique",
+        productSlug: "tensiometre-electronique",
+        productName: "Tensiomètre électronique au bras",
+        quantity: 1,
+        requiresPrescription: false,
+      },
+    ],
     prescriptionPhoto: null,
   });
   return { ...created, status: "repondue", reply, repliedAt: new Date().toISOString() };

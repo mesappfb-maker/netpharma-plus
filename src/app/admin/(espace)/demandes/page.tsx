@@ -1,7 +1,12 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { ArrowRightIcon, InboxIcon, PhotoIcon } from "@/components/icons";
-import { formatDateTimeFr, formatPhoneDisplay } from "@/lib/site/requests";
+import {
+  countRequestArticles,
+  formatDateTimeFr,
+  formatPhoneDisplay,
+  summarizeRequestItems,
+} from "@/lib/site/requests";
 import { listRequests } from "@/lib/site/store";
 import type { RequestStatus } from "@/lib/site/types";
 
@@ -100,8 +105,11 @@ export default async function AdminDemandesPage({
                       <span className="admin-table__sub">{formatPhoneDisplay(record.phone)}</span>
                     </td>
                     <td>
-                      {record.productName}
-                      <span className="admin-table__sub">Quantité : {record.quantity}</span>
+                      {summarizeRequestItems(record.items)}
+                      <span className="admin-table__sub">
+                        {countRequestArticles(record.items)} article
+                        {countRequestArticles(record.items) > 1 ? "s" : ""}
+                      </span>
                     </td>
                     <td>
                       {record.hasPrescriptionPhoto ? (

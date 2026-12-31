@@ -3,7 +3,12 @@ import { checkRateLimit, getClientIp } from "@/lib/site/rateLimit";
 import { buildWhatsAppUrl, decodeDataUrl, sniffImageMime } from "@/lib/site/requests";
 import { getPublicProductBySlug } from "@/lib/site/rules";
 import { createStoredRequest, readSiteData } from "@/lib/site/store";
-import { demandeInputSchema, isValidPrescriptionDataUrl } from "@/lib/site/types";
+import {
+  MAX_REQUEST_ITEMS,
+  demandeInputSchema,
+  isValidPrescriptionDataUrl,
+} from "@/lib/site/types";
+import type { RequestItem } from "@/lib/site/types";
 
 export const dynamic = "force-dynamic";
 
@@ -61,18 +66,53 @@ export async function POST(request: Request) {
   const input = parsed.data;
 
   const data = await readSiteData();
-  const product = getPublicProductBySlug(data, input.productSlug);
-  if (!product) {
-    return errorResponse(
-      "Ce produit n'est plus disponible à la demande. Choisissez un autre produit.",
-      404
-    );
+
+  const wanted = new Map<string, number>();
+  for (const entry of input.items) {
+    wanted.set(entry.productSlug, Math.min(99, (wanted.get(entry.productSlug) ?? 0) + entry.quantity));
   }
 
+  const items: RequestItem[] = [];
+  for (const [slug, quantity] of wanted) {
+    const product = getPublicProductBySlug(data, slug);
+    if (!product) {
+      return errorResponse(
+        "Un produit de votre sélection n'est plus proposé. Retirez-le puis renvoyez votre demande.",
+        404,
+        { items: "Un produit de votre sélection n'est plus proposé. Retirez-le." }
+      );
+    }
+    items.push({
+      productId: product.id,
+      productSlug: product.slug,
+      productName: product.name.slice(0, 160),
+      quantity,
+      requiresPrescription: product.prescriptionRequired,
+      free: false,
+    });
+  }
+  for (const label of input.freeItems) {
+    items.push({
+      productId: "libre",
+      productSlug: "libre",
+      productName: label.slice(0, 160),
+      quantity: 1,
+      requiresPrescription: false,
+      free: true,
+    });
+  }
+  if (items.length === 0 || items.length > MAX_REQUEST_ITEMS) {
+    return errorResponse("Choisissez au moins un produit ou décrivez celui que vous recherchez.", 400, {
+      items: "Choisissez au moins un produit ou décrivez celui que vous recherchez.",
+    });
+  }
+
+  const requiresPrescription = items.some((item) => item.requiresPrescription);
+
   let photoDataUrl: string | null = null;
-  if (product.prescriptionRequired) {
+  if (requiresPrescription) {
     if (!isValidPrescriptionDataUrl(input.prescriptionPhoto)) {
-      return errorResponse("Ce produit exige une photo d'ordonnance.", 400, {
+      return errorResponse("Un produit de votre sélection exige une photo d'ordonnance.", 400, {
         prescriptionPhoto: "Ajoutez une photo lisible de votre ordonnance.",
       });
     }
@@ -98,12 +138,9 @@ export async function POST(request: Request) {
       phone: input.phone,
       email: input.email,
       note: input.note,
-      productId: product.id,
-      productSlug: product.slug,
-      productName: product.name,
-      quantity: input.quantity,
-      requiresPrescription: product.prescriptionRequired,
+      items,
       prescriptionPhoto: photoDataUrl,
+      location: input.location ?? undefined,
     });
     const whatsappUrl = buildWhatsAppUrl(
       data.settings.whatsapp,

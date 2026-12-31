@@ -10,13 +10,16 @@ import {
   CheckIcon,
   ClockIcon,
   ExternalIcon,
+  MapPinIcon,
   PhoneIcon,
   PhotoIcon,
   ShieldCheckIcon,
 } from "@/components/icons";
+import { formatDistanceKm, haversineKm, mapsPointUrl, parseGeoPoint } from "@/lib/site/geo";
 import {
   buildGmailReplyUrl,
   buildWhatsAppUrl,
+  countRequestArticles,
   formatDateTimeFr,
   formatPhoneDisplay,
   telephoneHref,
@@ -54,6 +57,9 @@ export default async function AdminDemandeDetailPage({
       ? buildGmailReplyUrl(clientEmail, record.pickupNo, record.reply, settings.pharmacyName)
       : null;
   const repliedAtLabel = record.repliedAt ? formatDateTimeFr(record.repliedAt) : undefined;
+  const sharedPoint = record.location ?? null;
+  const pharmacyPoint = parseGeoPoint(settings.latitude, settings.longitude);
+  const distanceKm = sharedPoint && pharmacyPoint ? haversineKm(sharedPoint, pharmacyPoint) : null;
 
   return (
     <>
@@ -116,6 +122,38 @@ export default async function AdminDemandeDetailPage({
                     Ouvrir la conversation
                     <ExternalIcon width={14} height={14} />
                   </a>
+                  <p className="admin-table__sub">
+                    WhatsApp n&apos;est pas vérifiable automatiquement : ouvrir la conversation
+                    indique si le numéro possède bien un compte.
+                  </p>
+                </dd>
+              </div>
+            ) : null}
+            {sharedPoint ? (
+              <div>
+                <dt>
+                  <MapPinIcon width={15} height={15} />
+                  Position partagée (livraison)
+                </dt>
+                <dd>
+                  <p>
+                    <strong>
+                      {distanceKm !== null
+                        ? `À environ ${formatDistanceKm(distanceKm)} de la pharmacie`
+                        : "Position partagée par le client"}
+                    </strong>
+                    {sharedPoint.accuracy ? ` (précision ± ${Math.round(sharedPoint.accuracy)} m)` : ""}
+                  </p>
+                  <a href={mapsPointUrl(sharedPoint)} target="_blank" rel="noopener noreferrer">
+                    Voir sur Google Maps
+                    <ExternalIcon width={14} height={14} />
+                  </a>
+                  {distanceKm === null ? (
+                    <p className="admin-table__sub">
+                      Renseignez les coordonnées GPS de la pharmacie dans « Coordonnées » pour
+                      calculer la distance.
+                    </p>
+                  ) : null}
                 </dd>
               </div>
             ) : null}
@@ -142,20 +180,34 @@ export default async function AdminDemandeDetailPage({
 
         <section className="admin-panel" aria-labelledby="produit-titre">
           <div className="admin-panel__head">
-            <h2 id="produit-titre">Produit demandé</h2>
+            <h2 id="produit-titre">
+              Produit{record.items.length > 1 ? "s" : ""} demandé{record.items.length > 1 ? "s" : ""}
+            </h2>
+            <span className="pill">
+              {countRequestArticles(record.items)} article
+              {countRequestArticles(record.items) > 1 ? "s" : ""}
+            </span>
           </div>
+          <ul className="admin-items">
+            {record.items.map((item, index) => (
+              <li key={`${item.productId}-${index}`} className="admin-items__row">
+                <div className="admin-items__info">
+                  <p className="admin-items__name">
+                    {item.productName}
+                    {item.free ? <span className="badge">Demande libre</span> : null}
+                    {item.requiresPrescription ? (
+                      <span className="badge badge--rx">Ordonnance</span>
+                    ) : null}
+                  </p>
+                  <p className="admin-items__meta">
+                    {item.free ? "Produit introuvable décrit par le client" : `Référence : ${item.productSlug}`}
+                  </p>
+                </div>
+                <span className="admin-items__qty">× {item.quantity}</span>
+              </li>
+            ))}
+          </ul>
           <dl className="admin-facts">
-            <div>
-              <dt>Produit</dt>
-              <dd>
-                {record.productName}
-                <span className="admin-table__sub">Référence : {record.productSlug}</span>
-              </dd>
-            </div>
-            <div>
-              <dt>Quantité</dt>
-              <dd>{record.quantity}</dd>
-            </div>
             <div>
               <dt>Ordonnance</dt>
               <dd>
@@ -244,7 +296,8 @@ export default async function AdminDemandeDetailPage({
         <div className="admin-panel__head">
           <h2 id="gestion-titre">Clôture</h2>
           <p className="admin-panel__hint">
-            Une fois le produit retiré et réglé au comptoir, marquez la demande comme traitée.
+            Une fois le produit remis (au comptoir ou livré) et réglé, marquez la demande comme
+            traitée.
           </p>
         </div>
         <div className="admin-form__actions">

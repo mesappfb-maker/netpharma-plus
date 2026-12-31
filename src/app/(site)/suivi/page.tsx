@@ -7,9 +7,9 @@ import { readSiteData } from "@/lib/site/store";
 export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
-  title: "Suivi de ma demande",
+  title: "Mon tableau de bord",
   description:
-    "Suivez la réponse privée de la pharmacie à votre demande et activez les alertes sonores sur l'application installée.",
+    "Vos demandes, les réponses privées de la pharmacie et les alertes sonores, réunis au même endroit. Aucun compte à créer.",
 };
 
 export default async function SuiviPage() {
@@ -19,11 +19,12 @@ export default async function SuiviPage() {
     <>
       <header className="page-hero">
         <div className="container">
-          <p className="eyebrow">Réponse privée</p>
-          <h1>Suivi de ma demande</h1>
+          <p className="eyebrow">Espace personnel</p>
+          <h1>Mon tableau de bord</h1>
           <p className="page-hero__text">
-            Retrouvez ici les réponses de la pharmacie à vos demandes. Installez l&apos;application
-            et activez les alertes pour être prévenu par un son et une notification dès
+            Vos demandes, les réponses de la pharmacie et les alertes, réunis au même endroit.
+            Aucun compte à créer : votre tableau de bord est lié à cet appareil. Installez
+            l&apos;application et activez les alertes pour recevoir un son et une notification dès
             qu&apos;une réponse arrive.
           </p>
         </div>

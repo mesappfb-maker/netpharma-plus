@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Image from "next/image";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { AddToSelectionButton } from "@/components/AddToSelectionButton";
 import { ButtonLink } from "@/components/Button";
 import { ProductCard } from "@/components/ProductCard";
 import {
@@ -156,6 +157,7 @@ export default async function ProduitPage({ params }: PageProps) {
                   Demander le prix
                   <ArrowRightIcon width={17} height={17} />
                 </ButtonLink>
+                <AddToSelectionButton slug={product.slug} name={product.name} size="md" />
                 <ul className="product-notes">
                   <li>
                     <CheckIcon width={16} height={16} />
@@ -167,7 +169,7 @@ export default async function ProduitPage({ params }: PageProps) {
                   </li>
                   <li>
                     <StoreIcon width={16} height={16} />
-                    Retrait et paiement au comptoir
+                    Retrait au comptoir ou livraison
                   </li>
                 </ul>
               </div>

@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { IBM_Plex_Mono, Instrument_Serif, Manrope } from "next/font/google";
 import type { ReactNode } from "react";
+import { SITE_CONFIG } from "@/lib/site/brand";
 import "./globals.css";
 
 const instrumentSerif = Instrument_Serif({
@@ -25,18 +26,18 @@ const plexMono = IBM_Plex_Mono({
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://site-officine.mesappfb.workers.dev"),
+  metadataBase: new URL(SITE_CONFIG.siteUrl),
   title: {
-    default: "BELLA LAND & F PHARMA — Votre santé, notre priorité",
-    template: "%s · BELLA LAND & F PHARMA",
+    default: `${SITE_CONFIG.pharmacyName} — ${SITE_CONFIG.baseline}`,
+    template: `%s · ${SITE_CONFIG.pharmacyName}`,
   },
   description:
-    "Parapharmacie, cosmétique, hygiène et matériel de soin. Aucun prix public : demandez le prix, la pharmacie vous répond en privé. Retrait au comptoir.",
-  applicationName: "BELLA LAND & F PHARMA",
+    "Parapharmacie, cosmétique, hygiène et matériel de soin. Aucun prix public : demandez le prix, la pharmacie vous répond en privé. Retrait au comptoir ou livraison.",
+  applicationName: SITE_CONFIG.pharmacyName,
   manifest: "/manifest.webmanifest",
   appleWebApp: {
     capable: true,
-    title: "BELLA PHARMA",
+    title: SITE_CONFIG.shortName,
     statusBarStyle: "default",
   },
   icons: {
@@ -55,7 +56,7 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
-  themeColor: "#082B52",
+  themeColor: SITE_CONFIG.themeColor,
   colorScheme: "light",
   viewportFit: "cover",
 };

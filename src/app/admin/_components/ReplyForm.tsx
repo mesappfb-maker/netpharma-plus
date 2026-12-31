@@ -64,10 +64,10 @@ export function ReplyForm({
             defaultValue={initialReply}
             aria-invalid={state.fieldErrors?.reply ? true : undefined}
             aria-describedby="reply-hint reply-error"
-            placeholder="Ex. : Le produit est disponible. Prix : … Votre commande est prête au comptoir, présentez ce numéro de suivi. Ouverture de 8 h à 19 h."
+            placeholder="Ex. : Le produit est disponible. Prix : … Votre commande est prête au comptoir (ou en livraison), présentez ce numéro de suivi. Ouverture de 8 h à 19 h."
           />
           <p className="field__hint" id="reply-hint">
-            Indiquez le prix, la disponibilité et les instructions de retrait. Les caractères &lt;
+            Indiquez le prix, la disponibilité et les instructions de retrait ou de livraison. Les caractères &lt;
             et &gt; ne sont pas autorisés. 2 000 caractères maximum.
           </p>
           {state.fieldErrors?.reply ? (

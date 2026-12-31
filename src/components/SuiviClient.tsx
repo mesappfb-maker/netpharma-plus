@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { formatDateTimeFr } from "@/lib/site/requests";
+import { formatDateTimeFr, summarizeTrackingItems } from "@/lib/site/requests";
 import {
   isStandaloneDisplay,
   playChime,
@@ -16,11 +16,17 @@ import { Button, ButtonLink } from "./Button";
 import { Field } from "./Field";
 import { BellIcon, CheckIcon, ClockIcon, InboxIcon, PhotoIcon, RefreshIcon } from "./icons";
 
+interface TrackedProductLine {
+  name: string;
+  quantity: number;
+  free?: boolean;
+  requiresPrescription?: boolean;
+}
+
 interface TrackedItem {
   id: string;
   pickupNo: string;
-  productName: string;
-  quantity: number;
+  items?: TrackedProductLine[];
   createdAt: string;
   requiresPrescription: boolean;
   status: "nouvelle" | "repondue" | "traitee";
@@ -242,7 +248,7 @@ export function SuiviClient({ pharmacyName }: SuiviClientProps) {
               id: item.id,
               key: item.key,
               pickupNo: item.pickupNo,
-              productName: item.productName,
+              productName: summarizeTrackingItems(item.items ?? []).slice(0, 120),
             });
             linkedSaved = true;
           }
@@ -451,7 +457,7 @@ export function SuiviClient({ pharmacyName }: SuiviClientProps) {
         id: found.id,
         key: found.key,
         pickupNo: found.pickupNo,
-        productName: found.productName,
+        productName: summarizeTrackingItems(found.items ?? []).slice(0, 120),
       });
       const nextEntries = readSuiviEntries();
       setEntries(nextEntries);
@@ -489,6 +495,12 @@ export function SuiviClient({ pharmacyName }: SuiviClientProps) {
     if (item.status === "traitee") return { label: "Dossier clôturé", tone: "ok" as const };
     return { label: "En attente de réponse", tone: "wait" as const };
   };
+
+  const answeredCount = entries.filter((entry) => Boolean(items[entry.id]?.reply)).length;
+  const waitingCount = entries.filter((entry) => {
+    const item = items[entry.id];
+    return item !== undefined && !item.reply;
+  }).length;
 
   return (
     <div className="suivi">
@@ -533,6 +545,23 @@ export function SuiviClient({ pharmacyName }: SuiviClientProps) {
         </p>
       ) : null}
 
+      {entries.length > 0 ? (
+        <dl className="suivi-stats" aria-label="Résumé de mon tableau de bord">
+          <div className="suivi-stats__item">
+            <dt>Demandes suivies</dt>
+            <dd>{entries.length}</dd>
+          </div>
+          <div className="suivi-stats__item suivi-stats__item--wait">
+            <dt>En attente</dt>
+            <dd>{waitingCount}</dd>
+          </div>
+          <div className="suivi-stats__item suivi-stats__item--ok">
+            <dt>Réponses reçues</dt>
+            <dd>{answeredCount}</dd>
+          </div>
+        </dl>
+      ) : null}
+
       {ready && entries.length === 0 ? (
         <div className="empty-state">
           <span className="empty-state__icon" aria-hidden="true">
@@ -560,7 +589,7 @@ export function SuiviClient({ pharmacyName }: SuiviClientProps) {
             const item = items[entry.id];
             const status = statusLabel(item);
             const pickupNo = item?.pickupNo ?? entry.pickupNo;
-            const productName = item?.productName ?? entry.productName;
+            const lines = item?.items ?? [];
             return (
               <li key={entry.id} className="suivi-card">
                 <div className="suivi-card__head">
@@ -577,10 +606,21 @@ export function SuiviClient({ pharmacyName }: SuiviClientProps) {
                     {status.label}
                   </span>
                 </div>
-                <p className="suivi-card__product">
-                  {productName}
-                  {item && item.quantity > 1 ? ` · quantité ${item.quantity}` : ""}
-                </p>
+                {lines.length > 0 ? (
+                  <ul className="suivi-card__items" aria-label="Produits demandés">
+                    {lines.map((line, index) => (
+                      <li key={`${line.name}-${index}`}>
+                        <span className="suivi-card__item-name">
+                          {line.name}
+                          {line.free ? <span className="badge">Demande libre</span> : null}
+                        </span>
+                        <span className="suivi-card__qty">× {line.quantity}</span>
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  <p className="suivi-card__product">{entry.productName}</p>
+                )}
                 {item?.createdAt ? (
                   <p className="suivi-card__meta">Envoyée le {formatDateTimeFr(item.createdAt)}</p>
                 ) : null}

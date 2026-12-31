@@ -14,3 +14,6 @@ cloudflare-env.d.ts
 
 # Documents de travail internes
 *.docx
+
+# Configuration locale de publication du catalogue (contient la clé de liaison)
+outils/publier-catalogue/config.json

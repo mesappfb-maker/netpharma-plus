@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { AddCategoryForm } from "@/app/admin/_components/CategoryForms";
 import { ConfirmSubmit } from "@/app/admin/_components/ConfirmSubmit";
-import { toggleCategoryAction } from "@/app/admin/actions";
+import { toggleCategoryAction, toggleCategoryMenuAction } from "@/app/admin/actions";
 import { CheckIcon, LockIcon } from "@/components/icons";
 import { isRegulatedCategory } from "@/lib/site/rules";
 import { readSiteData } from "@/lib/site/store";
@@ -18,6 +18,7 @@ export default async function AdminCategoriesPage({
     bloquee?: string;
     reglementee?: string;
     introuvable?: string;
+    menu?: string;
   }>;
 }) {
   const params = await searchParams;
@@ -34,9 +35,12 @@ export default async function AdminCategoriesPage({
           <p className="eyebrow">Rayons du site</p>
           <h1>Catégories</h1>
           <p className="admin-head__text">
-            Les catégories réglementées (médicaments, antibiotiques, psychotropes) sont verrouillées
-            : elles ne sont jamais publiées sur le site. Bloquer une catégorie retire aussi ses
-            produits de la boutique.
+            Trois états pour chaque catégorie : <strong>affichée</strong> partout,{" "}
+            <strong>recherche uniquement</strong> (retirée des menus, rayons et listes pour
+            alléger le site, mais ses produits restent trouvables par la recherche), ou{" "}
+            <strong>dépubliée</strong> (produits retirés de la boutique et de la recherche). Les
+            catégories réglementées (médicaments, antibiotiques, psychotropes) restent
+            verrouillées : elles ne sont jamais publiées sur le site.
           </p>
         </div>
       </header>
@@ -44,19 +48,37 @@ export default async function AdminCategoriesPage({
       {params.autorisee ? (
         <p className="admin-flash admin-flash--ok" role="status">
           <CheckIcon width={16} height={16} />
-          Catégorie autorisée sur le site. Republiez les produits souhaités depuis la page Produits.
+          Catégorie affichée sur le site : les produits du catalogue NetPharma+ sont republiés
+          automatiquement. Les produits ajoutés à la main restent en brouillon jusqu&apos;à leur
+          publication.
         </p>
       ) : null}
       {params.bloquee ? (
         <p className="admin-flash admin-flash--ok" role="status">
           <CheckIcon width={16} height={16} />
-          Catégorie bloquée : ses produits ont été dépubliés et ne sont plus visibles.
+          Catégorie masquée du site : ses produits ont été dépubliés et n&apos;apparaissent plus dans
+          la boutique ni dans la recherche.
         </p>
       ) : null}
       {params.reglementee ? (
         <p className="admin-flash admin-flash--warn" role="status">
           <LockIcon width={16} height={16} />
-          Cette catégorie est réglementée : elle ne peut pas être publiée sur le site.
+          Cette catégorie est réglementée : son affichage sur le site reste verrouillé. Pour un
+          produit sur ordonnance, placez-le dans une catégorie autorisée et cochez « Ordonnance
+          requise » sur sa fiche.
+        </p>
+      ) : null}
+      {params.menu === "masque" ? (
+        <p className="admin-flash admin-flash--ok" role="status">
+          <CheckIcon width={16} height={16} />
+          Catégorie retirée des menus, rayons et listes. Ses produits restent publiés et
+          trouvables par la recherche.
+        </p>
+      ) : null}
+      {params.menu === "affiche" ? (
+        <p className="admin-flash admin-flash--ok" role="status">
+          <CheckIcon width={16} height={16} />
+          Catégorie de nouveau affichée dans les menus, rayons et listes du site.
         </p>
       ) : null}
       {params.introuvable ? (
@@ -84,6 +106,7 @@ export default async function AdminCategoriesPage({
             <tbody>
               {data.categories.map((category) => {
                 const regulated = isRegulatedCategory(category);
+                const menuHidden = category.allowedOnSite && category.hidden === true;
                 return (
                   <tr key={category.id}>
                     <td>
@@ -94,37 +117,66 @@ export default async function AdminCategoriesPage({
                     </td>
                     <td>{counts.get(category.id) ?? 0}</td>
                     <td>
-                      {category.allowedOnSite ? (
-                        <span className="pill pill--ok">Autorisée sur le site</span>
-                      ) : (
+                      {regulated && !category.allowedOnSite ? (
                         <span className="pill pill--wait">
                           <LockIcon width={13} height={13} />
-                          {regulated ? "Réglementée — verrouillée" : "Bloquée"}
+                          Réglementée — verrouillée
                         </span>
+                      ) : !category.allowedOnSite ? (
+                        <span className="pill pill--wait">
+                          <LockIcon width={13} height={13} />
+                          Dépubliée du site
+                        </span>
+                      ) : menuHidden ? (
+                        <span className="pill pill--wait">Recherche uniquement</span>
+                      ) : (
+                        <span className="pill pill--ok">Affichée sur le site</span>
                       )}
                     </td>
                     <td>
                       {regulated ? (
-                        <span className="admin-table__sub">Non modifiable</span>
-                      ) : category.allowedOnSite ? (
-                        <form action={toggleCategoryAction}>
-                          <input type="hidden" name="id" value={category.id} />
-                          <ConfirmSubmit
-                            message={`Bloquer « ${category.name} » ? Tous ses produits seront dépubliés et retirés du site.`}
-                          >
-                            Bloquer cette catégorie
-                          </ConfirmSubmit>
-                        </form>
+                        <span
+                          className="admin-table__sub"
+                          title="Les catégories évoquant un médicament réglementé ne peuvent pas être publiées sur le site."
+                        >
+                          Affichage verrouillé
+                        </span>
+                      ) : !category.allowedOnSite ? (
+                        <div className="admin-cat-actions">
+                          <form action={toggleCategoryAction}>
+                            <input type="hidden" name="id" value={category.id} />
+                            <ConfirmSubmit
+                              className="link-btn"
+                              message={`Afficher « ${category.name} » sur le site ? Les produits du catalogue seront republiés automatiquement ; les produits ajoutés à la main restent en brouillon jusqu'à leur publication.`}
+                            >
+                              Afficher sur le site
+                            </ConfirmSubmit>
+                          </form>
+                        </div>
                       ) : (
-                        <form action={toggleCategoryAction}>
-                          <input type="hidden" name="id" value={category.id} />
-                          <ConfirmSubmit
-                            className="link-btn"
-                            message={`Autoriser « ${category.name} » sur le site ? Les produits restent en brouillon jusqu'à leur publication.`}
-                          >
-                            Autoriser sur le site
-                          </ConfirmSubmit>
-                        </form>
+                        <div className="admin-cat-actions">
+                          <form action={toggleCategoryMenuAction}>
+                            <input type="hidden" name="id" value={category.id} />
+                            <ConfirmSubmit
+                              className="link-btn"
+                              message={
+                                menuHidden
+                                  ? `Afficher de nouveau « ${category.name} » dans les menus et rayons ?`
+                                  : `Masquer « ${category.name} » des menus, rayons et listes ? Ses produits restent publiés et trouvables par la recherche.`
+                              }
+                            >
+                              {menuHidden ? "Afficher dans le menu" : "Masquer du menu"}
+                            </ConfirmSubmit>
+                          </form>
+                          <form action={toggleCategoryAction}>
+                            <input type="hidden" name="id" value={category.id} />
+                            <ConfirmSubmit
+                              message={`Dépublier « ${category.name} » ? Tous ses produits seront dépubliés et retirés de la boutique et de la recherche.`}
+                            >
+                              Dépublier
+                            </ConfirmSubmit>
+                          </form>
+                        </div>
                       )}
                     </td>
                   </tr>

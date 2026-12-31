@@ -1,8 +1,8 @@
 import Image from "next/image";
 import Link from "next/link";
 import { ButtonLink } from "@/components/Button";
-import { Parallax } from "@/components/Parallax";
-import { ProductCard } from "@/components/ProductCard";
+import { ProductCarousel } from "@/components/ProductCarousel";
+import type { CarouselProduct } from "@/components/ProductCarousel";
 import {
   ArrowRightIcon,
   BellIcon,
@@ -14,6 +14,7 @@ import {
   ShieldCheckIcon,
   StoreIcon,
 } from "@/components/icons";
+import { categoryMonogram } from "@/lib/site/monogram";
 import {
   formatPhoneDisplay,
   normalizeWhatsAppDigits,
@@ -21,68 +22,112 @@ import {
 } from "@/lib/site/requests";
 import {
   categoryById,
-  countPublicProductsByCategory,
   getFeaturedProducts,
   getPublicCategories,
   getPublicProducts,
 } from "@/lib/site/rules";
 import { readSiteData } from "@/lib/site/store";
+import type { SiteData, SiteProduct } from "@/lib/site/types";
 
 export const dynamic = "force-dynamic";
 
-const PROMISES = [
+const SERVICES = [
   {
     icon: LockIcon,
-    title: "Aucun prix public",
-    text: "Le prix ne s'affiche jamais en ligne. Demandez-le : la pharmacie vous répond personnellement.",
+    title: "Prix en privé",
+    text: "Jamais affiché en ligne",
   },
   {
     icon: BellIcon,
-    title: "Réponse privée et suivie",
-    text: "La réponse s'affiche dans votre suivi. Sur l'application installée, une notification sonore vous prévient.",
+    title: "Réponse suivie",
+    text: "Alerte à chaque réponse",
   },
   {
     icon: ShieldCheckIcon,
-    title: "Ordonnances protégées",
-    text: "La photo d'ordonnance est exigée quand il le faut, conservée en privé et supprimée après 15 jours.",
+    title: "Ordonnance protégée",
+    text: "Privée, supprimée après 15 jours",
   },
   {
     icon: StoreIcon,
-    title: "Retrait au comptoir",
-    text: "Aucun paiement en ligne. Vous présentez votre numéro de suivi et réglez au comptoir.",
+    title: "Retrait ou livraison",
+    text: "Paiement à la remise",
   },
 ] as const;
 
-const STEPS = [
+const PROMOS = [
   {
-    no: "01",
-    title: "Choisissez",
-    text: "Parcourez la boutique sans prix affiché. Chaque fiche indique si une ordonnance est requise.",
+    tone: "teal",
+    icon: ShieldCheckIcon,
+    title: "Ordonnance requise ?",
+    text: "Ajoutez une photo lisible de votre ordonnance : elle reste privée et supprimée après 15 jours.",
+    href: "/demande",
+    cta: "Préparer ma demande",
   },
   {
-    no: "02",
-    title: "Demandez",
-    text: "Envoyez votre demande avec votre nom et votre téléphone. Pour les produits signalés, joignez la photo de l'ordonnance.",
+    tone: "navy",
+    icon: BellIcon,
+    title: "Un produit introuvable ?",
+    text: "Décrivez-le en quelques mots : la pharmacie vérifie la disponibilité et vous répond en privé.",
+    href: "/demande",
+    cta: "Demande libre",
   },
   {
-    no: "03",
-    title: "Recevez la réponse",
-    text: "La pharmacie vous répond en privé : prix et instructions arrivent dans votre suivi, avec une alerte sonore sur l'application installée.",
-  },
-  {
-    no: "04",
-    title: "Retirez au comptoir",
-    text: "Présentez votre numéro de suivi. Paiement et remise se font au comptoir de la pharmacie.",
+    tone: "mint",
+    icon: StoreIcon,
+    title: "Sans paiement en ligne",
+    text: "Présentez votre numéro de suivi au comptoir ou faites-vous livrer, puis réglez à la remise.",
+    href: "/suivi",
+    cta: "Suivre ma demande",
   },
 ] as const;
+
+function toCarouselProduct(data: SiteData, product: SiteProduct): CarouselProduct {
+  return {
+    slug: product.slug,
+    name: product.name,
+    summary: product.summary,
+    categoryLabel: categoryById(data, product.categoryId)?.name ?? "Boutique",
+    imageUrl: product.imageUrl,
+    imageAlt: product.imageAlt,
+    prescriptionRequired: product.prescriptionRequired,
+    demo: product.demo,
+  };
+}
+
+/** Sélection variée : un produit par rayon, en évitant les doublons et « Autres ». */
+function pickDiscoveryProducts(
+  data: SiteData,
+  excludeIds: ReadonlySet<string>,
+  limit: number
+): SiteProduct[] {
+  const pools = getPublicCategories(data)
+    .filter((category) => category.slug !== "autres")
+    .map((category) =>
+      getPublicProducts(data).filter(
+        (product) => product.categoryId === category.id && !excludeIds.has(product.id)
+      )
+    )
+    .filter((pool) => pool.length > 0);
+  const picked: SiteProduct[] = [];
+  let depth = 0;
+  while (picked.length < limit && pools.some((pool) => pool.length > depth)) {
+    for (const pool of pools) {
+      const product = pool[depth];
+      if (product && picked.length < limit) picked.push(product);
+    }
+    depth += 1;
+  }
+  return picked;
+}
 
 export default async function HomePage() {
   const data = await readSiteData();
   const { settings } = data;
-  const featured = getFeaturedProducts(data, 6);
+  const featured = getFeaturedProducts(data, 12);
+  const featuredIds = new Set(featured.map((product) => product.id));
+  const discovery = pickDiscoveryProducts(data, featuredIds, 10);
   const categories = getPublicCategories(data);
-  const counts = countPublicProductsByCategory(data);
-  const publicCount = getPublicProducts(data).length;
+  const departments = categories;
   const phoneHref = settings.phone ? telephoneHref(settings.phone) : "";
   const whatsappDigits = normalizeWhatsAppDigits(settings.whatsapp);
   const hasCoords = Boolean(
@@ -91,240 +136,165 @@ export default async function HomePage() {
 
   return (
     <>
-      <section className="home-hero">
+      <section
+        className={`dc-hero${settings.heroImageOnly ? " dc-hero--ad" : ""}`}
+        aria-labelledby={settings.heroImageOnly ? undefined : "hero-titre"}
+        aria-label={settings.heroImageOnly ? settings.heroTitle : undefined}
+      >
         <div className="container">
-          <div className="hero-panel">
-            <div className="hero-panel__bg" aria-hidden="true">
-              <Parallax speed={0.14} clamp={64} className="hero-panel__parallax">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img
-                  src={settings.heroImageUrl}
-                  alt=""
-                  className="hero-panel__img"
-                  fetchPriority="high"
-                />
-              </Parallax>
-            </div>
-            <div className="hero-panel__copy">
-              <p className="hero-panel__eyebrow">{settings.heroEyebrow}</p>
-              <h1 className="hero-panel__title">{settings.heroTitle}</h1>
-              <p className="hero-panel__text">{settings.heroText}</p>
-              <div className="hero-panel__actions">
-                <ButtonLink
-                  href={settings.ctaPrimary.href}
-                  variant={settings.ctaPrimary.style}
-                  className="btn--hero-primary"
-                >
-                  {settings.ctaPrimary.label}
-                  <ArrowRightIcon width={17} height={17} />
-                </ButtonLink>
-                <ButtonLink
-                  href={settings.ctaSecondary.href}
-                  variant={settings.ctaSecondary.style}
-                  className="btn--hero-secondary"
-                >
-                  {settings.ctaSecondary.label}
-                </ButtonLink>
-              </div>
-              <ul className="hero-panel__notes">
-                <li>
-                  <LockIcon width={15} height={15} />
-                  Aucun prix public
-                </li>
-                <li>
-                  <ShieldCheckIcon width={15} height={15} />
-                  Réponse privée
-                </li>
-                <li>
-                  <StoreIcon width={15} height={15} />
-                  Retrait au comptoir
-                </li>
-              </ul>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {categories.length > 0 ? (
-        <section className="home-rays" aria-label="Rayons de la pharmacie">
-          <div className="container">
-            <div className="chips home-rays__chips">
-              <Link href="/boutique" className="chip chip--active">
-                Tout voir
-                <span className="chip__count">{publicCount}</span>
-              </Link>
-              {categories.map((category) => (
-                <Link
-                  key={category.id}
-                  href={`/boutique?categorie=${category.slug}`}
-                  className="chip"
-                >
-                  {category.name}
-                </Link>
-              ))}
-            </div>
-          </div>
-        </section>
-      ) : null}
-
-      <section className="strip-promises" aria-label="Nos engagements">
-        <div className="container strip-promises__grid">
-          {PROMISES.map(({ icon: Icon, title, text }) => (
-            <div className="promise-item" key={title}>
-              <span className="promise-item__icon" aria-hidden="true">
-                <Icon width={20} height={20} />
-              </span>
-              <div>
-                <h2 className="promise-item__title">{title}</h2>
-                <p>{text}</p>
-              </div>
-            </div>
-          ))}
-        </div>
-      </section>
-
-      <section className="section" aria-labelledby="selection-titre">
-        <div className="container">
-          <div className="section-head">
-            <div>
-              <p className="eyebrow">Sélection</p>
-              <h2 id="selection-titre">{settings.featuredTitle}</h2>
-              <p>{settings.featuredIntro}</p>
-            </div>
-            <Link href="/boutique" className="text-link">
-              Toute la boutique
-              <ArrowRightIcon width={16} height={16} />
-            </Link>
-          </div>
-          {featured.length > 0 ? (
-            <div className="grid-products">
-              {featured.map((product, index) => (
-                <ProductCard
-                  key={product.id}
-                  slug={product.slug}
-                  name={product.name}
-                  summary={product.summary}
-                  categoryLabel={categoryById(data, product.categoryId)?.name ?? "Boutique"}
-                  imageUrl={product.imageUrl}
-                  imageAlt={product.imageAlt}
-                  prescriptionRequired={product.prescriptionRequired}
-                  demo={product.demo}
-                  priority={index < 3}
-                />
-              ))}
-            </div>
+          {settings.heroImageOnly ? (
+            <div
+              className="dc-hero__ad"
+              role="img"
+              aria-label={settings.heroTitle}
+              style={{ backgroundImage: `url("${settings.heroImageUrl}")` }}
+            />
           ) : (
-            <p className="empty-note">
-              La sélection du moment se prépare. Parcourez la boutique pour découvrir les produits
-              disponibles à la demande.
-            </p>
+            <div className="dc-hero__panel">
+              <div className="dc-hero__copy">
+                <p className="dc-hero__eyebrow">{settings.heroEyebrow}</p>
+                <h1 id="hero-titre" className="dc-hero__title">
+                  {settings.heroTitle}
+                </h1>
+                <p className="dc-hero__text">{settings.heroText}</p>
+                <div className="dc-hero__actions">
+                  <ButtonLink
+                    href={settings.ctaPrimary.href}
+                    variant={settings.ctaPrimary.style}
+                    className="dc-hero__btn dc-hero__btn--primary"
+                  >
+                    {settings.ctaPrimary.label}
+                    <ArrowRightIcon width={17} height={17} />
+                  </ButtonLink>
+                  <ButtonLink
+                    href={settings.ctaSecondary.href}
+                    variant={settings.ctaSecondary.style}
+                    className="dc-hero__btn dc-hero__btn--ghost"
+                  >
+                    {settings.ctaSecondary.label}
+                  </ButtonLink>
+                </div>
+              </div>
+              <div className="dc-hero__media" aria-hidden="true">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={settings.heroImageUrl} alt="" fetchPriority="high" />
+              </div>
+            </div>
           )}
         </div>
       </section>
 
-      <section className="section section--tinted" aria-labelledby="categories-titre">
-        <div className="container">
-          <div className="section-head">
-            <div>
-              <p className="eyebrow">Rayons</p>
-              <h2 id="categories-titre">Explorer par catégorie</h2>
-              <p>
-                {publicCount} produit{publicCount > 1 ? "s" : ""} dans {categories.length} rayon
-                {categories.length > 1 ? "s" : ""}. Les médicaments réglementés ne sont jamais
-                publiés ici.
-              </p>
+      {departments.length > 0 ? (
+        <section className="dc-depts" aria-labelledby="depts-titre">
+          <div className="container">
+            <div className="dc-sec-head">
+              <h2 id="depts-titre" className="dc-sec-title">
+                Acheter par département
+              </h2>
+              <Link href="/shop-by-department" className="dc-sec-link">
+                Tous les départements
+                <ArrowRightIcon width={15} height={15} />
+              </Link>
             </div>
-            <Link href="/boutique" className="text-link">
-              Tout parcourir
-              <ArrowRightIcon width={16} height={16} />
-            </Link>
-          </div>
-          <ol className="cat-index">
-            {categories.map((category, index) => {
-              const count = counts[category.id] ?? 0;
-              return (
+            <ul className="dc-depts__row">
+              {departments.map((category, index) => (
                 <li key={category.id}>
-                  <Link href={`/boutique?categorie=${category.slug}`} className="cat-row">
-                    <span className="cat-row__no">{String(index + 1).padStart(2, "0")}</span>
-                    <span className="cat-row__body">
-                      <span className="cat-row__name">{category.name}</span>
-                      <span className="cat-row__desc">{category.description}</span>
+                  <Link
+                    href={`/boutique?categorie=${category.slug}`}
+                    className="dc-dept"
+                    title={`${category.name} — ${category.description || "Découvrir le rayon"}`}
+                  >
+                    <span
+                      className={`dc-dept__circle dc-dept__circle--${index % 4}`}
+                      aria-hidden="true"
+                    >
+                      {categoryMonogram(category.name)}
                     </span>
-                    <span className="cat-row__count">
-                      {count} produit{count > 1 ? "s" : ""}
-                    </span>
-                    <ArrowRightIcon width={18} height={18} />
+                    <span className="dc-dept__name">{category.name}</span>
                   </Link>
                 </li>
-              );
-            })}
-          </ol>
+              ))}
+            </ul>
+          </div>
+        </section>
+      ) : null}
+
+      {featured.length > 0 ? (
+        <ProductCarousel
+          id="selection"
+          title={settings.featuredTitle}
+          subtitle={settings.featuredIntro}
+          href="/boutique"
+          hrefLabel="Toute la boutique"
+          products={featured.map((product) => toCarouselProduct(data, product))}
+        />
+      ) : null}
+
+      <section className="dc-promos" aria-label="Services et engagements">
+        <div className="container dc-promos__grid">
+          {PROMOS.map(({ tone, icon: Icon, title, text, href, cta }) => (
+            <article key={title} className={`dc-promo dc-promo--${tone}`}>
+              <span className="dc-promo__icon" aria-hidden="true">
+                <Icon width={22} height={22} />
+              </span>
+              <h2 className="dc-promo__title">{title}</h2>
+              <p className="dc-promo__text">{text}</p>
+              <Link href={href} className="dc-promo__link">
+                {cta}
+                <ArrowRightIcon width={15} height={15} />
+              </Link>
+            </article>
+          ))}
         </div>
       </section>
 
-      <section className="steps-band" aria-labelledby="etapes-titre">
+      <section className="dc-services" aria-label="Nos engagements">
         <div className="container">
-          <div className="section-head section-head--light">
-            <div>
-              <p className="eyebrow">Le parcours</p>
-              <h2 id="etapes-titre">De la demande au comptoir, en quatre temps</h2>
-            </div>
-          </div>
-          <ol className="steps">
-            {STEPS.map((step) => (
-              <li key={step.no} className="step">
-                <span className="step__no">{step.no}</span>
-                <h3>{step.title}</h3>
-                <p>{step.text}</p>
+          <ul className="dc-services__grid">
+            {SERVICES.map(({ icon: Icon, title, text }) => (
+              <li key={title} className="dc-service">
+                <span className="dc-service__icon" aria-hidden="true">
+                  <Icon width={20} height={20} />
+                </span>
+                <span className="dc-service__copy">
+                  <span className="dc-service__title">{title}</span>
+                  <span className="dc-service__text">{text}</span>
+                </span>
               </li>
             ))}
-          </ol>
+          </ul>
         </div>
       </section>
 
-      <section className="section" aria-labelledby="ordonnance-titre">
-        <div className="container">
-          <div className="rx-band">
-            <div className="rx-band__icon" aria-hidden="true">
-              <ShieldCheckIcon width={28} height={28} />
-            </div>
-            <div className="rx-band__copy">
-              <p className="eyebrow">Produits sur ordonnance</p>
-              <h2 id="ordonnance-titre">
-                Certains produits ne partent jamais sans ordonnance
-              </h2>
-              <p>
-                Lorsqu&apos;une fiche porte la mention « Ordonnance requise », une photo lisible de
-                votre ordonnance est exigée pour envoyer la demande. Elle est conservée de façon
-                privée, consultée uniquement par le pharmacien et supprimée après 15 jours.
-              </p>
-              <p>
-                Les médicaments à statut particulier — antibiotiques, psychotropes et autres
-                médicaments — ne sont jamais publiés sur ce site. Renseignez-vous et retirez-les au
-                comptoir.
-              </p>
-            </div>
-          </div>
-        </div>
-      </section>
+      {discovery.length > 0 ? (
+        <ProductCarousel
+          id="decouverte"
+          title="À découvrir"
+          subtitle="Un aperçu de nos rayons : vitamines, hygiène, soins et essentiels du quotidien."
+          href="/boutique"
+          hrefLabel="Voir tous les produits"
+          products={discovery.map((product) => toCarouselProduct(data, product))}
+          tone="tint"
+        />
+      ) : null}
 
-      <section className="pharma-band" aria-labelledby="pharmacie-titre">
-        <div className="container pharma-band__grid">
-          <figure className="pharma-band__figure">
+      <section className="dc-pharma" aria-labelledby="pharmacie-titre">
+        <div className="container dc-pharma__grid">
+          <figure className="dc-pharma__figure">
             <Image
               src="/ambiances/comptoir.jpg"
-              alt="Pharmacienne au comptoir de BELLA LAND & F PHARMA"
+              alt={`Pharmacienne au comptoir de ${settings.pharmacyName}`}
               width={1200}
               height={800}
-              sizes="(min-width: 960px) 46vw, 100vw"
+              sizes="(min-width: 960px) 44vw, 100vw"
             />
           </figure>
-          <div className="pharma-band__copy">
+          <div className="dc-pharma__copy">
             <p className="eyebrow">La pharmacie</p>
             <h2 id="pharmacie-titre">{settings.pharmacyName}</h2>
-            <p className="pharma-band__baseline">{settings.baseline}</p>
+            <p className="dc-pharma__baseline">{settings.baseline}</p>
             {hasCoords ? (
-              <dl className="pharma-facts">
+              <dl className="dc-pharma__facts">
                 {settings.address ? (
                   <div>
                     <dt>
@@ -373,12 +343,12 @@ export default async function HomePage() {
                 ) : null}
               </dl>
             ) : (
-              <p>
-                Adresse, horaires et téléphone sont publiés sur la page contact dès leur mise à
-                jour par la pharmacie.
+              <p className="dc-pharma__text">
+                Aucun prix n&apos;est publié en ligne : chaque demande reçoit une réponse privée.
+                Adresse, horaires et téléphone sont publiés sur la page contact.
               </p>
             )}
-            <div className="pharma-band__actions">
+            <div className="dc-pharma__actions">
               {settings.itineraryUrl ? (
                 <ButtonLink
                   href={settings.itineraryUrl}

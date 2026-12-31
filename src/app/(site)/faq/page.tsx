@@ -41,9 +41,9 @@ const FAQ_ITEMS = [
       "Les antibiotiques, psychotropes et autres médicaments à statut réglementé ne sont jamais publiés en ligne. Rendez-vous au comptoir ou contactez la pharmacie pour ces produits.",
   },
   {
-    question: "Comment retirer et payer mon produit ?",
+    question: "Comment retirer, recevoir et payer mon produit ?",
     answer:
-      "Aucun paiement n'est effectué sur le site. Une fois la réponse de la pharmacie reçue, présentez votre numéro de suivi au comptoir : le règlement et la remise du produit se font sur place.",
+      "Aucun paiement n'est effectué sur le site. Une fois la réponse de la pharmacie reçue, présentez votre numéro de suivi au comptoir : le règlement et la remise du produit se font sur place. La livraison est possible : la pharmacie vous indique les modalités dans sa réponse.",
   },
   {
     question: "Ma demande a-t-elle disparu ?",

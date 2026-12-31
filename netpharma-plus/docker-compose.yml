@@ -1,0 +1,123 @@
+# NetPharma+ — environnement conteneurisé.
+# Ce fichier n'a PAS pu être validé sur ce poste (Docker absent) : voir ARCHITECTURE.md,
+# section « Preuves et limites ». Il vise le déploiement production.
+#
+# Lancement :
+#   cp .env.example .env        # puis renseigner DJANGO_SECRET_KEY et DATABASE_URL
+#   docker compose up --build
+#   docker compose exec api python manage.py migrate
+#   docker compose exec api python manage.py seed_demo     # jeu de données de démonstration
+#   docker compose exec api python manage.py createsuperuser
+
+name: netpharma-pos
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: netpharma
+      POSTGRES_USER: pos
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD requis}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./ops/pg-backup.sh:/usr/local/bin/pg-backup:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U pos -d netpharma"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings.production
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?DJANGO_SECRET_KEY requis}
+      DATABASE_URL: postgres://pos:${POSTGRES_PASSWORD}@db:5432/netpharma
+      REDIS_URL: redis://redis:6379/0
+      DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:?DJANGO_ALLOWED_HOSTS requis}
+      DJANGO_CSRF_TRUSTED_ORIGINS: ${DJANGO_CSRF_TRUSTED_ORIGINS:-}
+      NETPHARMA_ENABLE_ADMIN: ${NETPHARMA_ENABLE_ADMIN:-false}
+      NETPHARMA_ENABLE_API_DOCS: ${NETPHARMA_ENABLE_API_DOCS:-false}
+      NETPHARMA_ADMIN_PATH: ${NETPHARMA_ADMIN_PATH:-admin}
+      LOGIN_MAX_FAILED_ATTEMPTS: ${LOGIN_MAX_FAILED_ATTEMPTS:-5}
+      LOGIN_LOCK_MINUTES: ${LOGIN_LOCK_MINUTES:-15}
+      THROTTLE_LOGIN: ${THROTTLE_LOGIN:-10/min}
+      THROTTLE_PIN: ${THROTTLE_PIN:-15/min}
+      THROTTLE_RESET: ${THROTTLE_RESET:-5/hour}
+      THROTTLE_SENSITIVE: ${THROTTLE_SENSITIVE:-60/min}
+      THROTTLE_SYNC: ${THROTTLE_SYNC:-120/min}
+      THROTTLE_LICENSING: ${THROTTLE_LICENSING:-10/min}
+      EMAIL_BACKEND: ${EMAIL_BACKEND:-django.core.mail.backends.smtp.EmailBackend}
+      DEFAULT_FROM_EMAIL: ${DEFAULT_FROM_EMAIL:-noreply@netpharma.local}
+      FRONTEND_BASE_URL: ${FRONTEND_BASE_URL:-http://localhost:8080}
+    command: >
+      sh -lc "python manage.py migrate --noinput &&
+              python manage.py collectstatic --noinput &&
+              gunicorn config.wsgi:application --bind 0.0.0.0:8000 --workers 3 --timeout 60"
+    volumes:
+      - staticdata:/app/staticfiles
+      - mediadata:/app/media
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8000/api/v1/health/ || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    command: celery -A config worker --loglevel=INFO
+    environment:
+      DJANGO_SETTINGS_MODULE: config.settings.production
+      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:?DJANGO_SECRET_KEY requis}
+      DATABASE_URL: postgres://pos:${POSTGRES_PASSWORD}@db:5432/netpharma
+      REDIS_URL: redis://redis:6379/0
+    volumes:
+      - mediadata:/app/media
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  web:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE: /api/v1
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    depends_on:
+      api:
+        condition: service_healthy
+
+volumes:
+  pgdata:
+  redisdata:
+  staticdata:
+  mediadata:

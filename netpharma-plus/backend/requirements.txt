@@ -1,0 +1,43 @@
+# Dépendances backend — Python 3.12+ (développé et testé sous 3.14)
+# Installation locale : C:/Python314/python.exe -m pip install -r backend/requirements.txt
+
+Django==6.1.2
+djangorestframework==3.18.3
+djangorestframework-simplejwt==5.5.1
+django-filter==26.2
+drf-spectacular==0.30.0
+django-cors-headers==4.9.0
+django-environ==0.14.0
+Pillow==12.3.0
+
+# Tâches asynchrones (sauvegardes, notifications, synchronisation)
+celery==5.6.3
+redis==8.1.0
+
+# Hachage des mots de passe — Argon2 est le premier hasheur déclaré dans PASSWORD_HASHERS
+argon2-cffi==25.1.0
+# bcrypt==4.x  # optionnel : deuxième hasheur, non requis tant qu'Argon2 est disponible
+
+# Base de données de production (PostgreSQL). Le développement tourne sur SQLite sans ce paquet.
+psycopg[binary]==3.3.6
+
+# Servoir HTTP des conteneurs docker-compose
+gunicorn==23.0.0
+
+# Édition locale Windows : serveur HTTP embarqué et fichiers statiques
+whitenoise==6.12.0
+waitress==3.0.2
+# Énumération des adresses du poste (carte Wi-Fi, VPN, Tailscale) pour ALLOWED_HOSTS.
+psutil==7.2.2
+# QR codes des adresses d'accès téléphone (SVG généré côté serveur, sans service externe).
+segno==1.6.6
+# Empaquetage du serveur local (PyInstaller, mode onedir)
+pyinstaller==6.21.0
+
+# Documents : le rapport mensuel s'imprime en PDF et se classe en classeur Excel
+reportlab==5.0.1
+openpyxl==3.1.5
+
+# Tests
+pytest==9.1.1
+pytest-django==4.14.0

@@ -1,0 +1,360 @@
+@import 'tailwindcss';
+
+/* Tailwind 4 bascule le variant `dark:` sur la classe `.dark` (posée sur <html> par AppShell),
+   et non sur prefers-color-scheme : sans cette ligne, le thème sombre ne s'appliquait pas. */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* Polices embarquées (licence SIL OFL) : le poste client n'a aucune dépendance réseau et la
+   caisse garde la même typographie sur tous les Windows. */
+@font-face {
+  font-family: 'IBM Plex Sans';
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+  src: url('/fonts/ibm-plex-sans-400-latin.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'IBM Plex Sans';
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+  src: url('/fonts/ibm-plex-sans-500-latin.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'IBM Plex Sans';
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+  src: url('/fonts/ibm-plex-sans-600-latin.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'IBM Plex Sans';
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+  src: url('/fonts/ibm-plex-sans-700-latin.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'IBM Plex Mono';
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+  src: url('/fonts/ibm-plex-mono-500-latin.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'IBM Plex Mono';
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+  src: url('/fonts/ibm-plex-mono-600-latin.woff2') format('woff2');
+}
+
+@theme {
+  /* Une grotesque technique (IBM Plex) plutôt qu'une police système ou une web-font de
+     landing page : l'application doit se lire comme un outil métier installé. */
+  --font-sans: 'IBM Plex Sans', 'Segoe UI', system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', 'Cascadia Mono', ui-monospace, monospace;
+  /* Papier, encre et filets : trois teintes neutres qui tiennent l'interface ensemble. */
+  --color-paper: oklch(0.962 0.006 180);
+  --color-ink: oklch(0.235 0.014 180);
+  --color-line: oklch(0.89 0.008 180);
+  /* Bord droit sur toute l'interface : l'échelle de rayons est annulée ici plutôt que carte par carte.
+     `rounded-full` n'est pas dans cette échelle — les cercles (pastilles d'état, avatars, bouton
+     Caisse flottant) restent donc ronds. */
+  --radius: 0rem;
+  --radius-xs: 0rem;
+  --radius-sm: 0rem;
+  --radius-md: 0rem;
+  --radius-lg: 0rem;
+  --radius-xl: 0rem;
+  --radius-2xl: 0rem;
+  --radius-3xl: 0rem;
+  --radius-4xl: 0rem;
+  /* Charte 1.0.6 : bleu nuit #082B52, turquoise #10B8C4, vert menthe #67DDA4. */
+  --color-brand-50: #ecf8fb;
+  --color-brand-100: #d4f0f6;
+  --color-brand-200: #ace1ec;
+  --color-brand-300: #7ccfdf;
+  --color-brand-400: #3fb9cd;
+  --color-brand-500: #10b8c4;
+  --color-brand-600: #0e93a6;
+  --color-brand-700: #0f7586;
+  --color-brand-800: #125d70;
+  --color-brand-900: #082b52;
+}
+
+:root {
+  color-scheme: light;
+}
+
+.dark {
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-feature-settings: 'ss01' on;
+  -webkit-font-smoothing: antialiased;
+}
+
+::selection {
+  background: color-mix(in oklab, var(--color-brand-600) 22%, transparent);
+}
+
+/* Chiffres alignés partout où une colonne de montants se compare. */
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Des barres fines gardent les panneaux de caisse lisibles. */
+*::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+*::-webkit-scrollbar-thumb {
+  background: color-mix(in oklab, currentColor 18%, transparent);
+  border-radius: 0;
+}
+
+@utility touch-btn {
+  min-height: 3.25rem;
+  font-weight: 650;
+  transition:
+    transform 120ms ease,
+    background-color 120ms ease,
+    box-shadow 120ms ease;
+}
+@utility touch-btn-active {
+  transform: scale(0.97);
+}
+
+@keyframes shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  25% {
+    transform: translateX(-7px);
+  }
+  75% {
+    transform: translateX(7px);
+  }
+}
+
+.shake {
+  animation: shake 260ms ease-in-out;
+}
+
+@keyframes spin-slow {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.spin {
+  animation: spin-slow 900ms linear infinite;
+}
+
+/* Écran de démarrage : le N grandit au centre du bleu nuit, le nom et un filet turquoise se dessinent,
+   puis l'icône respire et le filet balaie tant que la caisse charge. `--splash-shift` négatif reprend
+   l'intro commencée par l'écran statique de index.html. Fond #03204b = fond de l'icône, sans bord. */
+@keyframes splash-icon-in {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.34375);
+  }
+  25% {
+    opacity: 1;
+    transform: translateY(12px) scale(0.36);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes splash-breathe {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.015);
+  }
+}
+@keyframes splash-name-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes splash-line-draw {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+@keyframes splash-line-sweep {
+  0% {
+    opacity: 0;
+    transform: translateX(-36px);
+  }
+  15%,
+  85% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(106px);
+  }
+}
+
+.splash {
+  position: fixed;
+  inset: 0;
+  z-index: 150;
+  display: grid;
+  place-items: center;
+  background: #03204b;
+  opacity: 1;
+  transition: opacity 280ms ease;
+}
+.splash--leaving {
+  opacity: 0;
+  pointer-events: none;
+}
+.splash-mark {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.splash-icon {
+  width: 128px;
+  height: 128px;
+  animation: splash-icon-in 1000ms cubic-bezier(0.22, 0.61, 0.36, 1) var(--splash-shift, 0ms) both;
+  will-change: transform, opacity;
+}
+.splash-icon-core {
+  width: 100%;
+  height: 100%;
+  animation: splash-breathe 2400ms ease-in-out calc(var(--splash-shift, 0ms) + 1000ms) infinite;
+}
+.splash-icon img {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.splash-name {
+  margin-top: 6px;
+  font-family: var(--font-sans);
+  font-weight: 600;
+  font-size: 28px;
+  line-height: 1.2;
+  letter-spacing: -0.01em;
+  color: #ffffff;
+  animation: splash-name-in 480ms cubic-bezier(0.2, 0.7, 0.2, 1) calc(var(--splash-shift, 0ms) + 900ms) both;
+}
+.splash-line {
+  position: relative;
+  overflow: hidden;
+  width: 104px;
+  height: 2px;
+  margin-top: 12px;
+  background: rgb(16 184 196 / 0.28);
+}
+.splash-line-fill {
+  position: absolute;
+  inset: 0;
+  background: #10b8c4;
+  transform-origin: center;
+  animation: splash-line-draw 520ms cubic-bezier(0.22, 0.61, 0.36, 1) calc(var(--splash-shift, 0ms) + 1020ms) both;
+}
+.splash-line-sweep {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 34px;
+  background: #a6eef2;
+  animation: splash-line-sweep 1900ms ease-in-out calc(var(--splash-shift, 0ms) + 1560ms) infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .splash-icon,
+  .splash-icon-core,
+  .splash-name,
+  .splash-line-fill,
+  .splash-line-sweep {
+    animation: none;
+  }
+  .splash-line-sweep {
+    display: none;
+  }
+}
+
+/* Zoom des listes piloté par les boutons + / − en bas à droite : ne touche que les tableaux
+   de données à l'écran (documents imprimables et impression exclus). */
+:root {
+  --list-zoom: 1;
+}
+@media screen {
+  #root table:not(.no-list-zoom),
+  #root [data-list-zoom] {
+    zoom: var(--list-zoom, 1);
+  }
+}
+
+/* Impression des factures : #root est masqué, seul le portail #print-root (monté sur <body>) est imprimé. */
+
+@media print {
+  /* La taille de page (@page) est posée par InvoicePrintOverlay : A4 pour les rapports,
+     58 mm ou 80 mm pour un ticket. Ici, on ne gère que le masquage de l'application. */
+  #root {
+    display: none !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  body {
+    background: white !important;
+  }
+  /* Une ligne de tableau coupée entre deux pages rend un rapport illisible : on la garde entière. */
+  #print-root tr,
+  #print-root table,
+  #print-root h2,
+  #print-root h3 {
+    break-inside: avoid;
+  }
+  #print-root h2,
+  #print-root h3 {
+    break-after: avoid;
+  }
+  /* Le ticket est prévisualisé à sa largeur réelle (58/80 mm), mais à l'impression il doit
+     remplir la zone utile de la page, marges du rouleau déduites. */
+  #print-root .ticket-sheet {
+    width: auto !important;
+    padding: 0 !important;
+  }
+  thead {
+    display: table-header-group;
+  }
+}
+
+/* Pilotage clavier : chaque bouton, lien, champ et case montre clairement où se trouve le focus. */
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--color-brand-700, #0f766e);
+  outline-offset: 2px;
+}
+:where(input, select, textarea):focus-visible {
+  outline-offset: 0;
+}

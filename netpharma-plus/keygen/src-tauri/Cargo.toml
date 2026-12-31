@@ -1,0 +1,19 @@
+[package]
+name = "netpharma-keygen"
+version = "0.1.0"
+description = "Générateur de clés de licence NetPharma+ (outil éditeur)"
+authors = ["fabricefb"]
+edition = "2021"
+rust-version = "1.77"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+
+[profile.release]
+codegen-units = 1
+lto = "fat"
+panic = "abort"
+strip = true

@@ -1,10 +1,10 @@
-# Nouveautés de la caisse — version 1.1.3.1
+# Nouveautés de la caisse — version 1.1.4
 
 Ce guide se lit en cinq minutes et répond à une seule question : **qu'est-ce qui change pour vous
 depuis la version 1.0.3 ?** Rien dans vos ventes, vos produits ou vos réglages n'a été déplacé : les
 écrans que vous connaissez gardent la même place.
 
-## Correctifs de finition 1.1.3.1
+## Correctifs de finition 1.1.4
 
 - **Rapports** : alerte claire « Stock négatif détecté » avec la liste des références, leur quantité et leur valeur au coût ; bouton **Corriger** direct pour régulariser le stock depuis le rapport jour ou mois.
 - **Ventes** : aucune vente ne peut plus rendre un stock négatif ; la caisse et le serveur refusent le dépassement du stock disponible.

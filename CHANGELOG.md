@@ -3,9 +3,9 @@
 Toutes les modifications notables du projet NetPharma+.
 Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versionnement sémantique.
 
-## [1.1.3.1] - 2027-01-01
+## [1.1.4] - 2027-01-01
 
-**Correctifs de finition 1.1.3 : rapports, caisse, QR, sécurité et mise à jour.**
+**Correctifs de finition 1.1.3 : rapports, caisse, QR, sécurité et mise à jour (version 3 segments pour être vue par les postes 1.1.3).**
 
 ### Ajouté
 
@@ -19,10 +19,10 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versionnement
 - **Rapports** : prise en compte des stocks négatifs dans la clôture et le coût des marchandises vendues (plus de bénéfice faussé), suppression des messages d'écart de coût trop confus, libellés « coût d'achat » explicites.
 - **Prix** : blocage des lettres/symboles et des formats invalides à la saisie, message clair sans casser l'écran.
 - **Sécurité (red team)** : plus de verrouillage des gérants par un mauvais PIN de remise ; réinitialisation du mot de passe propriétaire par PIN limitée au poste local ; protection des médias privés contre `logos/../depenses/...` ; mot de passe retiré des URL (`DELETE` en corps JSON) ; throttling des actions sensibles ; garde taille avant décodage base64 des ordonnances.
-- **Installateur** : nettoyage automatique des anciennes copies `.prev-*` / `.old-*` / `.mixte-*` et des anciens installeurs téléchargés ; support des versions à quatre segments (`1.1.3.1`) et numéro de version Windows à quatre champs.
+- **Installateur** : nettoyage automatique des anciennes copies `.prev-*` / `.old-*` / `.mixte-*` et des anciens installeurs téléchargés ; support des versions à quatre segments (`1.1.4`) et numéro de version Windows à quatre champs.
 - **Téléchargement des mises à jour** : reprise automatique après coupure réseau (`Range` HTTP), jusqu'à 8 tentatives, fichier partiel conservé pour reprendre au clic suivant, vérification SHA-256 complète avant activation.
-- **Installeur allégé** : le paquet 1.1.3.1 (47 Mo) n'embarque plus le runtime WebView2 (204 Mo), déjà présent sur Windows 10/11 et les postes mis à jour depuis 1.1.3.
-- **Version** : `1.1.3.1` dans le produit, les réglages et l'OpenAPI ; Tauri/Cargo/package restent en `1.1.3`.
+- **Installeur allégé** : le paquet 1.1.4 (47 Mo) n'embarque plus le runtime WebView2 (204 Mo), déjà présent sur Windows 10/11 et les postes mis à jour depuis 1.1.3.
+- **Version** : `1.1.4` dans le produit, les réglages et l'OpenAPI ; Tauri/Cargo/package restent en `1.1.3`.
 
 ## [1.1.3.0] - 2026-12-31
 

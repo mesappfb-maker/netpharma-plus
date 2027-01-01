@@ -17,7 +17,7 @@ EDITION = "local"
 # Le poste du client n'ouvre son API qu'à un client portant un jeton de licence valide.
 # Le verrou n'est désactivable que sur un poste de développement explicite : une variable
 # d'environnement posée par un attaquant local ne doit pas ouvrir l'API.
-# NB 1.1.3.1 : les clés signées Ed25519 restent en préparation pour 1.1.4 ; cette version
+# NB 1.1.4 : les clés signées Ed25519 restent en préparation pour 1.1.4 ; cette version
 # intermédiaire conserve le fonctionnement de licence de 1.1.3 pour ne pas bloquer le poste.
 _DEV_MODE = env.bool("NETPHARMA_DEV", default=False)
 LICENSE_GATE_ENABLED = env.bool("LICENSE_GATE_ENABLED", default=True) if _DEV_MODE else True

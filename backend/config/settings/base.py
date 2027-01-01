@@ -224,7 +224,7 @@ SIMPLE_JWT = {
 SPECTACULAR_SETTINGS = {
     "TITLE": "NetPharma+ API",
     "DESCRIPTION": "API de gestion commerciale multi-boutique, multi-branche et omnicanale.",
-    "VERSION": "1.1.3.1",
+    "VERSION": "1.1.4",
     "SERVE_INCLUDE_SCHEMA": False,
     "COMPONENT_SPLIT_REQUEST": True,
     "SORT_OPERATIONS": False,

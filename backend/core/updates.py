@@ -424,32 +424,113 @@ def _download_worker(available: dict) -> None:
             str(available.get("signature") or ""),
         ):
             raise UpdateError("La signature de sécurité de la mise à jour est invalide : mise à jour refusée.")
-        request = urllib.request.Request(
-            available["installer_url"],
-            headers={"User-Agent": USER_AGENT, "Accept": "application/octet-stream"},
-        )
-        with open_outbound(
-            request, timeout=60, label="L'adresse de l'installeur"
-        ) as response, open(partial, "wb") as out:
-            header_size = int(response.headers.get("Content-Length") or 0)
-            total = expected_size or header_size
-            if expected_size and header_size and header_size != expected_size:
-                raise UpdateError("La taille annoncée ne correspond pas au fichier de mise à jour attendu.")
-            if total > MAX_INSTALLER_BYTES:
-                raise UpdateError("Le fichier de mise à jour est anormalement volumineux.")
-            while True:
-                chunk = response.read(CHUNK)
-                if not chunk:
-                    break
-                received += len(chunk)
-                if received > MAX_INSTALLER_BYTES:
-                    raise UpdateError("Le fichier de mise à jour est anormalement volumineux.")
-                out.write(chunk)
-                hasher.update(chunk)
-                now = time.monotonic()
-                if now - last_report >= 0.15:
-                    last_report = now
-                    _update_progress(received, total)
+
+        # Reprendre un téléchargement interrompu (réseau instable / gros fichier de ~254 Mo) :
+        # on relit la partie déjà reçue dans le hash, puis on demande la suite avec Range.
+        if partial.is_file():
+            try:
+                existing_size = partial.stat().st_size
+                if expected_size and 0 < existing_size < expected_size:
+                    with open(partial, "rb") as existing:
+                        while True:
+                            block = existing.read(CHUNK)
+                            if not block:
+                                break
+                            hasher.update(block)
+                    received = existing_size
+                else:
+                    partial.unlink(missing_ok=True)
+            except OSError:
+                try:
+                    partial.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                received = 0
+                hasher = hashlib.sha256()
+
+        max_attempts = 8
+        attempt = 0
+        while True:
+            if expected_size and received >= expected_size:
+                break
+            attempt += 1
+            headers = {"User-Agent": USER_AGENT, "Accept": "application/octet-stream"}
+            if received > 0:
+                headers["Range"] = f"bytes={received}-"
+            request = urllib.request.Request(available["installer_url"], headers=headers)
+            try:
+                with open_outbound(
+                    request, timeout=60, label="L'adresse de l'installeur"
+                ) as response:
+                    status_code = getattr(response, "status", 200)
+                    if received > 0 and status_code == 200:
+                        # Serveur sans support Range : on repart proprement de zéro.
+                        received = 0
+                        hasher = hashlib.sha256()
+                        mode = "wb"
+                    elif received > 0 and status_code == 206:
+                        content_range = str(response.headers.get("Content-Range") or "")
+                        if content_range and not content_range.startswith(f"bytes {received}-"):
+                            raise UpdateError("Réponse partielle inattendue du service de mise à jour.")
+                        mode = "ab"
+                    elif received == 0 and status_code in (200, 206):
+                        mode = "wb"
+                    else:
+                        raise UpdateError(f"Le service de mise à jour a répondu {status_code}.")
+                    header_size = int(response.headers.get("Content-Length") or 0)
+                    if expected_size:
+                        total = expected_size
+                        if status_code == 200 and header_size and header_size != expected_size:
+                            raise UpdateError("La taille annoncée ne correspond pas au fichier de mise à jour attendu.")
+                    else:
+                        total = header_size + received if status_code == 206 else header_size
+                    if total > MAX_INSTALLER_BYTES:
+                        raise UpdateError("Le fichier de mise à jour est anormalement volumineux.")
+                    segment = 0
+                    with open(partial, mode) as out:
+                        while True:
+                            chunk = response.read(CHUNK)
+                            if not chunk:
+                                break
+                            segment += len(chunk)
+                            received += len(chunk)
+                            if received > MAX_INSTALLER_BYTES:
+                                raise UpdateError("Le fichier de mise à jour est anormalement volumineux.")
+                            out.write(chunk)
+                            hasher.update(chunk)
+                            now = time.monotonic()
+                            if now - last_report >= 0.15:
+                                last_report = now
+                                _update_progress(received, total or received)
+                    if expected_size:
+                        if received >= expected_size:
+                            break
+                        raise OSError("Téléchargement interrompu avant la fin du fichier.")
+                    if header_size and segment >= header_size:
+                        break
+                    if not header_size and segment > 0:
+                        break
+                    raise OSError("Flux de téléchargement vide.")
+            except (UpdateError, UnsafeUrl):
+                raise
+            except urllib.error.HTTPError as exc:
+                if exc.code == 416 and received > 0:
+                    # Partielle incohérente : on repart d'un fichier vide.
+                    try:
+                        partial.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    received = 0
+                    hasher = hashlib.sha256()
+                    continue
+                if attempt >= max_attempts:
+                    raise
+                time.sleep(min(2 * attempt, 8))
+            except Exception:
+                if attempt >= max_attempts:
+                    raise
+                time.sleep(min(2 * attempt, 8))
+
         if expected_size and received != expected_size:
             raise UpdateError("Téléchargement incomplet : la taille du fichier ne correspond pas à celle annoncée.")
         if hasher.hexdigest().lower() != expected_sha:
@@ -466,10 +547,11 @@ def _download_worker(available: dict) -> None:
             state["progress"] = {"received": received, "total": received, "percent": 100}
             _write_state(state)
     except Exception as exc:  # noqa: BLE001 — le thread doit toujours publier son échec
-        try:
-            partial.unlink(missing_ok=True)
-        except OSError:
-            pass
+        if isinstance(exc, (UpdateError, UnsafeUrl)):
+            try:
+                partial.unlink(missing_ok=True)
+            except OSError:
+                pass
         message = (
             str(exc)
             if isinstance(exc, (UpdateError, UnsafeUrl))
@@ -480,7 +562,6 @@ def _download_worker(available: dict) -> None:
             state["status"] = "error"
             state["error"] = message
             _write_state(state)
-
 
 def download_update() -> dict:
     """Démarre le téléchargement en arrière-plan (ou renvoie l'état s'il est déjà en cours/prêt)."""

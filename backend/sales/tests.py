@@ -1525,6 +1525,7 @@ def test_le_qr_du_ticket_porte_le_site_de_la_pharmacie_et_l_assistance(login, ap
     assert ticket.status_code == 200
     payload = ticket.data["payload"]
     assert payload["company_website"] == "https://pharmacie-test.cd"
+    assert payload["verify_url"].startswith("https://pharmacie-test.cd/#/verif/")
     assert "site=https%3A%2F%2Fpharmacie-test.cd" in payload["verify_url"]
     assert "assist=%2B243" in payload["verify_url"]
     assert "Site : https://pharmacie-test.cd" in ticket.data["text"]
@@ -1553,6 +1554,14 @@ def test_le_qr_du_ticket_utilise_l_adresse_reseau_au_lieu_de_127_0_0_1(manager, 
     assert url.startswith("http://192.168.43.214:8001/#/verif/")
     assert "127.0.0.1" not in url
     assert f"verif/{sale.verification_token}/" in url
+
+    # Dès que le site internet de la pharmacie est réglé, il devient la base publique du QR
+    # (joignable depuis n'importe quel téléphone, sans Wi-Fi ni Tailscale du poste).
+    sale.company.website = "https://www.pharmacie-test.cd/"
+    sale.company.save(update_fields=["website"])
+    url_site = verify_url(sale, request=request)
+    assert url_site.startswith("https://www.pharmacie-test.cd/#/verif/")
+    assert "192.168" not in url_site and "127.0.0.1" not in url_site
 
 
 def test_la_verification_publique_confirme_ou_infirme_un_ticket(api, manager, branch, variant, stocked, till):

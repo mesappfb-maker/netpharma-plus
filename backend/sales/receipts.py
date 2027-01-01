@@ -186,9 +186,15 @@ def verify_url(sale, request=None):
         params.append(("tel", phone))
     params.append(("assist", SUPPORT_PHONE))
     query = urlencode(params)
-    if request is None:
+    website = company_website(sale)
+    if website:
+        # Le site internet réglé sur la fiche entreprise sert de base publique au QR : le client
+        # scanne depuis n'importe quel téléphone, sans être sur le Wi-Fi ni Tailscale du poste.
+        origin = website.rstrip("/")
+    elif request is None:
         return f"{path}?{query}" if query else path
-    origin = _adresse_publique(request)
+    else:
+        origin = _adresse_publique(request)
     return f"{origin}/#{path}" + (f"?{query}" if query else "")
 
 

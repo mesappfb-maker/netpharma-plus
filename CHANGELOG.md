@@ -20,6 +20,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versionnement
 - **Prix** : blocage des lettres/symboles et des formats invalides à la saisie, message clair sans casser l'écran.
 - **Sécurité (red team)** : plus de verrouillage des gérants par un mauvais PIN de remise ; réinitialisation du mot de passe propriétaire par PIN limitée au poste local ; protection des médias privés contre `logos/../depenses/...` ; mot de passe retiré des URL (`DELETE` en corps JSON) ; throttling des actions sensibles ; garde taille avant décodage base64 des ordonnances.
 - **Installateur** : nettoyage automatique des anciennes copies `.prev-*` / `.old-*` / `.mixte-*` et des anciens installeurs téléchargés ; support des versions à quatre segments (`1.1.3.1`) et numéro de version Windows à quatre champs.
+- **Téléchargement des mises à jour** : reprise automatique après coupure réseau (`Range` HTTP), jusqu'à 8 tentatives, fichier partiel conservé pour reprendre au clic suivant, vérification SHA-256 complète avant activation.
 - **Version** : `1.1.3.1` dans le produit, les réglages et l'OpenAPI ; Tauri/Cargo/package restent en `1.1.3`.
 
 ## [1.1.3.0] - 2026-12-31

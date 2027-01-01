@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from decimal import Decimal
 
+from django.conf import settings
 from django.db import connection, transaction
 from django.utils import timezone
 
@@ -23,7 +24,9 @@ from cash.models import CashRegister
 from companies.models import Company
 from core.models import Currency, ExchangeRate, TaxTemplate
 from core.module_catalog import PROFILE_MODULES
+from licensing.machine import server_machine_code
 from licensing.models import License
+from licensing.records import expiry_for_display, sync_signed_license
 
 DEFAULT_USD_TO_CDF = Decimal("2300")
 
@@ -48,7 +51,9 @@ class BootstrapResult:
             "email": self.owner.email,
             "password": self.password,
             "license_key": self.license.key,
-            "license_expires_at": self.license.expires_at.date().isoformat(),
+            "license_type": self.license.plan_type or "",
+            "license_expires_at": expiry_for_display(self.license) or "",
+            "machine_code": server_machine_code(),
             "devices": self.license.max_devices,
         }
 
@@ -85,6 +90,8 @@ def bootstrap_client(
     owner_name: str = "Propriétaire",
     months: int = 12,
     devices: int = 1,
+    license_key: str = "",
+    license_payload: dict | None = None,
 ) -> BootstrapResult:
     if is_configured():
         raise RuntimeError("Cette installation est déjà configurée.")
@@ -185,11 +192,16 @@ def bootstrap_client(
             )
         UserRole.objects.get_or_create(user=owner, role=Role.objects.get(slug="super_admin"))
 
-        license_obj = License.objects.create(
-            company=company,
-            label="Licence initiale",
-            max_devices=devices,
-            expires_at=timezone.now() + timedelta(days=30 * months),
-        )
+        if getattr(settings, "LICENSE_SIGNED_ONLY", False):
+            if not license_payload or not license_key.strip():
+                raise ValueError("Une clé de licence signée est requise pour cette installation.")
+            license_obj, _created = sync_signed_license(company, license_key.strip(), license_payload)
+        else:
+            license_obj = License.objects.create(
+                company=company,
+                label="Licence initiale",
+                max_devices=devices,
+                expires_at=timezone.now() + timedelta(days=30 * months),
+            )
 
     return BootstrapResult(company=company, branch=branch, owner=owner, license=license_obj, password=password)

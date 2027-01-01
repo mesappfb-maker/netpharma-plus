@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { PosCatalog, type Item, type PosCatalogProps } from './PosCatalog'
+import { DisplayCurrencyProvider } from '../lib/displayCurrency'
 
 const CATS = [
   { id: 1, name: 'Antalgiques' },
@@ -29,7 +30,7 @@ const ITEMS: Item[] = Array.from({ length: 1000 }, (_, index) => {
   }
 })
 
-function renderCatalog(overrides: Partial<PosCatalogProps> = {}) {
+function renderCatalog(overrides: Partial<PosCatalogProps> = {}, usd = false) {
   const props: PosCatalogProps = {
     items: ITEMS,
     cats: CATS,
@@ -51,7 +52,19 @@ function renderCatalog(overrides: Partial<PosCatalogProps> = {}) {
     onEquivalents: vi.fn(),
     ...overrides,
   }
-  return { props, ...render(<PosCatalog {...props} />) }
+  const node = <PosCatalog {...props} />
+  return {
+    props,
+    ...render(
+      usd ? (
+        <DisplayCurrencyProvider autoFetch={false} initialCurrency="USD" initialRate={2300}>
+          {node}
+        </DisplayCurrencyProvider>
+      ) : (
+        node
+      ),
+    ),
+  }
 }
 
 const rowsOf = (container: HTMLElement) => Array.from(container.querySelectorAll<HTMLElement>('[data-pos-item]'))
@@ -88,8 +101,9 @@ describe('catalogue caisse · recherche et rendu', () => {
     await waitFor(() => {
       const rows = rowsOf(container)
       expect(rows).toHaveLength(120)
-      expect(rows[0].textContent).toContain('AMOXICILLINE 1')
-      expect(rows[1].textContent).toContain('PARACETAMOL 2')
+      // Le premier article (AMOXICILLINE 1) est en rupture et masqué du catalogue.
+      expect(rows[0].textContent).toContain('PARACETAMOL 2')
+      expect(rows[1].textContent).toContain('PARACETAMOL 3')
     })
   })
 
@@ -117,17 +131,17 @@ describe('catalogue caisse · recherche et rendu', () => {
     const { container } = renderCatalog()
     const select = screen.getByLabelText('Rayon') as HTMLSelectElement
     expect(Array.from(select.options).map((o) => o.textContent)).toEqual([
-      'Tous les rayons (1000)',
-      'Antalgiques (750)',
-      'Antibiotiques (250)',
+      'Tous les rayons (857)',
+      'Antalgiques (643)',
+      'Antibiotiques (214)',
     ])
 
     const catSearch = screen.getByLabelText('Rechercher un rayon')
     fireEvent.change(catSearch, { target: { value: 'antibio' } })
     await waitFor(() => {
       expect(Array.from(select.options).map((o) => o.textContent)).toEqual([
-        'Tous les rayons (1000)',
-        'Antibiotiques (250)',
+        'Tous les rayons (857)',
+        'Antibiotiques (214)',
       ])
     })
 
@@ -141,13 +155,13 @@ describe('catalogue caisse · recherche et rendu', () => {
     fireEvent.change(catSearch, { target: { value: 'xyz' } })
     await waitFor(() => {
       const labels = Array.from(select.options).map((o) => o.textContent)
-      expect(labels).toEqual(['Tous les rayons (1000)', 'Antibiotiques (250)'])
+      expect(labels).toEqual(['Tous les rayons (857)', 'Antibiotiques (214)'])
     })
 
     fireEvent.change(select, { target: { value: 'all' } })
     await waitFor(() => {
       const labels = Array.from(select.options).map((o) => o.textContent)
-      expect(labels).toEqual(['Tous les rayons (1000)', 'Aucun rayon trouvé'])
+      expect(labels).toEqual(['Tous les rayons (857)', 'Aucun rayon trouvé'])
     })
   })
 
@@ -157,16 +171,46 @@ describe('catalogue caisse · recherche et rendu', () => {
     const { container } = renderCatalog({ onPick, onSelectVariant })
 
     fireEvent.click(rowsOf(container)[0])
-    expect(onSelectVariant).toHaveBeenCalledWith(1)
-    expect(onPick).toHaveBeenCalledWith(ITEMS[0])
+    expect(onSelectVariant).toHaveBeenCalledWith(2)
+    expect(onPick).toHaveBeenCalledWith(ITEMS[1])
 
     fireEvent.click(screen.getByTitle('Vue grille — vignettes'))
     await waitFor(() => expect(container.querySelector('table')).toBeNull())
     expect(rowsOf(container)).toHaveLength(120)
     fireEvent.click(rowsOf(container)[1])
-    expect(onSelectVariant).toHaveBeenCalledWith(2)
-    expect(onPick).toHaveBeenCalledWith(ITEMS[1])
+    expect(onSelectVariant).toHaveBeenCalledWith(3)
+    expect(onPick).toHaveBeenCalledWith(ITEMS[2])
   })
+
+  it('masque les produits en rupture mais garde la dernière unité, les services et les stocks non suivis', () => {
+    const base = ITEMS[1]
+    const variantItems: Item[] = [
+      { ...base, variant: { id: 101 }, name: 'Stock zéro', stock: 0, stockState: 'out', trackStock: true },
+      { ...base, variant: { id: 102 }, name: 'Stock négatif', stock: -2, stockState: 'out', trackStock: true },
+      { ...base, variant: { id: 103 }, name: 'Dernière unité', stock: 1, stockState: 'in', trackStock: true },
+      { ...base, variant: { id: 104 }, name: 'Sans suivi', stock: 0, stockState: 'untracked', trackStock: false },
+      { ...base, variant: { id: 105 }, name: 'Rupture masquée caissier', stock: null, stockState: 'out', trackStock: true },
+      { ...base, variant: { id: 106 }, name: 'Disponible caissier', stock: null, stockState: 'in', trackStock: true },
+    ]
+    const { container } = renderCatalog({ items: variantItems })
+
+    const labels = rowsOf(container).map((row) => row.textContent ?? '')
+    expect(labels).toHaveLength(3)
+    expect(labels.some((label) => label.includes('Stock zéro'))).toBe(false)
+    expect(labels.some((label) => label.includes('Stock négatif'))).toBe(false)
+    expect(labels.some((label) => label.includes('Rupture masquée caissier'))).toBe(false)
+    expect(labels.some((label) => label.includes('Dernière unité'))).toBe(true)
+    expect(labels.some((label) => label.includes('Sans suivi'))).toBe(true)
+    expect(labels.some((label) => label.includes('Disponible caissier'))).toBe(true)
+
+    const select = screen.getByLabelText('Rayon') as HTMLSelectElement
+    expect(Array.from(select.options).map((o) => o.textContent)).toEqual([
+      'Tous les rayons (3)',
+      'Antalgiques (3)',
+    ])
+  })
+
+
 
   it('annonce l’absence de résultat et affiche les actions du catalogue', async () => {
     const onEquivalents = vi.fn()
@@ -186,4 +230,12 @@ describe('catalogue caisse · recherche et rendu', () => {
     await waitFor(() => expect(screen.getByText('Aucun produit trouvé')).toBeInTheDocument())
     expect(rowsOf(container)).toHaveLength(0)
   })
+
+  it('suit la devise d’affichage choisie avec le montant réel en FC en repère', () => {
+    const item = { ...ITEMS[0], price: 4600, stock: 25, stockState: 'in' as const }
+    renderCatalog({ items: [item] }, true)
+    expect(screen.getByText('2.00 $')).toBeInTheDocument()
+    expect(screen.getByText(/4,600 FC/)).toBeInTheDocument()
+  })
+
 })

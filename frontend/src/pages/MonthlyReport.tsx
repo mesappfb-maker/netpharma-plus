@@ -4,12 +4,15 @@ import { Badge, Button, Card, Empty, ErrorState, Icon, Input, Select, Skeleton, 
 import type { Column } from '../components/ui'
 import { BarChart, Donut, ProgressRow } from '../components/Charts'
 import { InvoicePrintOverlay } from '../components/Invoice'
+import { Money } from '../components/Money'
 import { useApp } from '../components/AppShell'
 import { ApiError } from '../api/client'
 import { reports } from '../api/resources'
 import { useAsync } from '../api/useAsync'
-import type { MonthlyReport as Report, ReportEvolution, ReportStockAlert } from '../api/types'
-import { money, moneyOf, num, plural, qtyOf } from '../lib/format'
+import type { MonthlyReport as Report, ReportEvolution, ReportStockAlert, ReportStockNegative } from '../api/types'
+import { FixNegativeStockModal } from '../components/FixNegativeStockModal'
+import { num, plural, qtyOf } from '../lib/format'
+import { useDisplayCurrency } from '../lib/displayCurrency'
 
 const PIE = ['#4f7cff', '#8b5cf6', '#10b981', '#f59e0b', '#06b6d4', '#ef4444']
 
@@ -37,6 +40,18 @@ const dateFrancaise = (iso: string) => {
   return new Intl.DateTimeFormat('fr-FR', { day: '2-digit', month: 'long', year: 'numeric' }).format(jour)
 }
 
+const MOIS_FRANCAIS = [
+  'janvier', 'février', 'mars', 'avril', 'mai', 'juin',
+  'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre',
+]
+
+/** « 2026-12-26 » → « 26 décembre 2026 » (sans zéro de tête), comme la phrase du moteur. */
+function jourLisible(iso: string) {
+  const jour = new Date(`${iso}T12:00:00`)
+  if (Number.isNaN(jour.getTime())) return iso
+  return `${jour.getDate()} ${MOIS_FRANCAIS[jour.getMonth()]} ${jour.getFullYear()}`
+}
+
 /** Les douze derniers mois, du plus récent au plus ancien : le rapport est mensuel. */
 function clefsDesMois(count = 12) {
   const maintenant = new Date()
@@ -58,9 +73,86 @@ function periodeDuMois(clef: string) {
 
 const part = (valeur: string, total: number) => (total > 0 ? Math.round((num(valeur) / total) * 100) : 0)
 
+/**
+ * Le moteur renvoie l'analyse déjà rédigée en texte brut (montants en FC).
+ * On la réécrit ici à partir des chiffres de la période, avec les montants composés
+ * au format Excel et dans la devise d'affichage choisie.
+ */
+function phrasesAnalyse(data: Report): ReactNode[] {
+  const v = data.ventes
+  const r = data.resultat
+  const inv = data.inventaire
+  const cmp = data.comparaison
+  const montant = (value: string | number) => <Money value={value} decimals={2} layout="inline" />
+  const sansSigne = (value: string) => (value.startsWith('-') ? value.slice(1) : value)
+  const phrases: ReactNode[] = [
+    <>Chiffre d’affaires de {montant(v.total)} sur {v.jours_actifs || 1} jour(s) d’activité.</>,
+    <>Coût des marchandises vendues : {montant(r.cout_marchandises_vendues)}.</>,
+    <>Bénéfice brut de {montant(r.benefice_brut)}, soit une marge brute de {r.marge_brute} %.</>,
+  ]
+  if (num(r.benefice_net) >= 0) {
+    phrases.push(
+      <>Dépenses d’exploitation de {montant(r.depenses_exploitation)} : le commerce a réalisé un bénéfice net de {montant(r.benefice_net)}.</>,
+    )
+  } else {
+    phrases.push(
+      <>Dépenses d’exploitation de {montant(r.depenses_exploitation)} : le commerce a travaillé à perte de {montant(sansSigne(r.benefice_net))}.</>,
+    )
+  }
+  for (const [ligne, debut] of [
+    [cmp.ventes, 'Les ventes ont'],
+    [cmp.achats, 'Les achats ont'],
+    [cmp.depenses, 'Les dépenses ont'],
+  ] as const) {
+    if (ligne.evolution) {
+      phrases.push(
+        <>
+          {debut} {num(ligne.evolution) > 0 ? 'augmenté' : 'baissé'} de {sansSigne(ligne.evolution)} % par rapport à la période
+          précédente.
+        </>,
+      )
+    }
+  }
+  if (cmp.stock_final.evolution) {
+    phrases.push(
+      <>
+        La valeur du stock a {num(cmp.stock_final.evolution) > 0 ? 'augmenté' : 'diminué'} de {sansSigne(cmp.stock_final.evolution)} %
+        par rapport à la période précédente.
+      </>,
+    )
+  }
+  if ((inv.negatifs_nombre ?? 0) > 0) {
+    phrases.push(
+      <>
+        <strong>Alerte stock négatif :</strong> {plural(inv.negatifs_nombre ?? 0, 'référence')} pour une valeur au coût de{' '}
+        {montant(inv.negatifs_valeur ?? '0')}. Régularisez par une entrée ou un inventaire.
+      </>,
+    )
+  }
+  const ruptures = inv.stocks_actuels.rupture.length
+  if (ruptures > 0) phrases.push(<>{ruptures} référence(s) sont en rupture de stock.</>)
+  const dormants = inv.stocks_actuels.dormants.length
+  if (dormants > 0) phrases.push(<>{dormants} référence(s) dorment : aucune vente depuis 45 jours.</>)
+  if (num(inv.ecarts_inventaire) !== 0) {
+    phrases.push(<>Les écarts d’inventaire portent sur {montant(inv.ecarts_inventaire)} : à contrôler (casse, vol, saisie).</>)
+  }
+  if (num(inv.pertes_constatees) !== 0) {
+    phrases.push(<>Pertes constatées sur la période : {montant(inv.pertes_constatees)}.</>)
+  }
+  if (num(v.credit_accorde) !== 0) {
+    phrases.push(<>Crédit client accordé sur la période : {montant(v.credit_accorde)}.</>)
+  }
+  if (v.jour_record) {
+    phrases.push(<>La meilleure journée reste le {jourLisible(v.jour_record.date)} avec {montant(v.jour_record.total)}.</>)
+  }
+  return phrases
+}
+
 export default function MonthlyReport() {
   const { user, can } = useApp()
-  const allowed = can('report.view')
+  // Le rapport porte chiffre d'affaires, coûts et marges : même exigence que le backend
+  // (`report.financial` ET `product.cost`), pour qu'un profil financier sans coût ne le lise pas.
+  const allowed = can('report.financial') && can('product.cost')
   const [moisDisponibles] = useState(clefsDesMois)
   const [mois, setMois] = useState(() => clefsDesMois()[0])
   const [mode, setMode] = useState<'mois' | 'periode'>('mois')
@@ -104,7 +196,7 @@ export default function MonthlyReport() {
       <Card title="Rapport mensuel" subtitle="Accès restreint">
         <Empty
           title="Accès refusé"
-          hint="La permission « Consulter les rapports » est requise pour ouvrir ce document. Demandez-la au propriétaire du magasin."
+          hint="Le rapport mensuel demande les permissions « Voir le chiffre d'affaires global, les marges et les rapports financiers » et « Voir les prix d'achat, coûts et marges ». Demandez-les au propriétaire du magasin."
         />
       </Card>
     )
@@ -251,7 +343,7 @@ export default function MonthlyReport() {
           <Skeleton rows={7} />
         </Card>
       ) : (
-        <Sections data={data} />
+        <Sections data={data} canFix={can('stock.adjust')} onFixed={requete.refetch} />
       )}
 
       {printing && data && (
@@ -270,11 +362,14 @@ export default function MonthlyReport() {
   )
 }
 
-function Sections({ data }: { data: Report }) {
+function Sections({ data, canFix, onFixed }: { data: Report; canFix: boolean; onFixed: () => void }) {
+  const { mainText } = useDisplayCurrency()
   const v = data.ventes
   const r = data.resultat
   const inv = data.inventaire
   const dep = data.depenses
+  const [fixTarget, setFixTarget] = useState<ReportStockNegative | null>(null)
+  const [fixedNotice, setFixedNotice] = useState('')
   const reglements = v.par_reglement.reduce((s, p) => s + num(p.total), 0)
   const rayons = v.par_rayon.slice(0, 8)
   const rayonMax = Math.max(...rayons.map((x) => num(x.total)), 1)
@@ -290,57 +385,107 @@ function Sections({ data }: { data: Report }) {
   return (
     <>
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6">
-        <Stat label="Chiffre d’affaires" value={moneyOf(v.total)} tone="blue" icon={<Icon path={icons.cash} className="h-5 w-5" />} />
+        <Stat label="Chiffre d’affaires" value={<Money value={v.total} />} tone="blue" icon={<Icon path={icons.cash} className="h-5 w-5" />} />
         <Stat
           label={benefice ? 'Bénéfice net' : 'Perte nette'}
-          value={moneyOf(r.benefice_net)}
+          value={<Money value={r.benefice_net} />}
           tone={benefice ? 'green' : 'rose'}
           icon={<Icon path={benefice ? icons.check : icons.alert} className="h-5 w-5" />}
         />
         <Stat label="Marge brute" value={`${r.marge_brute} %`} tone="violet" icon={<Icon path={icons.report} className="h-5 w-5" />} />
         <Stat
           label="Coût des marchandises"
-          value={moneyOf(r.cout_marchandises_vendues)}
+          value={<Money value={r.cout_marchandises_vendues} />}
           tone="amber"
           icon={<Icon path={icons.truck} className="h-5 w-5" />}
         />
         <Stat label="Tickets encaissés" value={`${v.transactions}`} tone="blue" icon={<Icon path={icons.pos} className="h-5 w-5" />} />
-        <Stat label="Stock à la fin" value={moneyOf(inv.stock_final, 2)} tone="green" icon={<Icon path={icons.stock} className="h-5 w-5" />} />
+        <Stat label="Stock à la fin" value={<Money value={inv.stock_final} decimals={2} />} tone="green" icon={<Icon path={icons.stock} className="h-5 w-5" />} />
       </div>
+
+      {(inv.negatifs_nombre ?? 0) > 0 && (
+        <div
+          role="alert"
+          className="rounded-xl border border-rose-300 bg-rose-50 px-4 py-3 text-xs text-rose-800 dark:border-rose-500/40 dark:bg-rose-500/15 dark:text-rose-200"
+        >
+          <p className="text-sm font-black">
+            ⚠ Stock négatif détecté : {plural(inv.negatifs_nombre ?? 0, 'référence')} — valeur au coût{' '}
+            <Money value={inv.negatifs_valeur ?? '0'} decimals={2} layout="inline" />
+          </p>
+          <p className="mt-1 leading-relaxed">
+            Un stock négatif est une dette de marchandise : il est bien compté en moins dans le stock final et le
+            bénéfice. Régularisez-le par une entrée ou un inventaire.
+          </p>
+          {(inv.negatifs ?? []).length > 0 && (
+            <ul className="mt-2 space-y-1">
+              {(inv.negatifs ?? []).slice(0, 10).map((n) => (
+                <li key={`${n.variant}-${n.branche_id}`} className="flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    <strong>{n.sku}</strong> · {n.nom}
+                    {n.variante ? ` · ${n.variante}` : ''}
+                    {n.branche ? ` (${n.branche})` : ''} : {qtyOf(n.quantite)} en stock · coût{' '}
+                    <Money value={n.valeur_cout} decimals={2} layout="inline" />
+                  </span>
+                  {canFix ? (
+                    <Button size="sm" variant="success" onClick={() => setFixTarget(n)}>
+                      Corriger
+                    </Button>
+                  ) : (
+                    <span className="text-[10px] opacity-80">Correction réservée au propriétaire</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
+      {fixedNotice && (
+        <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2 text-xs font-semibold text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-200">
+          {fixedNotice}
+        </p>
+      )}
+
+      {fixTarget && (
+        <FixNegativeStockModal
+          item={fixTarget}
+          onClose={() => setFixTarget(null)}
+          onDone={() => {
+            setFixedNotice(`Stock de ${fixTarget.sku} corrigé (${fixTarget.branche}).`)
+            setFixTarget(null)
+            onFixed()
+          }}
+        />
+      )}
 
       <div className="grid gap-4 xl:grid-cols-2">
         <Card title="Compte de résultat" subtitle={`${libelleDuMois(data.periode.debut.slice(0, 7))} · ${plural(data.periode.jours, 'jour')}`}>
           <div className="space-y-1 px-5 py-4">
-            <Ligne label="Chiffre d’affaires" value={moneyOf(r.chiffre_affaires)} />
-            <Ligne label="+ Stock du début" value={moneyOf(r.stock_initial)} />
-            <Ligne label="+ Achats du mois" value={moneyOf(r.achats)} />
-            <Ligne label="+ Autres entrées de marchandise" value={moneyOf(r.autres_entrees)} />
-            <Ligne label="Total des entrées" value={moneyOf(r.entrees_de_marchandise)} />
-            <Ligne label="− Stock de la fin" value={moneyOf(r.stock_final, 2)} />
-            <Ligne label="= Coût des marchandises vendues" value={moneyOf(r.cout_marchandises_vendues)} strong />
-            <Ligne label="Bénéfice brut" value={moneyOf(r.benefice_brut)} strong />
+            <Ligne label="Chiffre d’affaires" value={<Money value={r.chiffre_affaires} />} />
+            <Ligne label="+ Stock du début" value={<Money value={r.stock_initial} />} />
+            <Ligne label="+ Achats du mois" value={<Money value={r.achats} />} />
+            <Ligne label="+ Autres entrées de marchandise" value={<Money value={r.autres_entrees} />} />
+            <Ligne label="Total des entrées" value={<Money value={r.entrees_de_marchandise} />} />
+            <Ligne label="− Stock de la fin" value={<Money value={r.stock_final} decimals={2} />} />
+            <Ligne label="= Coût des marchandises vendues" value={<Money value={r.cout_marchandises_vendues} />} strong />
+            <Ligne label="Bénéfice brut" value={<Money value={r.benefice_brut} />} strong />
             <Ligne label="Marge brute" value={`${r.marge_brute} %`} />
             <Ligne label="Taux de marque" value={`${r.taux_de_marque} %`} />
-            <Ligne label="− Dépenses d’exploitation" value={moneyOf(r.depenses_exploitation)} />
+            <Ligne label="− Dépenses d’exploitation" value={<Money value={r.depenses_exploitation} />} />
             <Ligne
               label="= Bénéfice net"
-              value={moneyOf(r.benefice_net)}
+              value={<Money value={r.benefice_net} />}
               strong
               tone={benefice ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}
             />
             <Ligne label="Marge nette" value={`${r.marge_nette} %`} />
-            <p className="mt-3 rounded-xl bg-slate-50 px-4 py-3 text-[11px] leading-relaxed text-slate-500 dark:bg-white/5">
-              Contrôle : les lignes de caisse disent {moneyOf(r.cout_direct_des_ventes)} de coût, le carnet dit{' '}
-              {moneyOf(r.cout_marchandises_vendues)}. Écart de {moneyOf(r.ecart_cout)} — une réception oubliée, de la
-              casse, ou un prix d’achat changé en cours de mois.
-            </p>
           </div>
         </Card>
 
         <Card title="Ce que dit le mois" subtitle="Analyse automatique, à recopier dans le carnet">
           <div className="px-5 py-4">
             <ul className="space-y-2">
-              {data.analyse.map((phrase, i) => (
+              {phrasesAnalyse(data).map((phrase, i) => (
                 <li key={i} className="flex gap-2 text-sm text-slate-700 dark:text-slate-200">
                   <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-brand-500" />
                   <span className="leading-relaxed">{phrase}</span>
@@ -348,12 +493,12 @@ function Sections({ data }: { data: Report }) {
               ))}
             </ul>
             <div className="mt-4 grid gap-2 sm:grid-cols-2">
-              <Petit label="Encaissé" value={moneyOf(v.encaisse)} />
-              <Petit label="Crédit accordé" value={moneyOf(v.credit_accorde)} />
-              <Petit label="Remises consenties" value={moneyOf(v.remises)} />
-              <Petit label="TVA collectée" value={moneyOf(v.taxe)} />
-              <Petit label="Moyenne par jour d’activité" value={moneyOf(v.moyenne_par_jour)} />
-              <Petit label="Retours" value={`${v.retours.nombre} · ${moneyOf(v.retours.montant)}`} />
+              <Petit label="Encaissé" value={<Money value={v.encaisse} />} />
+              <Petit label="Crédit accordé" value={<Money value={v.credit_accorde} />} />
+              <Petit label="Remises consenties" value={<Money value={v.remises} />} />
+              <Petit label="TVA collectée" value={<Money value={v.taxe} />} />
+              <Petit label="Moyenne par jour d’activité" value={<Money value={v.moyenne_par_jour} />} />
+              <Petit label="Retours" value={<>{v.retours.nombre} · <Money value={v.retours.montant} layout="inline" /></>} />
             </div>
           </div>
         </Card>
@@ -367,7 +512,7 @@ function Sections({ data }: { data: Report }) {
         >
           <div className="px-4 pb-2 pt-4">
             {num(v.total) > 0 ? (
-              <BarChart data={serie} height={190} formatter={(value) => money(value)} />
+              <BarChart data={serie} height={190} formatter={(value) => mainText(value)} />
             ) : (
               <Empty title="Aucune vente ce mois-ci" hint="Le carreau reste vide tant que la caisse n’a rien encaissé." />
             )}
@@ -375,7 +520,7 @@ function Sections({ data }: { data: Report }) {
           {v.jour_record && (
             <div className="border-t border-slate-100 px-5 py-3 text-xs text-slate-500 dark:border-white/5">
               Meilleure journée : <span className="font-semibold text-slate-700 dark:text-slate-200">{dateFrancaise(v.jour_record.date)}</span>{' '}
-              avec <span className="font-semibold text-slate-700 dark:text-slate-200">{moneyOf(v.jour_record.total)}</span>
+              avec <span className="font-semibold text-slate-700 dark:text-slate-200"><Money value={v.jour_record.total} layout="inline" /></span>
             </div>
           )}
         </Card>
@@ -406,7 +551,7 @@ function Sections({ data }: { data: Report }) {
                 <ProgressRow
                   key={rayon.categorie}
                   label={rayon.categorie}
-                  sub={`${moneyOf(rayon.total)} · ${plural(num(rayon.unites), 'unité')}`}
+                  sub={<><Money value={rayon.total} layout="inline" /> · {plural(num(rayon.unites), 'unité')}</>}
                   value={num(rayon.total)}
                   max={rayonMax}
                 />
@@ -424,7 +569,7 @@ function Sections({ data }: { data: Report }) {
                 <ProgressRow
                   key={c.nom}
                   label={c.nom}
-                  sub={`${moneyOf(c.total)} · ${plural(c.transactions, 'ticket')}`}
+                  sub={<><Money value={c.total} layout="inline" /> · {plural(c.transactions, 'ticket')}</>}
                   value={num(c.total)}
                   max={caissierMax}
                   tone="emerald"
@@ -470,13 +615,13 @@ function Sections({ data }: { data: Report }) {
           subtitle={`${plural(data.achats.receptions, 'réception')} · ${plural(data.achats.commandes, 'bon de commande', 'bons de commande')} · ${plural(data.achats.par_fournisseur.length, 'fournisseur')}`}
         >
           <div className="px-5 py-3">
-            <Total label="Marchandise entrée en stock" value={moneyOf(data.achats.marchandises)} tone="text-amber-600 dark:text-amber-400" />
+            <Total label="Marchandise entrée en stock" value={<Money value={data.achats.marchandises} />} tone="text-amber-600 dark:text-amber-400" />
             {fournisseurs.length ? (
               fournisseurs.map((f) => (
                 <ProgressRow
                   key={f.fournisseur}
                   label={f.fournisseur}
-                  sub={`${moneyOf(f.total)} · ${plural(f.receptions, 'réception')}`}
+                  sub={<><Money value={f.total} layout="inline" /> · {plural(f.receptions, 'réception')}</>}
                   value={num(f.total)}
                   max={fournisseurMax}
                   tone="amber"
@@ -490,13 +635,13 @@ function Sections({ data }: { data: Report }) {
 
         <Card title="Dépenses" subtitle={`${plural(dep.nombre, 'ligne classée', 'lignes classées')} par nature`}>
           <div className="px-5 py-3">
-            <Total label="Total du mois" value={moneyOf(dep.total)} tone="text-rose-600 dark:text-rose-400" />
+            <Total label="Total du mois" value={<Money value={dep.total} />} tone="text-rose-600 dark:text-rose-400" />
             {familles.length ? (
               familles.map((f) => (
                 <ProgressRow
                   key={f.code}
                   label={f.libelle}
-                  sub={`${moneyOf(f.total)} · ${plural(f.nombre, 'ligne')}`}
+                  sub={<><Money value={f.total} layout="inline" /> · {plural(f.nombre, 'ligne')}</>}
                   value={num(f.total)}
                   max={familleMax}
                   tone="rose"
@@ -510,7 +655,14 @@ function Sections({ data }: { data: Report }) {
       </div>
 
       <div className="grid gap-4 xl:grid-cols-2">
-        <Card title="Mouvements de stock" subtitle={`Entrées ${moneyOf(inv.entrees)} · sorties ${moneyOf(inv.sorties)}`}>
+        <Card
+          title="Mouvements de stock"
+          subtitle={
+            <>
+              Entrées <Money value={inv.entrees} layout="inline" /> · sorties <Money value={inv.sorties} layout="inline" />
+            </>
+          }
+        >
           <Table
             columns={COLONNES_MOUVEMENTS}
             rows={inv.par_nature}
@@ -520,8 +672,8 @@ function Sections({ data }: { data: Report }) {
           <div className="grid gap-2 border-t border-slate-100 px-5 py-3 text-xs dark:border-white/5 sm:grid-cols-2">
             <Petit label="Références en stock" value={`${inv.references_finales} (début : ${inv.references_initiales})`} />
             <Petit label="Unités en stock" value={`${qtyOf(inv.unites_finale)} (début : ${qtyOf(inv.unites_initiales)})`} />
-            <Petit label="Écarts d’inventaire" value={moneyOf(inv.ecarts_inventaire)} />
-            <Petit label="Pertes constatées" value={moneyOf(inv.pertes_constatees)} />
+            <Petit label="Écarts d’inventaire" value={<Money value={inv.ecarts_inventaire} />} />
+            <Petit label="Pertes constatées" value={<Money value={inv.pertes_constatees} />} />
           </div>
         </Card>
 
@@ -530,13 +682,13 @@ function Sections({ data }: { data: Report }) {
           subtitle={`du ${dateFrancaise(data.comparaison.periode_precedente.debut)} au ${dateFrancaise(data.comparaison.periode_precedente.fin)}`}
         >
           <div className="space-y-1 px-5 py-4">
-            <Ligne label="Chiffre d’affaires" value={moneyOf(data.comparaison.ventes.actuel)} delta={data.comparaison.ventes} />
+            <Ligne label="Chiffre d’affaires" value={<Money value={data.comparaison.ventes.actuel} />} delta={data.comparaison.ventes} />
             <Ligne label="Tickets" value={`${data.comparaison.transactions.actuel}`} delta={data.comparaison.transactions} />
-            <Ligne label="Achats" value={moneyOf(data.comparaison.achats.actuel)} delta={data.comparaison.achats} />
-            <Ligne label="Dépenses" value={moneyOf(data.comparaison.depenses.actuel)} delta={data.comparaison.depenses} />
-            <Ligne label="Bénéfice brut" value={moneyOf(data.comparaison.benefice_brut.actuel)} delta={data.comparaison.benefice_brut} />
-            <Ligne label="Bénéfice net" value={moneyOf(data.comparaison.benefice_net.actuel)} delta={data.comparaison.benefice_net} strong />
-            <Ligne label="Stock de fin" value={moneyOf(data.comparaison.stock_final.actuel)} delta={data.comparaison.stock_final} />
+            <Ligne label="Achats" value={<Money value={data.comparaison.achats.actuel} />} delta={data.comparaison.achats} />
+            <Ligne label="Dépenses" value={<Money value={data.comparaison.depenses.actuel} />} delta={data.comparaison.depenses} />
+            <Ligne label="Bénéfice brut" value={<Money value={data.comparaison.benefice_brut.actuel} />} delta={data.comparaison.benefice_brut} />
+            <Ligne label="Bénéfice net" value={<Money value={data.comparaison.benefice_net.actuel} />} delta={data.comparaison.benefice_net} strong />
+            <Ligne label="Stock de fin" value={<Money value={data.comparaison.stock_final.actuel} />} delta={data.comparaison.stock_final} />
           </div>
         </Card>
       </div>
@@ -600,7 +752,7 @@ function Ligne({
   delta,
 }: {
   label: string
-  value: string
+  value: ReactNode
   strong?: boolean
   tone?: string
   delta?: ReportEvolution | { actuel: number; precedent: number; evolution: string | null }
@@ -616,7 +768,11 @@ function Ligne({
             {evolution === null ? '—' : `${hausse ? '+' : ''}${evolution} %`}
           </Badge>
         )}
-        {delta && <span className="hidden text-[11px] text-slate-400 sm:inline">avant : {typeof delta.precedent === 'number' ? delta.precedent : moneyOf(delta.precedent)}</span>}
+        {delta && (
+          <span className="hidden text-[11px] text-slate-400 sm:inline">
+            avant : {typeof delta.precedent === 'number' ? delta.precedent : <Money value={delta.precedent} layout="inline" />}
+          </span>
+        )}
         <span
           className={cx(
             'text-sm tabular-nums',
@@ -640,7 +796,7 @@ function Petit({ label, value }: { label: string; value: ReactNode }) {
   )
 }
 
-function Total({ label, value, tone }: { label: string; value: string; tone: string }) {
+function Total({ label, value, tone }: { label: string; value: ReactNode; tone: string }) {
   return (
     <div className="mb-3 flex items-center justify-between rounded-xl bg-slate-50 px-4 py-3 dark:bg-white/5">
       <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">{label}</span>
@@ -661,7 +817,7 @@ const COLONNES_PRODUIT: Column<Report['ventes']['par_produit'][number]>[] = [
     ),
   },
   { key: 'unites', label: 'Unités', align: 'right', cell: (p) => qtyOf(p.unites) },
-  { key: 'total', label: 'Vendu', align: 'right', cell: (p) => <span className="font-semibold">{moneyOf(p.total)}</span> },
+  { key: 'total', label: 'Vendu', align: 'right', cell: (p) => <span className="font-semibold"><Money value={p.total} /></span> },
 ]
 
 const COLONNES_MARGE: Column<Report['produits']['forte_marge'][number]>[] = [
@@ -675,8 +831,8 @@ const COLONNES_MARGE: Column<Report['produits']['forte_marge'][number]>[] = [
       </span>
     ),
   },
-  { key: 'total', label: 'Vendu', align: 'right', cell: (p) => moneyOf(p.total) },
-  { key: 'benefice', label: 'Bénéfice', align: 'right', cell: (p) => <span className="font-semibold">{moneyOf(p.benefice)}</span> },
+  { key: 'total', label: 'Vendu', align: 'right', cell: (p) => <Money value={p.total} /> },
+  { key: 'benefice', label: 'Bénéfice', align: 'right', cell: (p) => <span className="font-semibold"><Money value={p.benefice} /></span> },
   { key: 'marge', label: 'Marge', align: 'right', cell: (p) => <Badge tone="green">{p.marge} %</Badge> },
 ]
 
@@ -689,7 +845,7 @@ const COLONNES_MOUVEMENTS: Column<Report['inventaire']['par_nature'][number]>[] 
     align: 'right',
     cell: (m) => (
       <span className={cx('font-semibold', num(m.valeur) < 0 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400')}>
-        {moneyOf(m.valeur)}
+        <Money value={m.valeur} />
       </span>
     ),
   },
@@ -717,7 +873,7 @@ const COLONNES_ALERTE: Column<ReportStockAlert>[] = [
     align: 'right',
     cell: (a) => (a.jours_de_couverture === undefined ? '—' : `${a.jours_de_couverture} j`),
   },
-  { key: 'valeur', label: 'Valeur', align: 'right', cell: (a) => <span className="font-semibold">{moneyOf(a.valeur)}</span> },
+  { key: 'valeur', label: 'Valeur', align: 'right', cell: (a) => <span className="font-semibold"><Money value={a.valeur} /></span> },
 ]
 
 /** La feuille que le gérant imprime et glisse dans son classeur. */
@@ -736,49 +892,57 @@ function DocumentImprimable({ data }: { data: Report }) {
       </header>
 
       <Feuille titre="Compte de résultat">
-        <Case label="Chiffre d’affaires" value={moneyOf(r.chiffre_affaires)} />
-        <Case label="Stock du début" value={moneyOf(r.stock_initial)} />
-        <Case label="Achats du mois" value={moneyOf(r.achats)} />
-        <Case label="Autres entrées de marchandise" value={moneyOf(r.autres_entrees)} />
-        <Case label="Stock de la fin" value={moneyOf(r.stock_final, 2)} />
-        <Case label="Coût des marchandises vendues" value={moneyOf(r.cout_marchandises_vendues)} gras />
-        <Case label="Bénéfice brut" value={moneyOf(r.benefice_brut)} gras />
+        <Case label="Chiffre d’affaires" value={<Money value={r.chiffre_affaires} layout="inline" />} />
+        <Case label="Stock du début" value={<Money value={r.stock_initial} layout="inline" />} />
+        <Case label="Achats du mois" value={<Money value={r.achats} layout="inline" />} />
+        <Case label="Autres entrées de marchandise" value={<Money value={r.autres_entrees} layout="inline" />} />
+        <Case label="Stock de la fin" value={<Money value={r.stock_final} decimals={2} layout="inline" />} />
+        <Case label="Coût des marchandises vendues" value={<Money value={r.cout_marchandises_vendues} layout="inline" />} gras />
+        <Case label="Bénéfice brut" value={<Money value={r.benefice_brut} layout="inline" />} gras />
         <Case label="Marge brute" value={`${r.marge_brute} %`} />
         <Case label="Taux de marque" value={`${r.taux_de_marque} %`} />
-        <Case label="Dépenses d’exploitation" value={moneyOf(r.depenses_exploitation)} />
-        <Case label="Bénéfice net" value={moneyOf(r.benefice_net)} gras />
+        <Case label="Dépenses d’exploitation" value={<Money value={r.depenses_exploitation} layout="inline" />} />
+        <Case label="Bénéfice net" value={<Money value={r.benefice_net} layout="inline" />} gras />
         <Case label="Marge nette" value={`${r.marge_nette} %`} />
-        <Case label="Écart de coût (carnet − lignes de caisse)" value={moneyOf(r.ecart_cout)} />
       </Feuille>
 
       <Feuille titre="Ventes">
         <Case label="Tickets encaissés" value={`${v.transactions}`} />
-        <Case label="Encaissé" value={moneyOf(v.encaisse)} />
-        <Case label="Crédit accordé" value={moneyOf(v.credit_accorde)} />
-        <Case label="Remises" value={moneyOf(v.remises)} />
-        <Case label="Retours" value={`${v.retours.nombre} · ${moneyOf(v.retours.montant)}`} />
+        <Case label="Encaissé" value={<Money value={v.encaisse} layout="inline" />} />
+        <Case label="Crédit accordé" value={<Money value={v.credit_accorde} layout="inline" />} />
+        <Case label="Remises" value={<Money value={v.remises} layout="inline" />} />
+        <Case label="Retours" value={<>{v.retours.nombre} · <Money value={v.retours.montant} layout="inline" /></>} />
         <Case label="Jours d’activité" value={`${v.jours_actifs}`} />
-        <Case label="Meilleure journée" value={v.jour_record ? `${dateFrancaise(v.jour_record.date)} · ${moneyOf(v.jour_record.total)}` : '—'} />
-        <Lignes titre="Par rayon" rows={v.par_rayon.map((x) => [x.categorie, `${moneyOf(x.total)} · ${plural(num(x.unites), 'unité')}`])} />
-        <Lignes titre="Par caissier" rows={v.par_caissier.map((x) => [x.nom, `${moneyOf(x.total)} · ${plural(x.transactions, 'ticket')}`])} />
-        <Lignes titre="Par mode de paiement" rows={v.par_reglement.map((x) => [MODES[x.mode] ?? x.mode, `${moneyOf(x.total)} · ${plural(x.nombre, 'paiement')}`])} />
+        <Case
+          label="Meilleure journée"
+          value={v.jour_record ? <>{dateFrancaise(v.jour_record.date)} · <Money value={v.jour_record.total} layout="inline" /></> : '—'}
+        />
+        <Lignes titre="Par rayon" rows={v.par_rayon.map((x) => [x.categorie, <><Money value={x.total} layout="inline" /> · {plural(num(x.unites), 'unité')}</>])} />
+        <Lignes titre="Par caissier" rows={v.par_caissier.map((x) => [x.nom, <><Money value={x.total} layout="inline" /> · {plural(x.transactions, 'ticket')}</>])} />
+        <Lignes titre="Par mode de paiement" rows={v.par_reglement.map((x) => [MODES[x.mode] ?? x.mode, <><Money value={x.total} layout="inline" /> · {plural(x.nombre, 'paiement')}</>])} />
       </Feuille>
 
       <Feuille titre="Achats et dépenses">
-        <Case label="Marchandise entrée en stock" value={moneyOf(data.achats.marchandises)} />
+        <Case label="Marchandise entrée en stock" value={<Money value={data.achats.marchandises} layout="inline" />} />
         <Case label="Réceptions / bons de commande" value={`${data.achats.receptions} / ${data.achats.commandes}`} />
-        <Lignes titre="Par fournisseur" rows={data.achats.par_fournisseur.map((x) => [x.fournisseur, `${moneyOf(x.total)} · ${plural(x.receptions, 'réception')}`])} />
-        <Case label="Total des dépenses" value={moneyOf(data.depenses.total)} />
-        <Lignes titre="Par nature" rows={data.depenses.par_famille.map((x) => [x.libelle, `${moneyOf(x.total)} · ${plural(x.nombre, 'ligne')}`])} />
+        <Lignes titre="Par fournisseur" rows={data.achats.par_fournisseur.map((x) => [x.fournisseur, <><Money value={x.total} layout="inline" /> · {plural(x.receptions, 'réception')}</>])} />
+        <Case label="Total des dépenses" value={<Money value={data.depenses.total} layout="inline" />} />
+        <Lignes titre="Par nature" rows={data.depenses.par_famille.map((x) => [x.libelle, <><Money value={x.total} layout="inline" /> · {plural(x.nombre, 'ligne')}</>])} />
       </Feuille>
 
       <Feuille titre="Stock">
-        <Case label="Entrées de la période" value={moneyOf(data.inventaire.entrees, 2)} />
-        <Case label="Sorties de la période" value={moneyOf(data.inventaire.sorties, 2)} />
-        <Case label="Écarts d’inventaire" value={moneyOf(data.inventaire.ecarts_inventaire, 2)} />
-        <Case label="Pertes constatées" value={moneyOf(data.inventaire.pertes_constatees, 2)} />
+        <Case label="Entrées de la période" value={<Money value={data.inventaire.entrees} decimals={2} layout="inline" />} />
+        <Case label="Sorties de la période" value={<Money value={data.inventaire.sorties} decimals={2} layout="inline" />} />
+        <Case label="Écarts d’inventaire" value={<Money value={data.inventaire.ecarts_inventaire} decimals={2} layout="inline" />} />
+        <Case label="Pertes constatées" value={<Money value={data.inventaire.pertes_constatees} decimals={2} layout="inline" />} />
         <Case label="Références en stock" value={`${data.inventaire.references_finales} (${qtyOf(data.inventaire.unites_finale)} unités)`} />
-        <Lignes titre="Mouvements par nature" rows={data.inventaire.par_nature.map((x) => [x.nature, `${plural(num(x.quantite), 'unité')} · ${moneyOf(x.valeur, 2)}`])} />
+        {(data.inventaire.negatifs_nombre ?? 0) > 0 && (
+          <Case
+            label="⚠ Stock négatif"
+            value={<>{plural(data.inventaire.negatifs_nombre ?? 0, 'référence')} · coût <Money value={data.inventaire.negatifs_valeur ?? '0'} decimals={2} layout="inline" /></>}
+          />
+        )}
+        <Lignes titre="Mouvements par nature" rows={data.inventaire.par_nature.map((x) => [x.nature, <>{plural(num(x.quantite), 'unité')} · <Money value={x.valeur} decimals={2} layout="inline" /></>])} />
       </Feuille>
 
       <Feuille titre="Marchandise à surveiller">
@@ -793,7 +957,7 @@ function DocumentImprimable({ data }: { data: Report }) {
 
       <Feuille titre="Analyse">
         <ul className="list-disc space-y-1 pl-5 text-sm">
-          {data.analyse.map((phrase, i) => (
+          {phrasesAnalyse(data).map((phrase, i) => (
             <li key={i}>{phrase}</li>
           ))}
         </ul>
@@ -811,7 +975,7 @@ function Feuille({ titre, children }: { titre: string; children: ReactNode }) {
   )
 }
 
-function Case({ label, value, gras }: { label: string; value: string; gras?: boolean }) {
+function Case({ label, value, gras }: { label: string; value: ReactNode; gras?: boolean }) {
   return (
     <div className="flex items-center justify-between gap-4 border-b border-dashed border-slate-200 text-sm">
       <span className={gras ? 'font-bold' : 'text-slate-600'}>{label}</span>
@@ -820,7 +984,7 @@ function Case({ label, value, gras }: { label: string; value: string; gras?: boo
   )
 }
 
-function Lignes({ titre, rows }: { titre: string; rows: string[][] }) {
+function Lignes({ titre, rows }: { titre: string; rows: ReactNode[][] }) {
   if (!rows.length) return null
   return (
     <div className="pt-2">

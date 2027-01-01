@@ -1,9 +1,10 @@
 """API achats : fournisseurs et bons de commande avec réception de stock."""
 
+from collections.abc import Mapping
 from decimal import Decimal, InvalidOperation
 
 from django.db import transaction
-from django.db.models import Prefetch
+from django.db.models import Prefetch, Q
 from django.utils import timezone
 from rest_framework import status, viewsets
 from rest_framework.decorators import action
@@ -21,6 +22,15 @@ from core.pagination import DefaultPagination
 from core.permissions import IsActiveUser, RolePermission, ScopedDataAccess, has_permission_code
 from purchases import services
 from purchases.csv_import import import_suppliers
+from purchases.entry_import import (
+    EntryImportFileSerializer,
+    build_import_order_data,
+    import_batch_ref,
+    resolve_import_branch,
+    resolve_import_supplier,
+    serialize_import_line,
+    split_import_lines,
+)
 from purchases.requisition import build_requisition
 from purchases.filters import PurchaseOrderFilter, SupplierFilter
 from purchases.models import GoodsReceipt, PurchaseOrder, PurchaseOrderLine, StockRequest, Supplier
@@ -104,6 +114,7 @@ class PurchaseOrderViewSet(AuditedModelMixin, CSVExportMixin, ScopedQuerysetMixi
         serializer.is_valid(raise_exception=True)
         self.perform_create(serializer)
         order = serializer.instance
+        services.record_entry_expenses(order, request.user, request=request)
         self._close_stock_requests(order)
         if wants_receive:
             services.receive_purchase_order(
@@ -117,6 +128,109 @@ class PurchaseOrderViewSet(AuditedModelMixin, CSVExportMixin, ScopedQuerysetMixi
             serializer = self.get_serializer(order)
         return Response(serializer.data, status=status.HTTP_201_CREATED)
 
+    @action(detail=False, methods=["post"], url_path="import-entry")
+    def import_entry(self, request):
+        """Importe une fiche d'entrée préparée sur un autre poste (fichier `.npentree`).
+
+        Import partiel : les lignes dont le SKU existe dans le catalogue local sont importées
+        tout de suite ; les lignes inconnues sont renvoyées dans `unknown_lines` pour que
+        l'importateur crée les produits manquants puis relance la même fiche. Les SKU déjà
+        importés pour cette fiche sont ignorés, ce qui rend chaque relance idempotente.
+        Un fournisseur inconnu est créé ; l'écriture en stock exige `stock.adjust` (sinon un bon
+        en attente est créé).
+        """
+        payload = request.data.get("payload") if isinstance(request.data, dict) else None
+        if not isinstance(payload, dict):
+            raise BusinessRuleViolation("Fiche d'entrée manquante ou illisible.")
+        incoming = EntryImportFileSerializer(data=payload)
+        incoming.is_valid(raise_exception=True)
+        data = incoming.validated_data
+        entry = data["entry"]
+        file_id = data["file_id"].strip()
+
+        branch = resolve_import_branch(request.user, request.data.get("branch"), entry)
+        company = branch.company
+
+        file_orders = list(
+            self.get_queryset().filter(
+                Q(import_ref__startswith=f"{file_id}#") | Q(import_ref=file_id)
+            )
+        )
+        imported_skus = {
+            line.variant.sku.upper()
+            for order in file_orders
+            for line in order.lines.all()
+        }
+        pending_lines = [
+            line for line in entry["lines"] if line["sku"].upper() not in imported_skus
+        ]
+        if not pending_lines:
+            existing = file_orders[0] if file_orders else None
+            return Response(
+                {
+                    "order": self.get_serializer(existing).data if existing is not None else None,
+                    "import_duplicate": True,
+                    "supplier_created": False,
+                    "imported_skus": [],
+                    "already_imported_skus": sorted(imported_skus),
+                    "unknown_lines": [],
+                },
+                status=status.HTTP_200_OK,
+            )
+
+        variants, unknown_validated = split_import_lines(company, pending_lines)
+        unknown_lines = [serialize_import_line(line) for line in unknown_validated]
+        known_lines = [line for line in pending_lines if line["sku"].upper() in variants]
+
+        wants_receive_raw = request.data.get("receive")
+        wants_receive = (
+            True
+            if wants_receive_raw is None
+            else str(wants_receive_raw).lower() in ("1", "true", "yes", "on")
+        )
+        if wants_receive and not request.user.has_permission_code(pc.STOCK_ADJUST):
+            raise BusinessRuleViolation(
+                "Enregistrer une entrée dans le stock exige la permission « ajuster le stock »."
+            )
+
+        order = None
+        supplier_created = False
+        imported_batch_skus: list[str] = []
+        if known_lines:
+            with transaction.atomic():
+                supplier, supplier_created = resolve_import_supplier(company, entry["supplier"])
+                order_data = build_import_order_data(branch, supplier, entry, known_lines, variants)
+                order_serializer = self.get_serializer(data=order_data)
+                order_serializer.is_valid(raise_exception=True)
+                self.perform_create(order_serializer)
+                order = order_serializer.instance
+                batch_skus = [line["sku"] for line in known_lines]
+                order.import_ref = import_batch_ref(file_id, batch_skus)
+                order.save(update_fields=["import_ref"])
+                self._close_stock_requests(order)
+                if wants_receive:
+                    services.receive_purchase_order(
+                        order,
+                        request.user,
+                        None,
+                        request=request,
+                        note="",
+                    )
+                order = self.get_queryset().get(pk=order.pk)
+            imported_batch_skus = batch_skus
+
+        return Response(
+            {
+                "order": self.get_serializer(order).data if order is not None else None,
+                "import_duplicate": False,
+                "supplier_created": supplier_created,
+                "imported_skus": imported_batch_skus,
+                "already_imported_skus": sorted(imported_skus),
+                "unknown_lines": unknown_lines,
+            },
+            status=status.HTTP_201_CREATED if order is not None else status.HTTP_200_OK,
+        )
+
     @staticmethod
     def _close_stock_requests(order):
         """Un produit commandé solde les demandes « en rupture » encore ouvertes sur la branche."""
@@ -129,6 +243,59 @@ class PurchaseOrderViewSet(AuditedModelMixin, CSVExportMixin, ScopedQuerysetMixi
             variant_id__in=variant_ids,
             status=StockRequest.Status.OPEN,
         ).update(status=StockRequest.Status.HANDLED, handled_at=now, updated_at=now)
+
+    @action(detail=True, methods=["post"], url_path="cancel-entry", required_permissions=pc.STOCK_ADJUST)
+    def cancel_entry(self, request, pk=None):
+        """Annule une entrée validée : sortie de stock inverse et frais liés retirés."""
+        order = self.get_object()
+        reason = str(request.data.get("reason", "")).strip() if isinstance(request.data, Mapping) else ""
+        with transaction.atomic():
+            services.cancel_received_order(order, request.user, reason=reason, request=request)
+        fresh = self.get_queryset().get(pk=order.pk)
+        return Response(self.get_serializer(fresh).data)
+
+    @action(detail=True, methods=["post"], url_path="modify-entry", required_permissions=pc.STOCK_ADJUST)
+    def modify_entry(self, request, pk=None):
+        """Modifie une entrée validée : annule l'ancienne puis enregistre l'entrée corrigée.
+
+        La branche reste celle de l'entrée d'origine ; tout le reste (fournisseur, facture,
+        articles, quantités, prix, frais) peut être corrigé. Si l'écriture échoue, l'annulation
+        de l'ancienne entrée est annulée avec la transaction : aucune perte de stock.
+        """
+        order = self.get_object()
+        if not order.receipts.exists():
+            raise BusinessRuleViolation("Seule une entrée validée peut être modifiée.")
+        if order.status == PurchaseOrder.Status.CANCELLED:
+            raise BusinessRuleViolation("Cette entrée est déjà annulée.")
+        data = request.data.copy() if hasattr(request.data, "copy") else dict(request.data)
+        data["branch"] = order.branch_id
+        reason = str(data.get("modify_reason", "")).strip()[:200] or "Modification de l'entrée"
+        with transaction.atomic():
+            services.cancel_received_order(order, request.user, reason=reason, request=request)
+            serializer = self.get_serializer(data=data)
+            serializer.is_valid(raise_exception=True)
+            self.perform_create(serializer)
+            replacement = serializer.instance
+            services.record_entry_expenses(replacement, request.user, request=request)
+            services.receive_purchase_order(
+                replacement,
+                request.user,
+                None,
+                request=request,
+                note=str(data.get("entry_note", ""))[:255],
+            )
+            replacement = self.get_queryset().get(pk=replacement.pk)
+            record_audit(
+                request=request,
+                action="purchase_modify",
+                company=replacement.company,
+                branch=replacement.branch,
+                model_name="PurchaseOrder",
+                object_id=replacement.pk,
+                reason=f"Entrée {order.reference} modifiée et remplacée par {replacement.reference}",
+                changes={"replaced_order": order.pk, "replacement_order": replacement.pk},
+            )
+        return Response(self.get_serializer(replacement).data, status=status.HTTP_201_CREATED)
 
     @action(detail=True, methods=["post"], required_permissions=pc.STOCK_ADJUST)
     def receive(self, request, pk=None):

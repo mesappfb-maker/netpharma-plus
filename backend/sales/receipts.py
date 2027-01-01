@@ -2,11 +2,15 @@
 
 from decimal import Decimal
 import re
+from urllib.parse import urlencode, urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.utils import timezone
 
 from products.presentations import shorten_presentation_text
+
+# Numéro d'assistance éditeur, intégré au QR (page de vérification) plutôt qu'imprimé en gros.
+SUPPORT_PHONE = "+243 999 071 754"
 
 ESC = "\x1b"
 GS = "\x1d"
@@ -44,12 +48,14 @@ def shop_tz(sale):
 
 
 def _money(value):
-    return f"{Decimal(value or 0):,.2f}".replace(",", "|").replace(".", ",").replace("|", ".")
+    """Même écriture que l'écran et les factures Excel : 1,200.00."""
+    return f"{Decimal(value or 0):,.2f}"
 
 
 def _quantity(value):
-    quantity = Decimal(value or 0)
-    return f"{quantity.normalize():f}" if quantity != quantity.to_integral_value() else f"{int(quantity)}"
+    """Quantité façon Excel : virgule de milliers, point décimal, zéro inutile retiré."""
+    text = f"{Decimal(value or 0):,.3f}".rstrip("0").rstrip(".")
+    return text or "0"
 
 
 def _row(left, right, width):
@@ -105,16 +111,85 @@ def verify_path(sale):
     return f"/verif/{token}/" if token else ""
 
 
+def company_website(sale):
+    return (getattr(sale.company, "website", "") or "").strip()
+
+
+def _est_adresse_locale(origin):
+    """Vrai pour 127.0.0.1 / localhost : jamais ouvrable depuis le téléphone qui scanne."""
+    try:
+        host = (urlsplit(origin).hostname or "").strip().lower()
+    except ValueError:
+        return True
+    return host in {"127.0.0.1", "localhost", "::1", "0.0.0.0", ""}
+
+
+def _adresse_publique(request):
+    """Origine que le téléphone peut réellement ouvrir, au lieu de la boucle locale du poste.
+
+    Le ticket est demandé par la caisse sur 127.0.0.1 : cette adresse ne veut rien dire sur un
+    téléphone. On prend donc l'adresse publiée du partage réseau (Wi-Fi de la boutique) quand le
+    serveur est partagé, sinon l'adresse HTTPS Tailscale Serve, sinon l'origine de la requête.
+    """
+    origin = request.build_absolute_uri("/").rstrip("/") if request is not None else ""
+    if origin and not _est_adresse_locale(origin):
+        return origin
+    try:
+        from core import netshare
+
+        if netshare.is_enabled():
+            published = netshare.published()
+            candidate = (published.get("web_url") or published.get("lan_url") or "").strip()
+            if not candidate:
+                port = int(published.get("port") or 0)
+                if port:
+                    candidate = netshare.lan_address(port) or ""
+            if candidate and not _est_adresse_locale(candidate):
+                return candidate.rstrip("/")
+            # Partage actif mais serveur pas encore republié : déduire l'adresse LAN du port.
+            port = int((published.get("port") or 0) or 0)
+            if port:
+                lan = netshare.lan_address(port)
+                if lan and not _est_adresse_locale(lan):
+                    return lan.rstrip("/")
+    except Exception:
+        pass
+    try:
+        from core import remote_access
+
+        state = remote_access.state()
+        remote = str(state.get("remote_url") or "").strip()
+        if state.get("remote_ready") and remote and not _est_adresse_locale(remote):
+            return remote.rstrip("/")
+    except Exception:
+        pass
+    return origin
+
+
 def verify_url(sale, request=None):
-    """Adresse publique du QR de vérification (page SPA en ancre + jeton du ticket)."""
+    """Adresse publique du QR de vérification (page SPA en ancre + jeton du ticket).
+
+    Le site internet configuré sur la fiche entreprise et les contacts (pharmacie + assistance)
+    voyagent dans les paramètres du QR : le téléphone qui scanne confirme l'authenticité et peut
+    ouvrir directement le site de la pharmacie ou appeler l'assistance.
+    """
     token = (sale.verification_token or "").strip()
     if not token:
         return ""
     path = verify_path(sale)
+    params = []
+    website = company_website(sale)
+    if website:
+        params.append(("site", website))
+    phone = (sale.branch.phone or sale.company.phone or "").strip()
+    if phone:
+        params.append(("tel", phone))
+    params.append(("assist", SUPPORT_PHONE))
+    query = urlencode(params)
     if request is None:
-        return path
-    origin = request.build_absolute_uri("/").rstrip("/")
-    return f"{origin}/#{path}"
+        return f"{path}?{query}" if query else path
+    origin = _adresse_publique(request)
+    return f"{origin}/#{path}" + (f"?{query}" if query else "")
 
 
 def _qr_data_uri(url):
@@ -152,7 +227,7 @@ def build_ticket(sale, width=32, escpos=False, request=None):
 
     for line in sale.lines.all():
         label = line_label(line)
-        qty = f"{line.quantity.normalize():f}" if line.quantity != line.quantity.to_integral_value() else f"{int(line.quantity)}"
+        qty = _quantity(line.quantity)
         for index, part in enumerate(_wrapped(f"{qty} x {label} [{line.sku}]", width)):
             lines.append(part if index else _row(part, _money(line.line_total), width))
         if line.discount_total:
@@ -161,7 +236,7 @@ def build_ticket(sale, width=32, escpos=False, request=None):
         for lot_line in lot_lines:
             parts = []
             if len(lot_lines) > 1:
-                qty_lot = f"{lot_line.quantity.normalize():f}"
+                qty_lot = _quantity(lot_line.quantity)
                 parts.append(f"{qty_lot} ×")
             if lot_line.code:
                 parts.append(f"Lot {lot_line.code}")
@@ -177,7 +252,7 @@ def build_ticket(sale, width=32, escpos=False, request=None):
         lines.append(_row("Remises", f"-{_money(sale.discount_total)}", width))
         approval = sale.approvals.order_by("-created_at").first()
         if approval:
-            for part in _wrapped(f"remise approuvée par {approval.approver.full_name} ({approval.percent} %)", width):
+            for part in _wrapped(f"remise approuvée par {approval.approver.full_name} ({_quantity(approval.percent)} %)", width):
                 lines.append(part)
     if sale.loyalty_discount:
         lines.append(_row(f"Fidélité ({sale.points_redeemed} pts)", f"-{_money(sale.loyalty_discount)}", width))
@@ -226,6 +301,9 @@ def build_ticket(sale, width=32, escpos=False, request=None):
     if sale.status != sale.Status.COMPLETED:
         lines.append(style(f"** {sale.get_status_display().upper()} **", bold=True, center=True))
     lines.append(style("Merci de votre visite", center=True))
+    website = company_website(sale)
+    if website:
+        lines.extend(_wrapped(f"Site : {website}", width))
     target = verify_url(sale, request=request)
     if target:
         lines.extend(_wrapped(f"Vérifier : {target}", width))
@@ -259,6 +337,8 @@ def ticket_payload(sale, request=None):
         "branch_city": branch.city,
         "branch_phone": branch.phone,
         "receipt_footer": branch.receipt_footer,
+        "company_website": company_website(sale),
+        "support_phone": SUPPORT_PHONE,
         "cashier": sale.cashier.full_name if sale.cashier else "",
         "customer": sale.customer.name if sale.customer else "",
         "currency": sale.currency.code if sale.currency_id else "",

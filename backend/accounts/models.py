@@ -120,10 +120,12 @@ DEFAULT_ROLE_PERMISSIONS = {
     "manager": [
         pc.BRANCH_VIEW,
         pc.USER_VIEW,
+        pc.ROLE_MANAGE,
         pc.PRODUCT_VIEW,
         pc.PRODUCT_MANAGE,
         pc.PRODUCT_IMPORT,
         pc.PRODUCT_COST,
+        pc.PRODUCT_PRICE,
         pc.STOCK_VIEW,
         pc.STOCK_QUANTITY,
         pc.STOCK_COUNT,
@@ -216,6 +218,8 @@ SYSTEM_ROLE_FLOOR = {
     "manager": [
         pc.PRODUCT_VIEW,
         pc.PRODUCT_COST,
+        pc.PRODUCT_PRICE,
+        pc.ROLE_MANAGE,
         pc.STOCK_VIEW,
         pc.STOCK_QUANTITY,
         pc.STOCK_COUNT,

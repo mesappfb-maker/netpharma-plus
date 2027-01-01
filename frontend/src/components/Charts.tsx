@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react'
 import { cx } from './ui'
 
 export function BarChart({
@@ -112,7 +113,7 @@ export function ProgressRow({
   tone = 'brand',
 }: {
   label: string
-  sub?: string
+  sub?: ReactNode
   value: number
   max: number
   tone?: 'brand' | 'emerald' | 'amber' | 'rose'

@@ -159,6 +159,12 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
     status_label = serializers.CharField(source="get_status_display", read_only=True)
     reference = serializers.CharField(required=False, allow_blank=True, max_length=32)
     lines = PurchaseOrderLineSerializer(many=True, required=False)
+    transport_cost = LocalDecimalField(
+        max_digits=14, decimal_places=2, required=False, min_value=Decimal("0")
+    )
+    handling_cost = LocalDecimalField(
+        max_digits=14, decimal_places=2, required=False, min_value=Decimal("0")
+    )
     receipts = serializers.SerializerMethodField()
     created_by_name = serializers.SerializerMethodField()
     created_by_role_slugs = serializers.SerializerMethodField()
@@ -188,6 +194,8 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
             "subtotal",
             "tax_total",
             "total",
+            "transport_cost",
+            "handling_cost",
             "cost_total",
             "benefit_total",
             "lines",
@@ -237,7 +245,15 @@ class PurchaseOrderSerializer(serializers.ModelSerializer):
         data = super().to_representation(instance)
         request = self.context.get("request")
         if not has_permission_code(getattr(request, "user", None), pc.PRODUCT_COST):
-            for field in ("subtotal", "tax_total", "total", "cost_total", "benefit_total"):
+            for field in (
+                "subtotal",
+                "tax_total",
+                "total",
+                "transport_cost",
+                "handling_cost",
+                "cost_total",
+                "benefit_total",
+            ):
                 data[field] = None
         return data
 

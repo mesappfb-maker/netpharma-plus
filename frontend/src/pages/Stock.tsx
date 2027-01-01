@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import {
   Badge,
   Button,
@@ -25,7 +26,8 @@ import { branches, products, stock, transfers } from '../api/resources'
 import { session } from '../api/session'
 import { useAsync, useMutation } from '../api/useAsync'
 import type { BranchBrief, Lot, Stock as StockRow, StockMovement, StockSnapshot, StockTransfer, TransferLine } from '../api/types'
-import { dateLabel, dateTimeLabel, moneyOf, monthYearLabel, num, plural, qtyOf } from '../lib/format'
+import { dateLabel, dateTimeLabel, monthYearLabel, num, parseDecimalInput, plural, qtyOf } from '../lib/format'
+import { Money } from '../components/Money'
 
 type Tab = 'etats' | 'ajustements' | 'inventaire' | 'archives' | 'mouvements' | 'lots' | 'transferts'
 type Level = 'all' | 'low' | 'out'
@@ -139,7 +141,7 @@ export default function Stock() {
   const stockView = useAsync(
     () =>
       stock.list({
-        branch: scope ? branchId : undefined,
+        branch: scope === 'branch' ? branchId : undefined,
         search: search || undefined,
         ordering: ordering || undefined,
         low_stock: level === 'low' ? true : undefined,
@@ -149,7 +151,12 @@ export default function Stock() {
     scoped,
   )
 
-  const valuation = useAsync(() => stock.valuation(), [], scoped && canQuantity && canCost)
+  const valuationBranchId = scope === 'branch' ? branchId : undefined
+  const valuation = useAsync(
+    () => stock.valuation(valuationBranchId),
+    [valuationBranchId, scope],
+    scoped && canQuantity && canCost,
+  )
   const alerts = useAsync(async () => (await stock.alerts()) as AlertsPayload, [], canAlerts)
 
   const movements = useAsync(
@@ -262,49 +269,57 @@ export default function Stock() {
   return (
     <div className="space-y-4">
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-        <Stat
-          label="Valorisation au coût"
-          tone="blue"
-          icon={<Icon path={icons.stock} className="h-5 w-5" />}
-          value={valuation.loading ? '…' : valuation.data ? moneyOf(valuation.data.cost_value, 2) : '—'}
-          valueClassName="text-[19px] 2xl:text-[22px]"
-        />
-        <Stat
-          label="Valeur de détail"
-          tone="violet"
-          icon={<Icon path={icons.cash} className="h-5 w-5" />}
-          value={valuation.loading ? '…' : valuation.data ? moneyOf(valuation.data.retail_value, 2) : '—'}
-          valueClassName="text-[19px] 2xl:text-[22px]"
-        />
-        <Stat
-          label="Unités en stock"
-          tone="green"
-          icon={<Icon path={icons.box} className="h-5 w-5" />}
-          value={valuation.loading ? '…' : valuation.data ? qtyOf(valuation.data.total_units) : '—'}
-        />
-        <Stat
-          label="Alertes de stock"
-          tone="amber"
-          icon={<Icon path={icons.alert} className="h-5 w-5" />}
-          value={
-            alerts.data ? (
-              <span className="flex flex-wrap gap-1.5">
-                <Badge tone="amber">{plural(alerts.data.low_stock.length, 'stock faible', 'stocks faibles')}</Badge>
-                <Badge tone="red">{plural(alerts.data.out_of_stock.length, 'rupture')}</Badge>
-                {(alerts.data.expired_lots?.length ?? 0) > 0 && (
-                  <Badge tone="red">{plural(alerts.data.expired_lots?.length ?? 0, 'lot périmé', 'lots périmés')}</Badge>
-                )}
-                {(alerts.data.expiring_lots?.length ?? 0) > 0 && (
-                  <Badge tone="amber">
-                    {plural(alerts.data.expiring_lots?.length ?? 0, 'lot à surveiller', 'lots à surveiller')}
-                  </Badge>
-                )}
-              </span>
-            ) : (
-              canAlerts ? '…' : '—'
-            )
-          }
-        />
+        {canQuantity && canCost && (
+          <Stat
+            label="Valorisation au coût"
+            tone="blue"
+            icon={<Icon path={icons.stock} className="h-5 w-5" />}
+            value={valuation.loading ? '…' : valuation.data ? <Money value={valuation.data.cost_value} decimals={2} /> : '—'}
+            valueClassName="text-[19px] 2xl:text-[22px]"
+          />
+        )}
+        {canQuantity && canCost && (
+          <Stat
+            label="Valeur de détail"
+            tone="violet"
+            icon={<Icon path={icons.cash} className="h-5 w-5" />}
+            value={valuation.loading ? '…' : valuation.data ? <Money value={valuation.data.retail_value} decimals={2} /> : '—'}
+            valueClassName="text-[19px] 2xl:text-[22px]"
+          />
+        )}
+        {canQuantity && canCost && (
+          <Stat
+            label="Unités en stock"
+            tone="green"
+            icon={<Icon path={icons.box} className="h-5 w-5" />}
+            value={valuation.loading ? '…' : valuation.data ? qtyOf(valuation.data.total_units) : '—'}
+          />
+        )}
+        {canQuantity && (
+          <Stat
+            label="Alertes de stock"
+            tone="amber"
+            icon={<Icon path={icons.alert} className="h-5 w-5" />}
+            value={
+              alerts.data ? (
+                <span className="flex flex-wrap gap-1.5">
+                  <Badge tone="amber">{plural(alerts.data.low_stock.length, 'stock faible', 'stocks faibles')}</Badge>
+                  <Badge tone="red">{plural(alerts.data.out_of_stock.length, 'rupture')}</Badge>
+                  {(alerts.data.expired_lots?.length ?? 0) > 0 && (
+                    <Badge tone="red">{plural(alerts.data.expired_lots?.length ?? 0, 'lot périmé', 'lots périmés')}</Badge>
+                  )}
+                  {(alerts.data.expiring_lots?.length ?? 0) > 0 && (
+                    <Badge tone="amber">
+                      {plural(alerts.data.expiring_lots?.length ?? 0, 'lot à surveiller', 'lots à surveiller')}
+                    </Badge>
+                  )}
+                </span>
+              ) : (
+                canAlerts ? '…' : '—'
+              )
+            }
+          />
+        )}
         <Stat
           label="Transferts en cours"
           tone="rose"
@@ -313,9 +328,13 @@ export default function Stock() {
         />
       </div>
 
-      <p className="text-[11px] text-slate-500">
-        La valeur du stock et les alertes portent sur toutes les branches que vous voyez, pas sur {branch.name} seule.
-      </p>
+      {canQuantity && canCost && (
+        <p className="text-[11px] text-slate-500">
+          Valorisation affichée pour {scope === 'branch' ? `${branch.name} (branche active)` : 'tout votre périmètre'} :
+          quantité × dernier coût d’achat de la fiche (au coût) et quantité × prix de vente catalogue (au détail). Les alertes
+          concernent toutes les branches que vous voyez.
+        </p>
+      )}
       {(valuation.error || alerts.error) && (
         <p className="shake rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
           {[valuation.error, alerts.error].filter(Boolean).join(' · ')}
@@ -325,28 +344,30 @@ export default function Stock() {
       <div className="flex flex-wrap items-center gap-2">
         {(
           [
-            ['etats', 'États des stocks'],
-            ['ajustements', 'Ajustements'],
-            ['inventaire', 'Inventaire physique'],
-            ['archives', 'Archives mensuelles'],
-            ['mouvements', 'Mouvements'],
-            ['lots', 'Lots & péremption'],
-            ['transferts', 'Transferts entre branches'],
+            ['etats', 'États des stocks', true],
+            ['ajustements', 'Ajustements', canAdjust],
+            ['inventaire', 'Inventaire physique', can('stock.count', 'stock.quantity')],
+            ['archives', 'Archives mensuelles', canQuantity],
+            ['mouvements', 'Mouvements', canView],
+            ['lots', 'Lots & péremption', canCost],
+            ['transferts', 'Transferts entre branches', canSeeTransfers],
           ] as const
-        ).map(([key, label]) => (
-          <button
-            key={key}
-            onClick={() => setTab(key)}
-            className={cx(
-              'rounded-xl px-4 py-2 text-xs font-bold transition',
-              tab === key
-                ? 'bg-brand-700 text-white'
-                : 'bg-white text-slate-600 ring-1 ring-slate-200 dark:bg-white/5 dark:text-slate-300 dark:ring-white/10',
-            )}
-          >
-            {label}
-          </button>
-        ))}
+        )
+          .filter(([, , allowed]) => allowed)
+          .map(([key, label]) => (
+            <button
+              key={key}
+              onClick={() => setTab(key)}
+              className={cx(
+                'rounded-xl px-4 py-2 text-xs font-bold transition',
+                tab === key
+                  ? 'bg-brand-700 text-white'
+                  : 'bg-white text-slate-600 ring-1 ring-slate-200 dark:bg-white/5 dark:text-slate-300 dark:ring-white/10',
+              )}
+            >
+              {label}
+            </button>
+          ))}
         <div className="ml-auto flex gap-2">
           {canSeeTransfers && (
             <Button variant="outline" size="sm" onClick={() => transferView.refetch()} icon={<Icon path={icons.clock} className="h-4 w-4" />}>
@@ -417,6 +438,7 @@ export default function Stock() {
                         setTab('ajustements')
                       }
                     : null,
+                  canCost,
                 )}
                 rows={rows}
                 rowKey={(r) => r.id}
@@ -447,6 +469,7 @@ export default function Stock() {
                   void adjust.run(input).then((ok) => {
                     if (!ok) return
                     stockView.refetch()
+                    valuation.refetch()
                     movements.refetch()
                     alerts.refetch()
                   })
@@ -475,9 +498,9 @@ export default function Stock() {
                     <p className="mt-1 flex items-center justify-between">
                       <span className={cx('font-bold', num(m.quantity) < 0 ? 'text-rose-600' : 'text-emerald-600')}>
                         {num(m.quantity) > 0 ? '+' : ''}
-                        {qtyOf(m.quantity)}
+                        {m.quantity === null ? '—' : `${num(m.quantity) > 0 ? '+' : ''}${qtyOf(m.quantity)}`}
                       </span>
-                      <span className="text-slate-400">solde {qtyOf(m.balance_after)}</span>
+                      <span className="text-slate-400">solde {m.balance_after === null ? '—' : qtyOf(m.balance_after)}</span>
                     </p>
                   </li>
                 ))}
@@ -491,15 +514,20 @@ export default function Stock() {
         <StocktakeCard
           branch={branch}
           canAdjust={canAdjust}
+          canQuantity={canQuantity}
+          canCost={canCost}
           onDone={() => {
             stockView.refetch()
+            valuation.refetch()
             movements.refetch()
             alerts.refetch()
           }}
         />
       )}
 
-      {tab === 'archives' && <ArchivesCard branch={branch} canAdjust={canAdjust} />}
+      {tab === 'archives' && (
+        <ArchivesCard branch={branch} canAdjust={canAdjust} canQuantity={canQuantity} canCost={canCost} />
+      )}
 
       {tab === 'mouvements' && (
         <Card
@@ -590,7 +618,7 @@ export default function Stock() {
             />
           ) : (
             <>
-              <Table columns={lotColumns} rows={lotRows} rowKey={(l) => l.id} />
+              <Table columns={lotColumns(canCost)} rows={lotRows} rowKey={(l) => l.id} />
               <p className="border-t border-slate-100 px-4 py-3 text-xs text-slate-500 dark:border-white/5">
                 {plural(lotRows.length, 'lot')} · {lotsView.error ?? 'à jour'}
               </p>
@@ -635,6 +663,7 @@ export default function Stock() {
               <Table
                 columns={transferColumns({
                   canManage: canManageTransfers,
+                  showValue: canCost,
                   onDispatch: setDispatchTarget,
                   onReceive: setReceiveTarget,
                   onCancel: setCancelTarget,
@@ -794,7 +823,7 @@ export default function Stock() {
   )
 }
 
-function stockColumns(onAdjust: ((row: StockRow) => void) | null): Column<StockRow>[] {
+function stockColumns(onAdjust: ((row: StockRow) => void) | null, showCost: boolean): Column<StockRow>[] {
   return [
     {
       key: 'ref',
@@ -811,12 +840,19 @@ function stockColumns(onAdjust: ((row: StockRow) => void) | null): Column<StockR
       key: 'quantity',
       label: 'Quantité',
       align: 'right',
-      cell: (r) => <Badge tone={num(r.quantity) <= 0 ? 'red' : r.is_low ? 'amber' : 'green'}>{qtyOf(r.quantity)}</Badge>,
+      cell: (r) =>
+        r.quantity === null ? (
+          <span className="text-slate-400">—</span>
+        ) : (
+          <Badge tone={num(r.quantity) <= 0 ? 'red' : r.is_low ? 'amber' : 'green'}>{qtyOf(r.quantity)}</Badge>
+        ),
     },
-    { key: 'reserved', label: 'Réservé', align: 'right', cell: (r) => qtyOf(r.reserved) },
-    { key: 'available', label: 'Disponible', align: 'right', cell: (r) => <span className="font-semibold">{qtyOf(r.available)}</span> },
-    { key: 'min', label: 'Min.', align: 'right', cell: (r) => <span className="text-xs text-slate-500">{qtyOf(r.min_qty ?? '0')}</span> },
-    { key: 'value', label: 'Valeur (coût)', align: 'right', cell: (r) => moneyOf(r.value) },
+    { key: 'reserved', label: 'Réservé', align: 'right', cell: (r) => (r.reserved === null ? '—' : qtyOf(r.reserved)) },
+    { key: 'available', label: 'Disponible', align: 'right', cell: (r) => <span className="font-semibold">{r.available === null ? '—' : qtyOf(r.available)}</span> },
+    { key: 'min', label: 'Min.', align: 'right', cell: (r) => <span className="text-xs text-slate-500">{r.min_qty ? qtyOf(r.min_qty) : '—'}</span> },
+    ...(showCost
+      ? [{ key: 'value', label: 'Valeur (coût)', align: 'right' as const, cell: (r: StockRow) => <Money value={r.value} /> }]
+      : []),
     {
       key: 'last',
       label: 'Dernier mouvement',
@@ -882,22 +918,26 @@ const movementColumns: Column<StockMovement>[] = [
   },
   {
     key: 'qty',
-    label: 'Quantité',
+    label: 'Quantit?',
     align: 'right',
-    cell: (m) => (
-      <span className={cx('font-bold', num(m.quantity) < 0 ? 'text-rose-600' : 'text-emerald-600')}>
-        {num(m.quantity) > 0 ? '+' : ''}
-        {qtyOf(m.quantity)}
-      </span>
-    ),
+    cell: (m) =>
+      m.quantity === null ? (
+        <span className="text-slate-400">?</span>
+      ) : (
+        <span className={cx('font-bold', num(m.quantity) < 0 ? 'text-rose-600' : 'text-emerald-600')}>
+          {num(m.quantity) > 0 ? '+' : ''}
+          {qtyOf(m.quantity)}
+        </span>
+      ),
   },
-  { key: 'balance', label: 'Solde après', align: 'right', cell: (m) => qtyOf(m.balance_after) },
+  { key: 'balance', label: 'Solde après', align: 'right', cell: (m) => (m.balance_after === null ? '—' : qtyOf(m.balance_after)) },
   { key: 'branch', label: 'Branche', cell: (m) => <span className="text-xs text-slate-500">{m.branch_name}</span> },
   { key: 'author', label: 'Auteur', cell: (m) => <span className="text-xs text-slate-500">{m.created_by_name || '—'}</span> },
   { key: 'reason', label: 'Motif', cell: (m) => <span className="text-xs text-slate-500">{m.reason || '—'}</span> },
 ]
 
-const lotColumns: Column<Lot>[] = [
+function lotColumns(showCost: boolean): Column<Lot>[] {
+  return [
   {
     key: 'code',
     label: 'Lot',
@@ -953,16 +993,21 @@ const lotColumns: Column<Lot>[] = [
     align: 'right',
     cell: (l) => <span className="font-semibold tabular-nums">{l.quantity === null ? '—' : qtyOf(l.quantity)}</span>,
   },
-  { key: 'cost', label: 'Coût unitaire', align: 'right', cell: (l) => moneyOf(l.unit_cost) },
-]
+    ...(showCost
+      ? [{ key: 'cost', label: 'Coût unitaire', align: 'right' as const, cell: (l: Lot) => <Money value={l.unit_cost} /> }]
+      : []),
+  ]
+}
 
 function transferColumns({
   canManage,
+  showValue,
   onDispatch,
   onReceive,
   onCancel,
 }: {
   canManage: boolean
+  showValue: boolean
   onDispatch: (t: StockTransfer) => void
   onReceive: (t: StockTransfer) => void
   onCancel: (t: StockTransfer) => void
@@ -1007,7 +1052,9 @@ function transferColumns({
       ),
     },
     { key: 'lines', label: 'Lignes', align: 'right', cell: (t) => <Badge tone="slate">{t.total_items}</Badge> },
-    { key: 'value', label: 'Valeur estimée', align: 'right', cell: (t) => moneyOf(t.estimated_value) },
+    ...(showValue
+      ? [{ key: 'value', label: 'Valeur estimée', align: 'right' as const, cell: (t: StockTransfer) => <Money value={t.estimated_value} /> }]
+      : []),
     { key: 'requested', label: 'Demandé par', cell: (t) => <span className="text-xs text-slate-500">{t.requested_by_name || '—'}</span> },
     {
       key: 'actions',
@@ -1076,7 +1123,8 @@ function AdjustForm({
   )
   const row = (current.data ?? []).find((r) => r.variant === variantNumber)
   const variant = (catalog.data ?? []).find((v) => v.id === variantNumber)
-  const count = num(value)
+  const canonicalQuantity = parseDecimalInput(value.trim(), 3, true)
+  const count = canonicalQuantity === null ? Number.NaN : Number(canonicalQuantity)
   const reasonText = detail.trim() ? `${reason} — ${detail.trim()}` : reason
   const choices = listVariants
     ? (catalog.data ?? []).map((v) => ({ id: v.id, label: `${v.sku} · ${v.product_name} · ${v.name}` }))
@@ -1090,7 +1138,9 @@ function AdjustForm({
     if (!variantNumber) return 'Sélectionnez une variante.'
     if (current.loading) return 'Lecture de la ligne de stock de cette variante…'
     if (current.error) return current.error
-    if (!value.trim() || !Number.isFinite(count)) return 'Quantité numérique requise.'
+    if (canonicalQuantity === null) {
+      return 'Quantité invalide (format Excel, 3 décimales max, ex. 12 ou 0.500).'
+    }
     if (!row && mode !== 'set') return 'Variante jamais référencée ici : passez en « comptage physique » pour écrire un stock initial.'
     if (mode === 'delta' && count === 0) return 'Un écart de zéro ne crée aucun mouvement.'
     if (mode === 'set' && count < 0) return 'Un comptage négatif est refusé : saisissez une quantité physique.'
@@ -1173,7 +1223,7 @@ function AdjustForm({
 
       {variant && (
         <div className="rounded-xl bg-slate-50 px-4 py-3 text-xs text-slate-600 dark:bg-white/5 dark:text-slate-300">
-          {variant.sku} · prix catalogue {moneyOf(variant.price)} · seuil d’alerte {qtyOf(variant.min_stock)}
+          {variant.sku} · prix catalogue <Money value={variant.price} layout="inline" /> · seuil d’alerte {qtyOf(variant.min_stock)}
         </div>
       )}
 
@@ -1196,12 +1246,14 @@ function AdjustForm({
         open={confirmOpen}
         danger={count < 0 && mode === 'delta'}
         title="Écrire ce mouvement ?"
-        message={`Variante ${variant?.sku ?? variantId} · ${mode === 'delta' ? 'écart' : 'comptage physique'} ${qtyOf(value)} · motif « ${reasonText} ». Cette écriture est définitive dans le grand livre de stock.`}
+        message={`Variante ${variant?.sku ?? variantId} · ${mode === 'delta' ? 'écart' : 'comptage physique'} ${qtyOf(count)} · motif « ${reasonText} ». Cette écriture est définitive dans le grand livre de stock.`}
         confirmLabel="Écrire le mouvement"
         onCancel={() => setConfirmOpen(false)}
         onConfirm={() => {
           setConfirmOpen(false)
-          if (variantNumber) onSubmit({ variant: variantNumber, mode, quantity: value.trim(), reason: reasonText, stocked: Boolean(row) })
+          if (variantNumber && canonicalQuantity !== null) {
+            onSubmit({ variant: variantNumber, mode, quantity: canonicalQuantity, reason: reasonText, stocked: Boolean(row) })
+          }
         }}
       />
     </div>
@@ -1228,20 +1280,27 @@ function ReceiveTransferModal({
   const [reasons, setReasons] = useState<Record<number, string>>({})
   const [localError, setLocalError] = useState('')
 
-  const parseQty = (raw: string | undefined) => Number(String(raw ?? '').trim().replace(',', '.'))
+  const parseQty = (raw: string | undefined) => {
+    const canonical = parseDecimalInput(String(raw ?? '').trim(), 3)
+    return canonical === null ? null : Number(canonical)
+  }
 
   function lineError(line: TransferLine): string | undefined {
     const raw = (quantities[line.id] ?? '').trim()
     if (raw === '') return 'Quantité requise.'
-    const value = parseQty(raw)
-    if (!Number.isFinite(value) || value < 0) return 'Quantité positive ou nulle attendue.'
-    if (value > num(line.quantity) + 1e-9) return `Au maximum ${qtyOf(line.quantity)} (quantité expédiée).`
+    const canonical = parseDecimalInput(raw, 3)
+    if (canonical === null || Number(canonical) < 0) {
+      return 'Quantité invalide (format Excel, 3 décimales max, ex. 1 ou 0.500).'
+    }
+    if (Number(canonical) > num(line.quantity) + 1e-9) {
+      return `Au maximum ${qtyOf(line.quantity)} (quantité expédiée).`
+    }
     return undefined
   }
 
   function lineGap(line: TransferLine): number {
     const value = parseQty(quantities[line.id])
-    if (!Number.isFinite(value)) return 0
+    if (value === null) return 0
     return Math.max(0, num(line.quantity) - value)
   }
 
@@ -1253,14 +1312,18 @@ function ReceiveTransferModal({
         setLocalError(`${line.variant_sku} : ${failure}`)
         return
       }
-      const raw = (quantities[line.id] ?? '').trim().replace(',', '.')
+      const canonical = parseDecimalInput((quantities[line.id] ?? '').trim(), 3)
+      if (canonical === null) {
+        setLocalError(`${line.variant_sku} : quantité invalide (format Excel, 3 décimales max).`)
+        return
+      }
       const gap = lineGap(line)
       const reason = (reasons[line.id] ?? '').trim()
       if (gap > 0 && !reason) {
         setLocalError(`Motif obligatoire pour l'écart de ${qtyOf(gap)} sur ${line.variant_sku}.`)
         return
       }
-      rows.push({ line: line.id, quantity: raw, ...(gap > 0 ? { variance_reason: reason } : {}) })
+      rows.push({ line: line.id, quantity: canonical, ...(gap > 0 ? { variance_reason: reason } : {}) })
     }
     setLocalError('')
     onConfirm(rows)
@@ -1463,13 +1526,13 @@ function TransferCreateModal({
   function addLine() {
     if (createdTransferIdRef.current !== null) return
     const chosen = (sourceVariants.data ?? []).find((v) => v.id === Number(variantId))
-    const count = num(quantity)
+    const quantityCanonical = parseDecimalInput(quantity.trim(), 3)
     if (!chosen) {
       setLocalError('Sélectionnez une variante disponible dans la branche source.')
       return
     }
-    if (!quantity.trim() || !Number.isFinite(count) || count <= 0) {
-      setLocalError('Quantité strictement positive requise.')
+    if (quantityCanonical === null || !(Number(quantityCanonical) > 0)) {
+      setLocalError('Quantité strictement positive requise (format Excel, 3 décimales max, ex. 1 ou 0.500).')
       return
     }
     if (lines.some((l) => l.variant === chosen.id)) {
@@ -1478,7 +1541,7 @@ function TransferCreateModal({
     }
     setLocalError('')
     setSummary('')
-    setLines((prev) => [...prev, { variant: chosen.id, sku: chosen.sku, name: `${chosen.product_name} · ${chosen.name}`, quantity: quantity.trim() }])
+    setLines((prev) => [...prev, { variant: chosen.id, sku: chosen.sku, name: `${chosen.product_name} · ${chosen.name}`, quantity: quantityCanonical }])
     setVariantId('')
     setQuantity('')
   }
@@ -1499,12 +1562,23 @@ function TransferCreateModal({
       setLocalError('Au moins une ligne est requise.')
       return
     }
-    const shortage = lines.find((l) => {
-      const available = availableOf(l.variant)
-      return available !== undefined && num(l.quantity) > num(available)
+    const preparedLines = lines.map((line) => ({
+      line,
+      quantity: parseDecimalInput(line.quantity.trim(), 3),
+    }))
+    const invalidLine = preparedLines.find(
+      ({ quantity }) => quantity === null || !(Number(quantity) > 0),
+    )
+    if (invalidLine) {
+      setLocalError(`${invalidLine.line.sku} : quantité invalide (format Excel, 3 décimales max, ex. 1 ou 0.500).`)
+      return
+    }
+    const shortage = preparedLines.find(({ line, quantity }) => {
+      const available = availableOf(line.variant)
+      return available !== undefined && Number(quantity) > num(available)
     })
     if (shortage) {
-      setLocalError(`${shortage.sku} : quantité au-dessus du disponible (${qtyOf(availableOf(shortage.variant) ?? '0')}).`)
+      setLocalError(`${shortage.line.sku} : quantité au-dessus du disponible (${qtyOf(availableOf(shortage.line.variant) ?? '0')}).`)
       return
     }
     setLocalError('')
@@ -1517,7 +1591,7 @@ function TransferCreateModal({
           from_branch: source.id,
           to_branch: targetId,
           note: note.trim() || undefined,
-          lines: lines.map((l) => ({ variant: l.variant, quantity: l.quantity })),
+          lines: preparedLines.map(({ line, quantity }) => ({ variant: line.variant, quantity: quantity ?? '0' })),
         }
         const created = await create.runOrThrow(body)
         id = created.id
@@ -1636,7 +1710,10 @@ function TransferCreateModal({
             <ul className="mt-3 divide-y divide-slate-100 dark:divide-white/5">
               {lines.map((l) => {
                 const available = availableOf(l.variant)
-                const short = available !== undefined && num(l.quantity) > num(available)
+                const editedQty = parseDecimalInput(l.quantity.trim(), 3)
+                const short =
+                  available !== undefined &&
+                  (editedQty === null || Number(editedQty) > num(available))
                 return (
                   <li key={l.variant} className="flex flex-wrap items-center gap-3 py-2 text-xs">
                     <span className="min-w-0 flex-1 truncate text-slate-700 dark:text-slate-200">{l.name}</span>
@@ -1697,13 +1774,21 @@ const currentPeriod = () => new Date().toISOString().slice(0, 7)
 function StocktakeCard({
   branch,
   canAdjust,
+  canQuantity,
+  canCost,
   onDone,
 }: {
   branch: BranchBrief
   canAdjust: boolean
+  canQuantity: boolean
+  canCost: boolean
   onDone: () => void
 }) {
-  const rowsView = useAsync(() => stock.list({ branch: branch.id, ordering: 'variant__sku' }), [branch.id], true)
+  const rowsView = useAsync(
+    () => stock.list({ branch: branch.id, ordering: 'variant__sku' }),
+    [branch.id],
+    canAdjust && canQuantity,
+  )
   const [filter, setFilter] = useState('')
   const [counts, setCounts] = useState<Record<number, string>>({})
   const [reason, setReason] = useState('')
@@ -1724,18 +1809,26 @@ function StocktakeCard({
     ? rows.filter((r) => `${r.sku} ${r.product_name} ${r.variant_name}`.toLowerCase().includes(needle))
     : rows
   const counted = rows.filter((r) => (counts[r.variant] ?? '').trim() !== '')
-  const changed = counted.filter((r) => num(counts[r.variant]) !== num(r.quantity))
+  const parsedCountOf = (r: StockRow) => parseDecimalInput((counts[r.variant] ?? '').trim(), 3)
+  const changed = counted.filter((r) => {
+    const parsed = parsedCountOf(r)
+    return parsed === null || Number(parsed) !== num(r.quantity)
+  })
   const reasonText = detail.trim() ? `${reason} — ${detail.trim()}` : reason
 
-  if (!canAdjust) {
+  if (!canAdjust || !canQuantity) {
     return (
       <Card
         title="Inventaire physique"
         subtitle="Comptage global de la branche : chaque écart devient un gain ou une perte d’inventaire."
       >
         <Empty
-          title="Inventaire réservé à l’administrateur"
-          hint="Le comptage physique écrit dans le journal de stock : permission « stock.adjust » requise."
+          title={!canAdjust ? "Inventaire réservé à l’administrateur" : "Inventaire indisponible"}
+          hint={
+            !canAdjust
+              ? "Le comptage physique écrit dans le journal de stock : permission « stock.adjust » requise."
+              : "Le comptage physique demande aussi la permission « stock.quantity » pour lire les quantités."
+          }
         />
       </Card>
     )
@@ -1746,9 +1839,14 @@ function StocktakeCard({
       setLocalError('Saisissez au moins une quantité comptée.')
       return
     }
-    const invalid = counted.find((r) => !Number.isFinite(num(counts[r.variant])) || num(counts[r.variant]) < 0)
+    const invalid = counted.find((r) => {
+      const parsed = parsedCountOf(r)
+      return parsed === null || Number(parsed) < 0
+    })
     if (invalid) {
-      setLocalError(`Comptage invalide pour ${invalid.sku} : quantité numérique ≥ 0 requise.`)
+      setLocalError(
+        `Comptage invalide pour ${invalid.sku} : quantité ≥ 0 requise (format Excel, 3 décimales max, ex. 12 ou 0.500).`,
+      )
       return
     }
     if (!reason) {
@@ -1778,7 +1876,12 @@ function StocktakeCard({
       key: 'server',
       label: 'Stock théorique',
       align: 'right',
-      cell: (r) => <Badge tone={num(r.quantity) <= 0 ? 'red' : 'slate'}>{qtyOf(r.quantity)}</Badge>,
+      cell: (r) =>
+        r.quantity === null ? (
+          <span className="text-slate-400">—</span>
+        ) : (
+          <Badge tone={num(r.quantity) <= 0 ? 'red' : 'slate'}>{qtyOf(r.quantity)}</Badge>
+        ),
     },
     {
       key: 'counted',
@@ -1804,8 +1907,12 @@ function StocktakeCard({
       align: 'right',
       cell: (r) => {
         const raw = (counts[r.variant] ?? '').trim()
-        if (!raw || !Number.isFinite(num(raw))) return <span className="text-slate-300 dark:text-slate-600">—</span>
-        const gap = num(raw) - num(r.quantity)
+        if (!raw) return <span className="text-slate-300 dark:text-slate-600">—</span>
+        const parsed = parseDecimalInput(raw, 3)
+        if (parsed === null || Number(parsed) < 0) {
+          return <span className="text-rose-500">invalide</span>
+        }
+        const gap = Number(parsed) - num(r.quantity ?? '0')
         if (gap === 0) return <Badge tone="green">conforme</Badge>
         return (
           <span className={cx('font-bold', gap < 0 ? 'text-rose-600' : 'text-emerald-600')}>
@@ -1815,7 +1922,9 @@ function StocktakeCard({
         )
       },
     },
-    { key: 'value', label: 'Valeur (coût)', align: 'right', cell: (r) => moneyOf(r.value) },
+    ...(canCost
+      ? [{ key: 'value', label: 'Valeur (coût)', align: 'right' as const, cell: (r: StockRow) => <Money value={r.value} /> }]
+      : []),
   ]
 
   return (
@@ -1905,7 +2014,7 @@ function StocktakeCard({
               items: counted.map((r) => ({
                 variant: r.variant,
                 mode: 'set' as const,
-                quantity: (counts[r.variant] ?? '').trim(),
+                quantity: parseDecimalInput((counts[r.variant] ?? '').trim(), 3) ?? '0',
                 reason: reasonText,
               })),
             })
@@ -1922,11 +2031,32 @@ function StocktakeCard({
   )
 }
 
-function ArchivesCard({ branch, canAdjust }: { branch: BranchBrief; canAdjust: boolean }) {
-  const view = useAsync(() => stock.snapshots({ branch: branch.id }), [branch.id], true)
+function ArchivesCard({
+  branch,
+  canAdjust,
+  canQuantity,
+  canCost,
+}: {
+  branch: BranchBrief
+  canAdjust: boolean
+  canQuantity: boolean
+  canCost: boolean
+}) {
+  const view = useAsync(() => stock.snapshots({ branch: branch.id }), [branch.id], canQuantity)
   const [createOpen, setCreateOpen] = useState(false)
   const [detail, setDetail] = useState<StockSnapshot | null>(null)
   const rows = view.data ?? []
+
+  if (!canQuantity) {
+    return (
+      <Card title="Archives mensuelles du stock">
+        <Empty
+          title="Accès refusé"
+          hint="La consultation des archives de stock demande la permission « stock.quantity »."
+        />
+      </Card>
+    )
+  }
 
   return (
     <>
@@ -1954,7 +2084,7 @@ function ArchivesCard({ branch, canAdjust }: { branch: BranchBrief; canAdjust: b
             }
           />
         ) : (
-          <Table columns={snapshotColumns(setDetail)} rows={rows} rowKey={(s) => s.id} />
+          <Table columns={snapshotColumns(setDetail, canCost)} rows={rows} rowKey={(s) => s.id} />
         )}
         {view.error && rows.length > 0 && (
           <p className="shake px-5 py-2 text-xs font-semibold text-rose-600">{view.error}</p>
@@ -1972,12 +2102,12 @@ function ArchivesCard({ branch, canAdjust }: { branch: BranchBrief; canAdjust: b
         />
       )}
 
-      {detail && <SnapshotDetailModal snapshot={detail} onClose={() => setDetail(null)} />}
+      {detail && <SnapshotDetailModal snapshot={detail} showCost={canCost} onClose={() => setDetail(null)} />}
     </>
   )
 }
 
-function snapshotColumns(onDetail: (s: StockSnapshot) => void): Column<StockSnapshot>[] {
+function snapshotColumns(onDetail: (s: StockSnapshot) => void, showCost: boolean): Column<StockSnapshot>[] {
   return [
     {
       key: 'period',
@@ -1992,8 +2122,10 @@ function snapshotColumns(onDetail: (s: StockSnapshot) => void): Column<StockSnap
     { key: 'branch', label: 'Branche', cell: (s) => <span className="text-xs">{s.branch_name} ({s.branch_code})</span> },
     { key: 'items', label: 'Lignes', align: 'right', cell: (s) => <Badge tone="slate">{s.total_items}</Badge> },
     { key: 'units', label: 'Unités', align: 'right', cell: (s) => qtyOf(s.total_units) },
-    { key: 'cost', label: 'Valeur (coût)', align: 'right', cell: (s) => <span className="font-semibold">{moneyOf(s.cost_value, 2)}</span> },
-    { key: 'retail', label: 'Valeur détail', align: 'right', cell: (s) => moneyOf(s.retail_value, 2) },
+    ...(showCost
+      ? [{ key: 'cost', label: 'Valeur (coût)', align: 'right' as const, cell: (s: StockSnapshot) => <span className="font-semibold"><Money value={s.cost_value} decimals={2} /></span> }]
+      : []),
+    { key: 'retail', label: 'Valeur détail', align: 'right', cell: (s) => <Money value={s.retail_value} decimals={2} /> },
     {
       key: 'author',
       label: 'Archivé par',
@@ -2074,14 +2206,22 @@ function SnapshotCreateModal({
   )
 }
 
-function SnapshotDetailModal({ snapshot, onClose }: { snapshot: StockSnapshot; onClose: () => void }) {
+function SnapshotDetailModal({
+  snapshot,
+  showCost,
+  onClose,
+}: {
+  snapshot: StockSnapshot
+  showCost: boolean
+  onClose: () => void
+}) {
   const [filter, setFilter] = useState('')
   const needle = filter.trim().toLowerCase()
   const lines = snapshot.lines.filter(
     (l) => !needle || `${l.sku} ${l.product_name} ${l.variant_name}`.toLowerCase().includes(needle),
   )
 
-  const cell = (label: string, value: string) => (
+  const cell = (label: string, value: ReactNode) => (
     <div className="rounded-xl bg-slate-50 px-3 py-2 dark:bg-white/5">
       <p className="text-[10px] font-bold uppercase tracking-wide text-slate-400">{label}</p>
       <p className="mt-0.5 text-sm font-bold text-slate-800 dark:text-slate-100">{value}</p>
@@ -2100,8 +2240,8 @@ function SnapshotDetailModal({ snapshot, onClose }: { snapshot: StockSnapshot; o
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           {cell('Lignes', String(snapshot.total_items))}
           {cell('Unités', qtyOf(snapshot.total_units))}
-          {cell('Valeur coût', moneyOf(snapshot.cost_value, 2))}
-          {cell('Valeur détail', moneyOf(snapshot.retail_value, 2))}
+          {showCost && cell('Valeur coût', <Money value={snapshot.cost_value} decimals={2} />)}
+          {cell('Valeur détail', <Money value={snapshot.retail_value} decimals={2} />)}
         </div>
         {snapshot.note && <p className="text-xs text-slate-500">{snapshot.note}</p>}
         <div className="relative">
@@ -2119,8 +2259,8 @@ function SnapshotDetailModal({ snapshot, onClose }: { snapshot: StockSnapshot; o
               <tr>
                 <th className="px-3 py-2">Article</th>
                 <th className="px-3 py-2 text-right">Qté</th>
-                <th className="px-3 py-2 text-right">Coût unit.</th>
-                <th className="px-3 py-2 text-right">Valeur coût</th>
+                {showCost && <th className="px-3 py-2 text-right">Coût unit.</th>}
+                {showCost && <th className="px-3 py-2 text-right">Valeur coût</th>}
                 <th className="px-3 py-2 text-right">Valeur détail</th>
               </tr>
             </thead>
@@ -2132,14 +2272,14 @@ function SnapshotDetailModal({ snapshot, onClose }: { snapshot: StockSnapshot; o
                     <p className="font-mono text-[10px] text-slate-500">{l.sku} · {l.variant_name}</p>
                   </td>
                   <td className="px-3 py-2 text-right font-semibold">{qtyOf(l.quantity)}</td>
-                  <td className="px-3 py-2 text-right">{moneyOf(l.unit_cost)}</td>
-                  <td className="px-3 py-2 text-right font-semibold">{moneyOf(l.cost_value, 2)}</td>
-                  <td className="px-3 py-2 text-right">{moneyOf(l.retail_value, 2)}</td>
+                  {showCost && <td className="px-3 py-2 text-right"><Money value={l.unit_cost} /></td>}
+                  {showCost && <td className="px-3 py-2 text-right font-semibold"><Money value={l.cost_value} decimals={2} /></td>}
+                  <td className="px-3 py-2 text-right"><Money value={l.retail_value} decimals={2} /></td>
                 </tr>
               ))}
               {lines.length === 0 && (
                 <tr>
-                  <td colSpan={5} className="px-3 py-4 text-center text-slate-500">
+                  <td colSpan={showCost ? 5 : 3} className="px-3 py-4 text-center text-slate-500">
                     Aucune ligne ne correspond à ce filtre.
                   </td>
                 </tr>

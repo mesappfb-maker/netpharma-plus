@@ -15,8 +15,8 @@ Le gérant n'a plus à recevoir ni à installer un fichier .exe à chaque versio
 Le manifeste attendu est un JSON ::
 
     {
-      "version": "1.1.1",
-      "installer_url": "https://exemple.tld/NetPharmaPlus-Setup-1.1.1.exe",
+      "version": "1.1.3",
+      "installer_url": "https://exemple.tld/NetPharmaPlus-Setup-1.1.3.exe",
       "sha256": "…64 caractères hexadécimaux…",
       "size": 261332512,
       "notes": "Ce qui change dans cette version.",
@@ -59,7 +59,9 @@ USER_AGENT = f"NetPharmaPlus/{product.VERSION} (mise-a-jour)"
 ENV_SOURCE = "NETPHARMA_UPDATE_MANIFEST_URL"
 DEFAULT_SOURCE = "https://github.com/mesappfb-maker/netpharma-plus/releases/latest/download/manifest.json"
 
-_VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:[-+][0-9A-Za-z.-]+)?$")
+# Quatre segments acceptés pour les versions intermédiaires (1.1.3.0) : le 4e vaut 0 s'il est
+# absent, pour que la comparaison avec un manifeste en 1.2.3 reste naturelle.
+_VERSION_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:\.(\d+))?(?:[-+][0-9A-Za-z.-]+)?$")
 _SHA_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 LOCK = threading.RLock()
@@ -88,11 +90,11 @@ def current_version() -> str:
     return product.VERSION
 
 
-def version_tuple(value: str) -> tuple[int, int, int] | None:
+def version_tuple(value: str) -> tuple[int, int, int, int] | None:
     match = _VERSION_RE.match(str(value or "").strip())
     if not match:
         return None
-    return int(match.group(1)), int(match.group(2)), int(match.group(3))
+    return int(match.group(1)), int(match.group(2)), int(match.group(3)), int(match.group(4) or 0)
 
 
 def _atomic_write(path: Path, text: str) -> None:
@@ -399,6 +401,17 @@ def _download_worker(available: dict) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     final = folder / f"NetPharmaPlus-Setup-{version}.exe"
     partial = final.with_name(final.name + ".part")
+    # Nettoyage : les anciens installeurs téléchargés (jusqu'à ~254 Mo chacun) n'ont plus
+    # d'utilité dès qu'une nouvelle mise à jour est lancée.
+    try:
+        for old in folder.glob("NetPharmaPlus-Setup-*"):
+            if old.name not in (final.name, partial.name) and old.is_file():
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
+    except OSError:
+        pass
     received = 0
     hasher = hashlib.sha256()
     last_report = 0.0

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { HashRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { HashRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { AppProvider, AppShell, useApp } from './components/AppShell'
 import { ScreenGuard } from './components/ScreenGuard'
 import Login from './pages/Login'
@@ -22,11 +22,14 @@ import Cash from './pages/Cash'
 import Customers from './pages/Customers'
 import Reports from './pages/Reports'
 import MonthlyReport from './pages/MonthlyReport'
+import DailyReport from './pages/DailyReport'
 import Settings from './pages/Settings'
 import Setup from './pages/Setup'
 import Promotions from './pages/Promotions'
+import OnlineOrders from './pages/OnlineOrders'
 import Notifications from './pages/Notifications'
 import VerifyTicket from './pages/VerifyTicket'
+import PublicStorefront from './pages/PublicStorefront'
 
 function RequireBranch({ children }: { children: ReactNode }) {
   const { branch, user } = useApp()
@@ -47,12 +50,12 @@ function StartScreen() {
   return <Navigate to={phone ? '/app/pilotage' : '/app/dashboard'} replace />
 }
 
-export default function App() {
+/** Application de gestion (personnel connecté). */
+function StaffApp() {
   return (
     <AppProvider>
-      <HashRouter>
-        <ScreenGuard screen="app" title="La caisse">
-          <Routes>
+      <ScreenGuard screen="app" title="La caisse">
+        <Routes>
           {/* Racine : laisser RequireBranch décider. Renvoyer « / » sur le formulaire de connexion
               déconnectait le poste à chaque redémarrage du .exe et laissait la file en attente. */}
           <Route path="/" element={<Navigate to="/app" replace />} />
@@ -76,6 +79,7 @@ export default function App() {
             <Route path="notifications" element={<Notifications />} />
             <Route path="pos" element={<Pos />} />
             <Route path="ventes" element={<Sales />} />
+            <Route path="commandes-en-ligne" element={<OnlineOrders />} />
             <Route path="promotions" element={<Promotions />} />
             <Route path="produits" element={<Products />} />
             <Route path="catalogue-reference" element={<ReferenceCatalog />} />
@@ -90,12 +94,38 @@ export default function App() {
             <Route path="clients" element={<Customers />} />
             <Route path="rapports" element={<Reports />} />
             <Route path="rapport-mensuel" element={<MonthlyReport />} />
+            <Route path="rapport-journalier" element={<DailyReport />} />
             <Route path="parametres" element={<Settings />} />
           </Route>
           <Route path="*" element={<UnknownRoute />} />
-          </Routes>
-        </ScreenGuard>
-      </HashRouter>
+        </Routes>
+      </ScreenGuard>
     </AppProvider>
+  )
+}
+
+/**
+ * Le site client public vit hors de l'application de gestion : pas de session, pas de licence,
+ * pas de chargement du socle caisse. Le lien partagé est `/#/commander/<slug>`.
+ */
+function AppRouter() {
+  const location = useLocation()
+  const match = /^\/commander\/([^/]+)\/?$/i.exec(location.pathname)
+  if (match) {
+    const slug = decodeURIComponent(match[1])
+    return (
+      <ScreenGuard screen="public-storefront" title="Le site client">
+        <PublicStorefront slug={slug} />
+      </ScreenGuard>
+    )
+  }
+  return <StaffApp />
+}
+
+export default function App() {
+  return (
+    <HashRouter>
+      <AppRouter />
+    </HashRouter>
   )
 }

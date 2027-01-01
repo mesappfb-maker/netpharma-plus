@@ -7,12 +7,14 @@ import { CompanyIdentity } from '../components/CompanyIdentity'
 import { ApiError } from '../api/client'
 import { session } from '../api/session'
 import { auth, cash, customers as customersApi, platform, products, promotions as promotionsApi, purchases, sales } from '../api/resources'
-import type { DiscountApproval } from '../api/resources'
+import type { DiscountApproval, SaleCreateInput } from '../api/resources'
 import type { CashRegister, CashSession, Customer, EquivalentItem, EquivalentsResponse, PendingBasket, PosCatalogItem, Product, ProductVariant, Proforma, ProformaDocument as ProformaDoc, Sale, SaleTicket } from '../api/types'
 import { useAsync, useMutation } from '../api/useAsync'
-import { CURRENCY, dateTimeLabel, money, moneyOf, num, plural, qty, qtyOf } from '../lib/format'
+import { CURRENCY, dateTimeLabel, money, moneyOf, num, parseDecimalInput, plural, qty, qtyOf } from '../lib/format'
+import { Money } from '../components/Money'
+import { useDisplayCurrency } from '../lib/displayCurrency'
 import { mediaUrl } from '../lib/media'
-import { escPosSupported, printEscPos } from '../lib/printer'
+import { escPosSupported, flushPrintQueue, printEscPos, printEscPosDirect, printerConfigured, queuedPrintCount } from '../lib/printer'
 import { computePromotion } from '../lib/promotions'
 import { unitShort } from '../lib/units'
 import { PosCatalog, StockBadge, type Item } from './PosCatalog'
@@ -27,6 +29,25 @@ const CART_DEFAULT = 420
 const clampCart = (width: number) => Math.min(CART_MAX, Math.max(CART_MIN, width))
 
 type CartLine = { variantId: number; name: string; sku: string; price: number; quantity: number; discount: number; stock: number | null; unit: string; weighted: boolean }
+
+/** Répartit une remise globale de ticket au prorata des lignes, sans dépasser chaque ligne. */
+function applyTicketDiscount(lines: CartLine[], amount: number): CartLine[] {
+  const capacities = lines.map((l) => Math.max(0, l.price * l.quantity - Math.min(l.discount, l.price * l.quantity)))
+  const totalCapacity = capacities.reduce((sum, value) => sum + value, 0)
+  const target = Math.max(0, Math.min(amount, totalCapacity))
+  if (target <= 0.00001 || totalCapacity <= 0) return lines
+  const ratio = target / totalCapacity
+  let remaining = target
+  return lines.map((line, index) => {
+    const cap = capacities[index]
+    const share = index === lines.length - 1 ? Math.min(cap, remaining) : Math.min(cap, Math.round(cap * ratio * 100) / 100)
+    remaining = Math.max(0, remaining - share)
+    return {
+      ...line,
+      discount: Math.round((Math.min(line.discount, line.price * line.quantity) + share) * 100) / 100,
+    }
+  })
+}
 
 type Part = {
   id: number
@@ -56,6 +77,11 @@ type Method = (typeof METHODS)[number]['key']
 
 const labelOf = (method: Method) => METHODS.find((m) => m.key === method)?.label ?? method
 
+function amountInput(value: number): string {
+  const rounded = Math.round(value * 100) / 100
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(2)
+}
+
 const OPERATORS = [
   { key: 'orange', label: 'Orange Money' },
   { key: 'mpesa', label: 'M-Pesa' },
@@ -72,6 +98,7 @@ const EMPTY_CATS: { id: number; name: string }[] = []
 
 export default function Pos() {
   const { branch, user, net, can, server } = useApp()
+  const { mainText } = useDisplayCurrency()
   // Seuls les rôles autorisés lisent la quantité exacte ; le caissier ne voit que disponible/rupture.
   const showStockQty = can('stock.quantity')
   // Le poste peut être branché sur un port repris par un autre logiciel : encaisser là ferait
@@ -79,6 +106,21 @@ export default function Pos() {
   const foreignServer = Boolean(server && server.reachable && !server.ours)
   const navigate = useNavigate()
   const [lines, setLines] = useState<CartLine[]>([])
+  const [ticketDiscount, setTicketDiscount] = useState(0)
+  const [printQueueCount, setPrintQueueCount] = useState(() => queuedPrintCount())
+
+  useEffect(() => {
+    const flush = () => {
+      void flushPrintQueue().then((result) => setPrintQueueCount(result.remaining))
+    }
+    flush()
+    const timer = window.setInterval(flush, 15_000)
+    window.addEventListener('online', flush)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('online', flush)
+    }
+  }, [])
   const [customerId, setCustomerId] = useState<number | 'none'>('none')
   const [points, setPoints] = useState(0)
   const [payOpen, setPayOpen] = useState(false)
@@ -137,22 +179,25 @@ export default function Pos() {
   const [tillMode, setTillMode] = useState<'open' | 'close' | null>(null)
 
   // La caisse du jour s'ouvre seule dès l'arrivée sur la caisse, avec le fond réglé sur le tiroir.
-  // Si un autre compte occupe déjà le tiroir, le serveur refuse : on affiche qui doit le clôturer.
+  // S'il n'y a aucun tiroir libre (branche sans tiroir, ou tous occupés), le serveur en prépare un :
+  // l'ouverture reste ainsi directe, sans bloquer la vente derrière un bouton inactif.
   const autoOpenKey = useRef('')
   useEffect(() => {
     if (!branch || till.loading || !till.data || openSession) return
-    if (!mayOpenTill || net !== 'online' || freeRegisters.length === 0) return
+    if (!mayOpenTill || net !== 'online') return
     const key = `${branch.id}:${user?.id ?? 0}`
     if (autoOpenKey.current === key) return
     autoOpenKey.current = key
     const register = freeRegisters[0]
+    const request = register ? { register: register.id } : { branch: branch.id }
     void cash
-      .open({ register: register.id })
-      .then(() => {
-        setNotice(`Caisse ${register.name} ouverte automatiquement — vous pouvez encaisser.`)
+      .open(request)
+      .then((session) => {
+        setNotice(`Caisse ${session.register_name ?? register?.name ?? 'du jour'} ouverte automatiquement — vous pouvez encaisser.`)
         till.refetch()
       })
       .catch((cause) => {
+        autoOpenKey.current = ''
         setNotice(
           cause instanceof ApiError
             ? cause.details?.[0]?.message || cause.message
@@ -181,11 +226,14 @@ export default function Pos() {
     setEquivalentsOpen(true)
   }, [selectedItem])
 
+  const effectiveLines = useMemo(() => applyTicketDiscount(lines, ticketDiscount), [lines, ticketDiscount])
   const gross = lines.reduce((s, l) => s + l.price * l.quantity, 0)
-  const discounts = lines.reduce((s, l) => s + l.discount, 0)
+  const lineDiscounts = lines.reduce((s, l) => s + Math.min(l.discount, l.price * l.quantity), 0)
+  const discounts = effectiveLines.reduce((s, l) => s + l.discount, 0)
+  const appliedTicketDiscount = Math.max(0, discounts - lineDiscounts)
   // Estimation locale de la promotion automatique : le serveur reste seul juge à l'encaissement.
   const promoLines = useMemo(() => {
-    return lines.map((l) => {
+    return effectiveLines.map((l) => {
       const item = itemsByVariant.get(l.variantId)
       return {
         variantId: l.variantId,
@@ -196,7 +244,7 @@ export default function Pos() {
         manualDiscount: l.discount,
       }
     })
-  }, [lines, itemsByVariant])
+  }, [effectiveLines, itemsByVariant])
   const promo = useMemo(
     () => computePromotion(activePromos.data ?? [], promoLines),
     [activePromos.data, promoLines],
@@ -208,7 +256,7 @@ export default function Pos() {
   // Le serveur applique son propre plafond : le pourcentage qui compte est le plus sévère
   // entre la ligne la plus remise et le ticket entier.
   const ceiling = num(rules.data?.discount_max_percent_without_approval ?? '10')
-  const worstPercent = lines.reduce(
+  const worstPercent = effectiveLines.reduce(
     (s, l) => Math.max(s, l.price * l.quantity > 0 ? (Math.min(l.discount, l.price * l.quantity) / (l.price * l.quantity)) * 100 : 0),
     0,
   )
@@ -235,23 +283,15 @@ export default function Pos() {
 
   function push(item: Item, quantity = 1) {
     const inCart = lines.find((l) => l.variantId === item.variant.id)?.quantity ?? 0
-    // Services et produits sans suivi de stock : jamais bloqués par une rupture ou un compteur.
+    // Services et produits sans suivi de stock : jamais bloqués. Un stock suivi ne peut pas être dépassé.
     if (item.trackStock && item.stock !== null && inCart + quantity > item.stock) {
-      const enough = can('stock.allow_negative')
       setNotice(
-        enough
-          ? `Stock insuffisant (${qtyOf(item.stock)} ${unitShort(item.unit)} en stock) — votre compte autorise la sortie en négatif.`
-          : `Stock insuffisant : ${qtyOf(item.stock)} ${unitShort(item.unit)} en stock en caisse pour « ${item.name} ».`,
+        `Stock insuffisant : ${qtyOf(item.stock)} ${unitShort(item.unit)} en stock en caisse pour « ${item.name} ».`,
       )
-      if (!enough) return
+      return
     } else if (item.trackStock && item.stock === null && item.stockState === 'out') {
-      const enough = can('stock.allow_negative')
-      setNotice(
-        enough
-          ? `Rupture de stock pour « ${item.name} » — votre compte autorise la sortie en négatif.`
-          : `Rupture de stock : « ${item.name} » n’est pas disponible.`,
-      )
-      if (!enough) return
+      setNotice(`Rupture de stock : « ${item.name} » n’est pas disponible.`)
+      return
     } else {
       setNotice('')
     }
@@ -319,6 +359,17 @@ export default function Pos() {
   }
 
   function change(id: number, delta: number) {
+    const current = lines.find((l) => l.variantId === id)
+    if (current && delta > 0 && current.stock !== null) {
+      const next = Math.round((current.quantity + delta) * 1000) / 1000
+      if (next > current.stock) {
+        setNotice(
+          `Stock insuffisant : ${qtyOf(current.stock)} ${unitShort(current.unit)} en stock en caisse pour « ${current.name} ».`,
+        )
+        return
+      }
+    }
+    setNotice('')
     setLines((prev) =>
       prev.flatMap((l) => {
         if (l.variantId !== id) return [l]
@@ -330,6 +381,7 @@ export default function Pos() {
 
   function clearCart() {
     setLines([])
+    setTicketDiscount(0)
     setPoints(0)
     setParkedId(null)
     setProformaId(null)
@@ -400,7 +452,7 @@ export default function Pos() {
 
   async function createProformaFromCart() {
     const created = await sales.createProforma({
-      lines: lines.map((l) => ({
+      lines: effectiveLines.map((l) => ({
         variant: l.variantId,
         quantity: String(l.quantity),
         discount_total: l.discount ? String(l.discount) : undefined,
@@ -417,47 +469,99 @@ export default function Pos() {
 
   const sale = useMutation(async (parts: Part[]) => {
     const idempotency = crypto.randomUUID()
-    const result = await sales.create({
-      lines: lines.map((l) => ({
-        variant: l.variantId,
-        quantity: String(l.quantity),
-        discount_total: l.discount ? String(l.discount) : undefined,
-      })),
-      payments: parts.map((p) => ({
-        method: p.method,
-        amount: String(p.amount),
-        tendered: p.tendered === undefined ? undefined : String(p.tendered),
-        currency: p.currency,
-        change_currency: p.change_currency,
-        operator: p.operator,
-        reference: p.reference,
-        card_last4: p.card_last4,
-      })),
-      customer: customerId === 'none' ? null : customerId,
-      session: openSession?.id ?? null,
-      register: openSession?.register ?? null,
-      points_redeemed: points || undefined,
-      basket: parkedId ?? undefined,
-      proforma: proformaId ?? undefined,
-      idempotency_key: idempotency,
-      client_reference: idempotency.slice(0, 8),
-      occurred_at: new Date().toISOString(),
-      source: net === 'online' ? 'online' : 'offline',
-      discount_approval: approval?.id,
-    })
+    const payloadFor = (overrideTotal?: number): SaleCreateInput => {
+      const effectiveParts =
+        overrideTotal !== undefined && parts.length === 1 && parts[0].method === 'cash'
+          ? [
+              {
+                ...parts[0],
+                amount: overrideTotal,
+                amountInSale: overrideTotal,
+                tendered: Math.max(parts[0].tendered ?? parts[0].amount, overrideTotal),
+              },
+            ]
+          : parts
+      return {
+        lines: effectiveLines.map((l) => ({
+          variant: l.variantId,
+          quantity: String(l.quantity),
+          discount_total: l.discount ? String(l.discount) : undefined,
+        })),
+        payments: effectiveParts.map((p) => ({
+          method: p.method,
+          amount: String(p.amount),
+          tendered: p.tendered === undefined ? undefined : String(p.tendered),
+          currency: p.currency,
+          change_currency: p.change_currency,
+          operator: p.operator,
+          reference: p.reference,
+          card_last4: p.card_last4,
+        })),
+        customer: customerId === 'none' ? null : customerId,
+        session: openSession?.id ?? null,
+        register: openSession?.register ?? null,
+        points_redeemed: points || undefined,
+        basket: parkedId ?? undefined,
+        proforma: proformaId ?? undefined,
+        idempotency_key: idempotency,
+        client_reference: idempotency.slice(0, 8),
+        occurred_at: new Date().toISOString(),
+        source: net === 'online' ? 'online' : 'offline',
+        discount_approval: approval?.id,
+      }
+    }
+    let result: Awaited<ReturnType<typeof sales.create>>
+    try {
+      result = await sales.create(payloadFor())
+    } catch (cause) {
+      // Si le total serveur (promotions actives, arrondi) est inférieur au total affiché alors que
+      // le client paie en espèces, on réaligne le paiement sur le total autoritaire du serveur
+      // au lieu de laisser la caisse bloquée sur « les paiements dépassent le total ».
+      const message = cause instanceof ApiError ? cause.details?.[0]?.message || cause.message : ''
+      const match = /dépassent le total de .* \(([\d.]+)\)/.exec(message)
+      if (match && parts.length === 1 && parts[0].method === 'cash') {
+        const expected = Number(match[1])
+        if (Number.isFinite(expected) && expected > 0 && expected <= parts[0].amount + 0.01) {
+          result = await sales.create(payloadFor(expected))
+        } else {
+          throw cause
+        }
+      } else {
+        throw cause
+      }
+    }
     if ('queued' in result) {
       setNotice('Le moteur de la caisse ne répond pas : la vente est gardée sur ce poste et partira seule à son retour.')
       clearCart()
       setPayOpen(false)
       return
     }
-    setTicketOf(result)
     clearCart()
     setPayOpen(false)
     parked.refetch()
     proformas.refetch()
     // Le tiroir vient de grossir : le caissier doit le voir tout de suite, sinon il compte faux ce soir.
     till.refetch()
+    // Imprimante déjà configurée : impression directe sans aperçu ni choix de format. Si elle est
+    // éteinte/occupée, le ticket part dans la file locale et la vente continue sans bloquer.
+    if (printerConfigured()) {
+      try {
+        const ticket = await sales.ticket(result.id)
+        const outcome = await printEscPosDirect(ticket.escpos_base64, result.number)
+        if (outcome === 'printed') {
+          setNotice(`Vente ${result.number} enregistrée — ticket imprimé.`)
+          return
+        }
+        if (outcome === 'queued') {
+          setPrintQueueCount(queuedPrintCount())
+          setNotice(`Vente ${result.number} enregistrée — imprimante indisponible, ticket mis en file d’attente.`)
+          return
+        }
+      } catch {
+        /* serveur ou imprimante indisponible : repli sur l'aperçu ticket */
+      }
+    }
+    setTicketOf(result)
   })
 
   if (!branch) {
@@ -530,6 +634,18 @@ export default function Pos() {
               >
                 Clôturer
               </Button>
+            )}
+            {printQueueCount > 0 && (
+              <button
+                type="button"
+                className="rounded-xl bg-amber-100 px-2 py-1 text-[10px] font-bold text-amber-800 hover:bg-amber-200 dark:bg-amber-500/15 dark:text-amber-200"
+                title="Réessayer l’impression des tickets en attente"
+                onClick={() => {
+                  void flushPrintQueue().then((result) => setPrintQueueCount(result.remaining))
+                }}
+              >
+                {printQueueCount} ticket{printQueueCount > 1 ? 's' : ''} à imprimer
+              </button>
             )}
             <Badge tone={net === 'online' ? 'green' : net === 'syncing' ? 'blue' : net === 'offline' ? 'amber' : 'red'}>
               {net === 'online' ? 'En ligne' : net === 'syncing' ? 'Envoi…' : net === 'offline' ? 'Hors-ligne' : 'Injoignable'}
@@ -615,8 +731,10 @@ export default function Pos() {
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[13px] font-bold text-slate-800 dark:text-slate-100">{l.name}</p>
                   <p className="text-[11px] text-slate-500">
-                    {money(l.price)} × {qty(l.quantity)}
-                    {l.discount > 0 && <span className="ml-1 text-amber-600">· remise {money(l.discount)}</span>}
+                    <Money value={l.price} layout="inline" /> × {qty(l.quantity)}
+                    {l.discount > 0 && (
+                      <span className="ml-1 text-amber-600">· remise <Money value={l.discount} layout="inline" /></span>
+                    )}
                   </p>
                 </div>
                 <div className="flex items-center gap-1">
@@ -627,7 +745,7 @@ export default function Pos() {
                   <QtyBtn icon={icons.plus} onClick={() => change(l.variantId, l.weighted ? 0.1 : 1)} />
                 </div>
                 <span className="w-24 text-right text-sm font-extrabold text-slate-900 dark:text-white">
-                  {money(l.price * l.quantity - l.discount)}
+                  <Money value={l.price * l.quantity - l.discount} layout="inline" />
                 </span>
               </div>
             ))
@@ -647,7 +765,7 @@ export default function Pos() {
               <option value="none">Client de passage</option>
               {(clientList.data ?? []).map((c) => (
                 <option key={c.id} value={c.id}>
-                  {c.name} — {num(c.credit_balance) > 0 ? `dette ${moneyOf(c.credit_balance)}` : 'sans dette'} ·{' '}
+                  {c.name} — {num(c.credit_balance) > 0 ? `dette ${mainText(c.credit_balance)}` : 'sans dette'} ·{' '}
                   {c.loyalty_points} pts
                 </option>
               ))}
@@ -667,14 +785,21 @@ export default function Pos() {
               <Icon path={icons.check} className="h-4 w-4 text-emerald-600" />
               <span className="text-slate-600 dark:text-slate-300">{customer.loyalty_points} points</span>
               <input
-                type="number"
-                min={0}
-                max={customer.loyalty_points}
+                type="text"
+                inputMode="numeric"
                 value={points}
-                onChange={(e) => setPoints(Math.max(0, Math.min(customer.loyalty_points, Number(e.target.value))))}
+                onChange={(e) => {
+                  const raw = e.target.value
+                  if (raw.trim() === '') {
+                    setPoints(0)
+                    return
+                  }
+                  const canonical = parseDecimalInput(raw.trim(), 0)
+                  if (canonical !== null) setPoints(Math.min(customer.loyalty_points, Number(canonical)))
+                }}
                 className="ml-auto w-20 rounded-xl border border-slate-200 bg-white px-2 py-1 text-right dark:border-white/10 dark:bg-white/5"
               />
-              <span className="font-semibold text-emerald-700 dark:text-emerald-300">−{money(loyaltyValue)}</span>
+              <span className="font-semibold text-emerald-700 dark:text-emerald-300">−<Money value={loyaltyValue} layout="inline" /></span>
             </div>
           )}
 
@@ -688,16 +813,17 @@ export default function Pos() {
             >
               Mettre en attente
             </Button>
-            <Button
-              variant="secondary"
-              size="sm"
-              className="flex-1"
-              disabled={!lines.length}
-              title={can('sale.discount') ? undefined : 'Votre rôle ne permet pas de retirer sur une ligne : voyez avec le gérant'}
-              onClick={() => setDiscountOpen(true)}
-            >
-              Remise ligne
-            </Button>
+            {can('sale.discount') && (
+              <Button
+                variant="secondary"
+                size="sm"
+                className="flex-1"
+                disabled={!lines.length}
+                onClick={() => setDiscountOpen(true)}
+              >
+                Remise ligne
+              </Button>
+            )}
           </div>
 
           {needsApproval && (
@@ -723,15 +849,30 @@ export default function Pos() {
           )}
 
           <div className="space-y-1 text-sm">
-            <Row label="Sous-total" value={money(gross)} />
-            {discounts > 0 && <Row label="Remises lignes" value={`−${money(discounts)}`} muted />}
-            {promoDiscount > 0 && promo.promotion && (
-              <Row label={`Promotion · ${promo.promotion.name}`} value={`−${money(promoDiscount)}`} muted />
+            <Row label="Sous-total" value={<Money value={gross} layout="inline" />} />
+            {lineDiscounts > 0 && (
+              <Row label="Remises lignes" value={<span>−<Money value={lineDiscounts} layout="inline" /></span>} muted />
             )}
-            {loyaltyValue > 0 && <Row label={`Fidélité (${points} pts)`} value={`−${money(loyaltyValue)}`} muted />}
+            {appliedTicketDiscount > 0 && (
+              <Row label="Remise ticket" value={<span>−<Money value={appliedTicketDiscount} layout="inline" /></span>} muted />
+            )}
+            {promoDiscount > 0 && promo.promotion && (
+              <Row
+                label={`Promotion · ${promo.promotion.name}`}
+                value={<span>−<Money value={promoDiscount} layout="inline" /></span>}
+                muted
+              />
+            )}
+            {loyaltyValue > 0 && (
+              <Row
+                label={`Fidélité (${points} pts)`}
+                value={<span>−<Money value={loyaltyValue} layout="inline" /></span>}
+                muted
+              />
+            )}
             <div className="flex items-baseline justify-between border-t border-dashed border-slate-200 pt-2 dark:border-white/10">
               <span className="text-sm font-bold text-slate-600 dark:text-slate-300">Total à payer</span>
-              <span className="text-2xl font-extrabold text-slate-900 dark:text-white">{money(total)}</span>
+              <span className="text-2xl font-extrabold text-slate-900 dark:text-white"><Money value={total} layout="inline" /></span>
             </div>
             <p className="text-[10px] text-slate-400">
               Montant indicatif : la taxe et l’arrondi sont recalculés au moment de l’encaissement.
@@ -762,7 +903,7 @@ export default function Pos() {
               }
               onClick={() => setPayOpen(true)}
             >
-              Encaisser {money(total, { symbol: false })}
+              Encaisser {mainText(total)}
             </Button>
             <Button
               size="xl"
@@ -795,6 +936,22 @@ export default function Pos() {
           onClose={() => setPayOpen(false)}
           onSubmit={(parts) => void sale.run(parts)}
           online={net === 'online'}
+          canDiscount={can('sale.discount')}
+          ticketDiscount={ticketDiscount}
+          onTicketDiscountChange={(value) => {
+            setTicketDiscount(value)
+            setApproval(null)
+          }}
+          totalBeforeTicketDiscount={total + appliedTicketDiscount}
+          ceiling={ceiling}
+          neededPercent={neededPercent}
+          needsApproval={needsApproval}
+          approval={approval}
+          approvalCovers={approvalCovers}
+          onApproved={(granted) => {
+            setApproval(granted)
+            setNotice(`Remise approuvée par ${granted.approver_name} — accord valable 10 minutes, pour ce ticket uniquement.`)
+          }}
           onHold={async () => {
             const rows = lines.map((l) => ({ variant: l.variantId, quantity: String(l.quantity) }))
             const body = { lines: rows, customer: customerId === 'none' ? null : customerId }
@@ -806,7 +963,7 @@ export default function Pos() {
             clearCart()
             setPayOpen(false)
             parked.refetch()
-            setNotice(`Facture ${basket.number || basket.label} · ${moneyOf(basket.total_preview)} mise en attente.`)
+            setNotice(`Facture ${basket.number || basket.label} · ${mainText(basket.total_preview)} mise en attente.`)
           }}
         />
       )}
@@ -938,7 +1095,7 @@ export default function Pos() {
 
       <DiscountModal
         open={discountOpen}
-        lines={lines}
+        lines={effectiveLines}
         ceiling={ceiling}
         online={net === 'online'}
         approval={approval}
@@ -949,6 +1106,7 @@ export default function Pos() {
         }}
         onApply={(next) => {
           setLines(next)
+          setTicketDiscount(0)
           setDiscountOpen(false)
           setNotice('Remise inscrite sur la ligne ; elle est vérifiée à l’encaissement.')
         }}
@@ -1068,7 +1226,7 @@ function QtyBtn({ icon, onClick }: { icon: string; onClick: () => void }) {
   )
 }
 
-function Row({ label, value, children, muted }: { label: string; value?: string; children?: React.ReactNode; muted?: boolean }) {
+function Row({ label, value, children, muted }: { label: string; value?: React.ReactNode; children?: React.ReactNode; muted?: boolean }) {
   return (
     <div className="flex items-center justify-between">
       <span className={cx('text-xs', muted ? 'text-slate-400' : 'text-slate-500')}>{label}</span>
@@ -1181,25 +1339,30 @@ function TillModal({
   const [reason, setReason] = useState('')
   const picked = registers.find((r) => String(r.id) === registerId) ?? null
   const fixedFund = num(picked?.opening_float ?? '0')
-  const submittedFund = num(fund)
-  const opening = mayChooseFund && fund.trim() !== '' ? submittedFund : fixedFund
+  const parsedFund = fund.trim() === '' ? null : parseDecimalInput(fund.trim(), 2)
+  const fundInvalid = fund.trim() !== '' && (parsedFund === null || Number(parsedFund) < 0)
+  const submittedFund = parsedFund === null ? Number.NaN : Number(parsedFund)
+  const opening = mayChooseFund && parsedFund !== null ? submittedFund : fixedFund
   const expected = num(session?.expected_fund ?? '0')
-  const countedFund = num(counted)
+  const parsedCounted = counted.trim() === '' ? null : parseDecimalInput(counted.trim(), 2)
+  const countedInvalid = parsedCounted === null || Number(parsedCounted) < 0
+  const countedFund = parsedCounted === null ? Number.NaN : Number(parsedCounted)
   const gap = countedFund - expected
-  const openInvalid = picked === null || !(opening >= 0) || (mayChooseFund && fund.trim() !== '' && !(submittedFund >= 0))
-  const closeInvalid = counted.trim() === '' || !(countedFund >= 0) || (gap !== 0 && reason.trim() === '')
+  const openInvalid = picked === null || !(opening >= 0) || fundInvalid
+  const closeInvalid = countedInvalid || (gap !== 0 && reason.trim() === '')
 
   const run = useMutation(async (open: boolean) => {
     if (open) {
       if (picked === null) throw new ApiError(0, 'validation_error', 'Choisissez le tiroir à ouvrir.')
       await cash.open({
         register: picked.id,
-        ...(mayChooseFund && fund.trim() !== '' ? { opening_fund: opening.toFixed(2) } : {}),
+        ...(mayChooseFund && parsedFund !== null ? { opening_fund: parsedFund } : {}),
       })
       return
     }
     if (session === null) throw new ApiError(0, 'validation_error', 'Aucune séance ouverte à clôturer.')
-    await cash.close(session.id, { physical_fund: countedFund.toFixed(2), reason: reason.trim() })
+    if (parsedCounted === null) throw new ApiError(0, 'validation_error', 'Comptage du tiroir invalide.')
+    await cash.close(session.id, { physical_fund: parsedCounted, reason: reason.trim() })
   })
 
   return (
@@ -1268,7 +1431,13 @@ function TillModal({
               <Field
                 label={`Fond initial (${CURRENCY})`}
                 hint={`Le tiroir est réglé à ${money(fixedFund)} par le gérant ; en tant que gérant vous pouvez le modifier.`}
-                error={fund.trim() !== '' && !(submittedFund >= 0) ? 'Le fond ne peut pas être négatif.' : undefined}
+                error={
+                  parsedFund === null && fund.trim() !== ''
+                    ? 'Montant invalide (format Excel : 20000 ou 20,000.00).'
+                    : fund.trim() !== '' && !(submittedFund >= 0)
+                      ? 'Le fond ne peut pas être négatif.'
+                      : undefined
+                }
               >
                 <Input value={fund} onChange={(e) => setFund(e.target.value)} inputMode="decimal" placeholder={String(fixedFund)} />
               </Field>
@@ -1291,7 +1460,15 @@ function TillModal({
               <Field label="Fond attendu" hint="Ventes espèces, monnaie rendue et dépenses déjà comptées.">
                 <Input value={money(expected)} readOnly />
               </Field>
-              <Field label={`Comptage du tiroir (${CURRENCY})`} required>
+              <Field
+                label={`Comptage du tiroir (${CURRENCY})`}
+                required
+                error={
+                  counted.trim() !== '' && parsedCounted === null
+                    ? 'Montant invalide (format Excel : 24800 ou 24,800.00).'
+                    : undefined
+                }
+              >
                 <Input value={counted} onChange={(e) => setCounted(e.target.value)} inputMode="decimal" placeholder="Ex. 24800" />
               </Field>
             </div>
@@ -1299,14 +1476,18 @@ function TillModal({
               <p
                 className={cx(
                   'rounded-xl px-3 py-2.5 text-xs font-bold tabular-nums',
-                  gap === 0
-                    ? 'bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
-                    : 'bg-rose-500/10 text-rose-800 dark:text-rose-200',
+                  countedInvalid
+                    ? 'bg-rose-500/10 text-rose-800 dark:text-rose-200'
+                    : gap === 0
+                      ? 'bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
+                      : 'bg-rose-500/10 text-rose-800 dark:text-rose-200',
                 )}
               >
-                {gap === 0
-                  ? 'Comptage conforme : aucun écart à justifier.'
-                  : `Écart de ${money(gap)} entre le comptage et le fond attendu.`}
+                {countedInvalid
+                  ? 'Montant invalide : utilisez le format Excel (24,800.00).'
+                  : gap === 0
+                    ? 'Comptage conforme : aucun écart à justifier.'
+                    : `Écart de ${money(gap)} entre le comptage et le fond attendu.`}
               </p>
             )}
             <Field
@@ -1780,7 +1961,7 @@ function EquivalentsModal({
                         <div className="flex items-center gap-1.5">
                           <StockBadge item={related} showQty={showStockQty} />
                           <span className="text-sm font-bold text-slate-800 dark:text-slate-100">
-                            {moneyOf(row.price)}
+                            <Money value={row.price} layout="inline" />
                           </span>
                         </div>
                         <Button
@@ -1955,10 +2136,12 @@ function WeightModal({
   onClose: () => void
   onConfirm: (quantity: number) => void
 }) {
+  const { mainText } = useDisplayCurrency()
   const [raw, setRaw] = useState('1')
   const text = raw.trim()
-  const valid = /^\d+([.,]\d{1,3})?$/.test(text) && Number(text.replace(',', '.')) > 0
-  const value = Number(text.replace(',', '.'))
+  const canonical = parseDecimalInput(text, 3)
+  const valid = canonical !== null && Number(canonical) > 0
+  const value = valid ? Number(canonical) : 0
   const measure = unitShort(item.unit)
 
   function submit() {
@@ -1969,7 +2152,7 @@ function WeightModal({
     <Modal
       open
       title={`Quantité — ${item.name}`}
-      subtitle={`Vente au poids / à la mesure · ${money(item.price)} par ${measure}`}
+      subtitle={`Vente au poids / à la mesure · ${mainText(item.price)} par ${measure}`}
       width="max-w-md"
       onClose={onClose}
       footer={
@@ -1987,14 +2170,18 @@ function WeightModal({
         <Field
           label={`Quantité (${measure})`}
           required
-          error={text !== '' && !valid ? `Quantité positive avec 3 décimales maximum (ex. 0,250 ${measure}).` : undefined}
+          error={
+            text !== '' && !valid
+              ? `Quantité positive avec 3 décimales maximum (format Excel, ex. 0.250 ${measure}).`
+              : undefined
+          }
         >
           <Input
             autoFocus
             value={raw}
             onChange={(e) => setRaw(e.target.value)}
             inputMode="decimal"
-            placeholder="Ex. 0,250"
+            placeholder="Ex. 0.250"
             onKeyDown={(e) => {
               if (e.key === 'Enter') {
                 e.preventDefault()
@@ -2005,7 +2192,7 @@ function WeightModal({
           />
         </Field>
         <div className="flex flex-wrap gap-1.5">
-          {['0,1', '0,25', '0,5', '1', '2'].map((preset) => (
+          {['0.1', '0.25', '0.5', '1', '2'].map((preset) => (
             <Button key={preset} size="sm" variant="secondary" onClick={() => setRaw(preset)}>
               {preset} {measure}
             </Button>
@@ -2014,7 +2201,7 @@ function WeightModal({
         <div className="flex items-center justify-between rounded-xl bg-slate-50 px-3 py-2.5 dark:bg-white/5">
           <span className="text-xs text-slate-500">Montant de la ligne</span>
           <span className="text-lg font-extrabold text-teal-800 dark:text-teal-300">
-            {money(valid ? item.price * value : 0)}
+            <Money value={valid ? item.price * value : 0} layout="inline" />
           </span>
         </div>
         {item.stock !== null && item.trackStock && (
@@ -2044,9 +2231,9 @@ function RuptureModal({
 
   async function save() {
     if (busy) return
-    const value = Number(quantity.replace(',', '.'))
-    if (!Number.isFinite(value) || value <= 0) {
-      setError('Indiquez une quantité positive (ex. 1, 2, 5).')
+    const canonical = parseDecimalInput(quantity.trim(), 3)
+    if (canonical === null || !(Number(canonical) > 0)) {
+      setError('Indiquez une quantité positive (format Excel, 3 décimales max, ex. 1 ou 0.500).')
       return
     }
     setBusy(true)
@@ -2054,10 +2241,10 @@ function RuptureModal({
     try {
       await purchases.createRuptureRequest({
         variant: item.variant.id,
-        quantity: String(value),
+        quantity: canonical,
         note: note.trim(),
       })
-      onSaved(item, String(value), note.trim())
+      onSaved(item, canonical, note.trim())
     } catch (cause) {
       setError(
         cause instanceof ApiError ? cause.details?.[0]?.message || cause.message : 'Enregistrement de la rupture impossible.',
@@ -2093,9 +2280,7 @@ function RuptureModal({
         <Field label="Quantité demandée (à commander)" required>
           <Input
             autoFocus
-            type="number"
-            min={1}
-            step="any"
+            inputMode="decimal"
             value={quantity}
             onChange={(e) => setQuantity(e.target.value)}
             onKeyDown={(e) => {
@@ -2160,6 +2345,16 @@ function PaymentModal({
   customerId,
   onCustomerChange,
   online,
+  canDiscount,
+  ticketDiscount,
+  onTicketDiscountChange,
+  totalBeforeTicketDiscount,
+  ceiling,
+  neededPercent,
+  needsApproval,
+  approval,
+  approvalCovers,
+  onApproved,
 }: {
   total: number
   saleCurrency: string
@@ -2176,10 +2371,20 @@ function PaymentModal({
   customerId: number | 'none'
   onCustomerChange: (id: number | 'none') => void
   online: boolean
+  canDiscount: boolean
+  ticketDiscount: number
+  onTicketDiscountChange: (value: number) => void
+  totalBeforeTicketDiscount: number
+  ceiling: number
+  neededPercent: number
+  needsApproval: boolean
+  approval: DiscountApproval | null
+  approvalCovers: boolean
+  onApproved: (approval: DiscountApproval) => void
 }) {
   const [parts, setParts] = useState<Part[]>([])
   const [method, setMethod] = useState<Method>('cash')
-  const [received, setReceived] = useState(total)
+  const [received, setReceived] = useState(() => amountInput(total))
   const [operator, setOperator] = useState('orange')
   const [phone, setPhone] = useState('')
   const [reference, setReference] = useState('')
@@ -2196,6 +2401,70 @@ function PaymentModal({
   const [rate, setRate] = useState<number | null>(saleCurrency ? 1 : null)
   const [rateEffectiveAt, setRateEffectiveAt] = useState<string | null>(null)
   const [rateLoading, setRateLoading] = useState(false)
+  const [discountMode, setDiscountMode] = useState<'amount' | 'percent'>('amount')
+  const [discountInput, setDiscountInput] = useState(() => (ticketDiscount > 0 ? amountInput(ticketDiscount) : ''))
+  const [discountPin, setDiscountPin] = useState('')
+  const [approvalBusy, setApprovalBusy] = useState(false)
+  const [approvalError, setApprovalError] = useState('')
+
+  const previousTotal = useRef(total)
+  useEffect(() => {
+    if (previousTotal.current !== total && parts.length > 0) {
+      setParts([])
+      setLocalError('Le total a changé : ajoutez à nouveau le paiement.')
+    }
+    previousTotal.current = total
+    if (parts.length === 0) setReceived(amountInput(total))
+  }, [total, parts.length])
+
+  function changeTicketDiscount(raw: string, mode: 'amount' | 'percent' = discountMode) {
+    setDiscountInput(raw)
+    setLocalError('')
+    setApprovalError('')
+    if (parts.length) setParts([])
+    const cleaned = raw.trim()
+    if (!cleaned) {
+      onTicketDiscountChange(0)
+      return
+    }
+    const parsed = parseDecimalInput(cleaned, 2)
+    if (parsed === null) return
+    const value = Number(parsed)
+    if (!Number.isFinite(value) || value <= 0) {
+      onTicketDiscountChange(0)
+      return
+    }
+    const amount = mode === 'percent' ? (totalBeforeTicketDiscount * Math.min(100, value)) / 100 : value
+    onTicketDiscountChange(Math.max(0, Math.min(Math.round(amount * 100) / 100, totalBeforeTicketDiscount)))
+  }
+
+  function changeDiscountMode(next: 'amount' | 'percent') {
+    setDiscountMode(next)
+    setDiscountInput('')
+    setApprovalError('')
+    onTicketDiscountChange(0)
+  }
+
+  async function askDiscountApproval() {
+    if (approvalBusy) return
+    setApprovalBusy(true)
+    setApprovalError('')
+    try {
+      const granted = await sales.requestApproval({
+        pin: discountPin,
+        percent: neededPercent.toFixed(2),
+        amount: ticketDiscount.toFixed(2),
+      })
+      setDiscountPin('')
+      onApproved(granted)
+    } catch (cause) {
+      setApprovalError(
+        cause instanceof ApiError ? cause.details?.[0]?.message || cause.message : 'Accord du gérant refusé.',
+      )
+    } finally {
+      setApprovalBusy(false)
+    }
+  }
 
   // Devises actives proposées à la caisse : la devise du ticket reste toujours disponible.
   useEffect(() => {
@@ -2300,53 +2569,73 @@ function PaymentModal({
   const remaining = Math.max(0, total - paid)
   const cashForeign = method === 'cash' && payCurrency !== saleCurrency
   const effectiveRate = cashForeign ? rate ?? 0 : 1
-  const change = method === 'cash' ? Math.max(0, received * effectiveRate - remaining) : 0
+  const receivedCanonical = parseDecimalInput(received.trim(), 2)
+  const receivedNumber = receivedCanonical === null ? Number.NaN : Number(receivedCanonical)
+  const receivedInvalid = received.trim() !== '' && receivedCanonical === null
+  const change =
+    method === 'cash' && Number.isFinite(receivedNumber)
+      ? Math.max(0, receivedNumber * effectiveRate - remaining)
+      : 0
   const changeForeignAmount = changeCurrency !== saleCurrency && effectiveRate > 0 ? change / effectiveRate : 0
   const shown = localError || error || ''
 
-  function addPart(cashGiven?: number) {
-    if (remaining <= 0) return
+  function addPart(cashGiven?: number): Part | null {
+    if (remaining <= 0) return null
     if (!online && method !== 'cash') {
       setLocalError('Hors connexion, la caisse n’enregistre que des espèces : le paiement reste à confirmer.')
-      return
+      return null
     }
-    const given = method === 'cash' ? (cashGiven ?? received) : 0
+    if (method === 'cash' && cashGiven === undefined) {
+      if (received.trim() === '') {
+        setLocalError(`Saisissez le montant reçu${cashForeign ? ` en ${payCurrency}` : ''}.`)
+        return null
+      }
+      if (receivedInvalid) {
+        setLocalError('Montant reçu invalide : format Excel, ex. 10000 ou 10,000.00.')
+        return null
+      }
+    }
+    const given = method === 'cash' ? (cashGiven ?? receivedNumber) : 0
+    if (method === 'cash' && !Number.isFinite(given)) {
+      setLocalError('Montant reçu invalide : format Excel, ex. 10000 ou 10,000.00.')
+      return null
+    }
     if (cashForeign) {
       if (rateLoading) {
         setLocalError('Lecture du taux du jour en cours…')
-        return
+        return null
       }
       if (!effectiveRate || effectiveRate <= 0) {
         setLocalError(
           `Aucun taux du jour ${payCurrency} → ${saleCurrency}. Le gérant doit le saisir dans Paramètres → Devises.`,
         )
-        return
+        return null
       }
       if (given <= 0) {
-        setLocalError(`Saisissez le montant reçu en ${payCurrency}.`)
-        return
+        setLocalError(`Saisissez un montant reçu en ${payCurrency} supérieur à zéro.`)
+        return null
       }
       if (given * effectiveRate + 0.01 < remaining) {
         setLocalError(
           `Montant reçu (${money(given, { symbol: false })} ${payCurrency}) insuffisant pour le reste dû (${money(remaining)}).`,
         )
-        return
+        return null
       }
     } else if (method === 'cash' && given + 0.001 < remaining) {
       setLocalError(`Montant reçu (${money(given)}) inférieur au reste dû (${money(remaining)}).`)
-      return
+      return null
     }
     if (method === 'mobile_money' && reference.trim().length < 4) {
       setLocalError('Le Mobile Money exige la référence de la transaction (4 caractères minimum).')
-      return
+      return null
     }
     if (method === 'card' && cardLast4.length !== 4) {
       setLocalError('Saisissez les 4 derniers chiffres de la carte.')
-      return
+      return null
     }
     if (method === 'credit' && !customerName) {
       setLocalError('Sélectionnez un client pour une vente à crédit.')
-      return
+      return null
     }
     const part: Part = {
       id: parts.length + 1,
@@ -2363,18 +2652,33 @@ function PaymentModal({
     }
     setParts((prev) => [...prev, part])
     setLocalError('')
+    return part
+  }
+
+  function submitParts(candidate: Part[]) {
+    if (needsApproval && !approvalCovers) {
+      return setLocalError('Remise au-dessus du seuil : le code du gérant est requis avant de valider.')
+    }
+    const paidTotal = candidate.reduce((sum, p) => sum + p.amountInSale, 0)
+    if (total - paidTotal > 0.01) return setLocalError(`Il manque ${money(total - paidTotal)} pour solder la vente.`)
+    if (candidate.some((p) => p.method === 'credit') && total > creditAvailable + 0.01)
+      return setLocalError(`Plafond de crédit probablement dépassé (disponible : ${money(creditAvailable)}).`)
+    setLocalError('')
+    onSubmit(candidate)
   }
 
   function confirm() {
+    if (needsApproval && !approvalCovers) {
+      return setLocalError('Remise au-dessus du seuil : le code du gérant est requis avant de valider.')
+    }
     if (remaining > 0.01) return setLocalError(`Il manque ${money(remaining)} pour solder la vente.`)
     if (parts.some((p) => p.method === 'credit') && total > creditAvailable + 0.01)
       return setLocalError(`Plafond de crédit probablement dépassé (disponible : ${money(creditAvailable)}).`)
-    setLocalError('')
-    onSubmit(parts)
+    submitParts(parts)
   }
 
-  /** « Entrée » = passe-espèces : la première encaisse le reste dû, la seconde valide la vente.
-      Le caissier n'a donc plus à viser « Montant exact » ni le bouton Valider. */
+  /** « Entrée » encaisse le montant exact restant, valide la vente et lance l'impression directe.
+      Un paiement partiel reste possible : la première Entrée ajoute la part, la suivante solde. */
   useEffect(() => {
     function onKey(event: KeyboardEvent) {
       if (event.key !== 'Enter' || pending || holdStep !== 'idle') return
@@ -2383,16 +2687,26 @@ function PaymentModal({
       if (target && (target.tagName === 'SELECT' || target.closest('button'))) return
       event.preventDefault()
       if (remaining > 0) {
-        if (method === 'cash' && cashForeign && effectiveRate > 0) {
-          const exact = Math.ceil((remaining / effectiveRate) * 100) / 100
-          const given = Math.max(received, exact)
-          setReceived(given)
-          addPart(given)
-          return
+        let part: Part | null
+        if (method === 'cash') {
+          const base = Number.isFinite(receivedNumber) ? receivedNumber : 0
+          if (cashForeign && effectiveRate > 0) {
+            const exact = Math.ceil((remaining / effectiveRate) * 100) / 100
+            const given = Math.max(base, exact)
+            setReceived(amountInput(given))
+            part = addPart(given)
+          } else {
+            const given = Math.max(base, remaining)
+            setReceived(amountInput(given))
+            part = addPart(given)
+          }
+        } else {
+          part = addPart()
         }
-        const given = method === 'cash' ? Math.max(received, remaining) : received
-        if (method === 'cash') setReceived(given)
-        addPart(given)
+        if (!part) return
+        const next = [...parts, part]
+        const paidTotal = next.reduce((sum, p) => sum + p.amountInSale, 0)
+        if (total - paidTotal <= 0.01) submitParts(next)
         return
       }
       confirm()
@@ -2450,7 +2764,7 @@ function PaymentModal({
               variant="success"
               size="lg"
               onClick={confirm}
-              disabled={pending || holdBusy || !parts.length}
+              disabled={pending || holdBusy || !parts.length || (needsApproval && !approvalCovers)}
               icon={<Icon path={icons.check} className="h-5 w-5" />}
             >
               {pending ? 'Enregistrement…' : 'Valider la vente'}
@@ -2459,6 +2773,11 @@ function PaymentModal({
         )
       }
     >
+      {shown && (
+        <p role="alert" className="shake mb-4 rounded-xl border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/15 dark:text-rose-300">
+          {shown}
+        </p>
+      )}
       {holdStep === 'confirm' && (
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3 border border-amber-300 bg-amber-50 px-4 py-3 dark:border-amber-500/30 dark:bg-amber-500/10">
           <p className="text-sm font-bold text-amber-900 dark:text-amber-100">Voulez-vous mettre cette facture en attente ?</p>
@@ -2517,6 +2836,99 @@ function PaymentModal({
             </p>
           )}
 
+          {canDiscount && (
+            <div className="space-y-2 rounded-2xl border border-slate-200 bg-slate-50 p-3 dark:border-white/10 dark:bg-white/5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-slate-600 dark:text-slate-300">Remise sur le ticket</p>
+                <div className="flex gap-1 rounded-xl bg-white p-0.5 ring-1 ring-slate-200 dark:bg-white/5 dark:ring-white/10">
+                  {(['amount', 'percent'] as const).map((mode) => (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() => changeDiscountMode(mode)}
+                      className={cx(
+                        'rounded-lg px-2.5 py-1 text-[11px] font-bold transition',
+                        discountMode === mode ? 'bg-brand-700 text-white' : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200',
+                      )}
+                    >
+                      {mode === 'amount' ? `Montant (${saleCurrency})` : 'Pourcentage (%)'}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="min-w-[160px] flex-1">
+                  <Input
+                    inputMode="decimal"
+                    value={discountInput}
+                    onChange={(e) => changeTicketDiscount(e.target.value)}
+                    placeholder={discountMode === 'percent' ? 'Ex. 5' : 'Ex. 500'}
+                    aria-label="Remise sur le ticket"
+                    data-enter-ignore
+                  />
+                </div>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  disabled={!discountInput && ticketDiscount === 0}
+                  onClick={() => {
+                    setDiscountInput('')
+                    setApprovalError('')
+                    onTicketDiscountChange(0)
+                  }}
+                >
+                  Effacer
+                </Button>
+              </div>
+              <p className="text-[11px] text-slate-500">
+                {ticketDiscount > 0 ? (
+                  <>
+                    Remise appliquée :{' '}
+                    <span className="font-bold text-emerald-700 dark:text-emerald-300">{money(ticketDiscount)}</span>
+                    {neededPercent > 0 ? ` (${neededPercent.toFixed(2)} % du ticket)` : ''}
+                  </>
+                ) : (
+                  `Saisissez une remise en ${discountMode === 'amount' ? 'montant direct' : 'pourcentage'} : elle est déduite du total à encaisser.`
+                )}
+              </p>
+              {needsApproval && approvalCovers && approval && (
+                <p className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800 dark:bg-emerald-500/15 dark:text-emerald-200">
+                  Accord du gérant acquis ({approval.approver_name}) pour cette remise.
+                </p>
+              )}
+              {needsApproval && !approvalCovers && (
+                <div className="space-y-2 rounded-xl border border-amber-200 bg-amber-50 p-2.5 dark:border-amber-400/30 dark:bg-amber-500/10">
+                  <p className="text-xs font-semibold text-amber-800 dark:text-amber-200">
+                    Remise au-dessus du seuil ({ceiling.toFixed(2)} %) : le code du gérant est requis.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    <div className="w-52">
+                      <Input
+                        type="password"
+                        inputMode="numeric"
+                        autoComplete="off"
+                        maxLength={8}
+                        value={discountPin}
+                        onChange={(e) => setDiscountPin(e.target.value.replace(/\D/g, '').slice(0, 8))}
+                        placeholder="Code du gérant (4 à 8 chiffres)"
+                        data-enter-ignore
+                      />
+                    </div>
+                    <Button
+                      size="sm"
+                      disabled={!online || approvalBusy || discountPin.length < 4}
+                      onClick={() => void askDiscountApproval()}
+                    >
+                      {approvalBusy ? 'Vérification…' : 'Obtenir l’accord'}
+                    </Button>
+                  </div>
+                  {!online && <p className="text-[11px] text-amber-700 dark:text-amber-300">Hors connexion, l’accord du gérant ne peut pas être vérifié.</p>}
+                  {approvalError && <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">{approvalError}</p>}
+                </div>
+              )}
+            </div>
+          )}
+
           {method === 'cash' && (
             <div className="space-y-3 rounded-2xl bg-slate-50 p-4 dark:bg-white/5">
               {currencyOptions.length > 1 && (
@@ -2527,7 +2939,7 @@ function PaymentModal({
                       onChange={(e) => {
                         setPayCurrency(e.target.value)
                         setChangeCurrency(saleCurrency)
-                        setReceived(e.target.value === saleCurrency ? remaining : 0)
+                        setReceived(e.target.value === saleCurrency ? amountInput(remaining) : '0')
                         setLocalError('')
                       }}
                       className="h-10 w-full"
@@ -2565,19 +2977,28 @@ function PaymentModal({
                   {rateLoading
                     ? 'Lecture du taux du jour…'
                     : effectiveRate > 0
-                      ? `Taux du jour : 1 ${payCurrency} = ${effectiveRate.toLocaleString('fr-FR', { maximumFractionDigits: 6 })} ${saleCurrency}${
+                      ? `Taux du jour : 1 ${payCurrency} = ${effectiveRate.toLocaleString('en-US', { maximumFractionDigits: 8 })} ${saleCurrency}${
                           rateEffectiveAt ? ` (du ${rateEffectiveAt})` : ''
                         } · Reste dû ≈ ${money(remaining / effectiveRate, { decimals: 2, symbol: false })} ${payCurrency}`
                       : `Aucun taux du jour ${payCurrency} → ${saleCurrency}. Saisissez-le dans Paramètres → Devises.`}
                 </p>
               )}
-              <Field label={`Montant reçu${cashForeign ? ` (${payCurrency})` : ''}`} required>
+              <Field
+                label={`Montant reçu${cashForeign ? ` (${payCurrency})` : ''}`}
+                required
+                error={
+                  receivedInvalid
+                    ? 'Montant invalide : format Excel, ex. 10000 ou 10,000.00.'
+                    : undefined
+                }
+              >
                 <Input
-                  type="number"
-                  step="any"
-                  min="0"
+                  inputMode="decimal"
                   value={received}
-                  onChange={(e) => setReceived(Number(e.target.value))}
+                  onChange={(e) => {
+                    setReceived(e.target.value)
+                    setLocalError('')
+                  }}
                   className="text-lg font-bold"
                 />
               </Field>
@@ -2585,7 +3006,13 @@ function PaymentModal({
                 {(cashForeign ? [1, 5, 10, 20, 50, 100] : [1000, 5000, 10000, 20000, 50000]).map((v) => (
                   <button
                     key={v}
-                    onClick={() => setReceived((r) => r + v)}
+                    onClick={() =>
+                      setReceived((r) => {
+                        const parsed = parseDecimalInput(r.trim(), 2)
+                        const base = parsed === null ? 0 : Number(parsed)
+                        return amountInput(base + v)
+                      })
+                    }
                     className="rounded-xl bg-white px-3 py-2 text-xs font-bold text-slate-700 ring-1 ring-slate-200 hover:ring-brand-400 dark:bg-white/10 dark:text-slate-200 dark:ring-white/10"
                   >
                     +{money(v, { symbol: false })}
@@ -2594,9 +3021,11 @@ function PaymentModal({
                 <button
                   onClick={() =>
                     setReceived(
-                      cashForeign && effectiveRate > 0
-                        ? Math.ceil((remaining / effectiveRate) * 100) / 100
-                        : remaining,
+                      amountInput(
+                        cashForeign && effectiveRate > 0
+                          ? Math.ceil((remaining / effectiveRate) * 100) / 100
+                          : remaining,
+                      ),
                     )
                   }
                   className="rounded-xl bg-brand-600 px-3 py-2 text-xs font-bold text-white"
@@ -2606,8 +3035,8 @@ function PaymentModal({
               </div>
               <p className="text-sm text-slate-600 dark:text-slate-300">
                 Monnaie à rendre :{' '}
-                <span className="font-extrabold text-emerald-600">{money(change)}</span>
-                {cashForeign && changeCurrency !== saleCurrency && change > 0 && effectiveRate > 0 && (
+                <span className="font-extrabold text-emerald-600">{receivedInvalid ? '—' : money(change)}</span>
+                {cashForeign && changeCurrency !== saleCurrency && change > 0 && effectiveRate > 0 && !receivedInvalid && (
                   <>
                     {' '}
                     soit{' '}
@@ -2722,7 +3151,7 @@ function PaymentModal({
             </Button>
             <p className="text-[11px] text-slate-500">Paiement mixte autorisé — cumulez espèces, Mobile Money et carte.</p>
             <p className="text-[11px] font-semibold text-brand-700 dark:text-brand-200">
-              Touche Entrée : encaisse le reste dû en espèces, puis une seconde Entrée valide la vente.
+              Touche Entrée : encaisse le montant exact restant, valide la vente et imprime directement.
             </p>
           </div>
 
@@ -2943,7 +3372,7 @@ function HoldModal({
                         </span>
                       </p>
                       <p className="text-[11px] text-slate-500">
-                        {plural(b.lines.length, 'ligne')} · {moneyOf(b.total_preview)} · {dateTimeLabel(b.created_at)}
+                        {plural(b.lines.length, 'ligne')} · <Money value={b.total_preview} layout="inline" /> · {dateTimeLabel(b.created_at)}
                         {b.held_by_name ? ` · ${b.held_by_name}` : ''}
                       </p>
                       {missing && (
@@ -3063,7 +3492,13 @@ function ProformaModal({
           <div className="border border-slate-200 bg-slate-50 px-4 py-3 dark:border-white/10 dark:bg-white/5">
             <p className="text-xs font-bold uppercase tracking-wide text-slate-500">Établir un proforma depuis le panier</p>
             <p className="mt-1 text-sm text-slate-700 dark:text-slate-200">
-              {current.count ? `${plural(current.count, 'ligne')} · ${money(current.total)}` : 'Le panier est vide.'}
+              {current.count ? (
+                <>
+                  {plural(current.count, 'ligne')} · <Money value={current.total} layout="inline" />
+                </>
+              ) : (
+                'Le panier est vide.'
+              )}
               {customerName ? ` · ${customerName}` : ' · Client de passage'}
             </p>
             <p className="mt-1 text-[11px] text-slate-500">
@@ -3094,7 +3529,7 @@ function ProformaModal({
                           </span>
                         </p>
                         <p className="text-[11px] text-slate-500">
-                          {plural(entry.lines.length, 'ligne')} · {moneyOf(entry.total)} · {dateTimeLabel(entry.created_at)}
+                          {plural(entry.lines.length, 'ligne')} · <Money value={entry.total} layout="inline" /> · {dateTimeLabel(entry.created_at)}
                           {entry.created_by_name ? ` · ${entry.created_by_name}` : ''}
                         </p>
                       </div>
@@ -3293,14 +3728,34 @@ function DiscountModal({
   onApply: (lines: CartLine[]) => void
   onApproved: (approval: DiscountApproval) => void
 }) {
+  const [mode, setMode] = useState<'amount' | 'percent'>('amount')
   const [draft, setDraft] = useState<Record<number, string>>({})
+  const [globalDraft, setGlobalDraft] = useState('')
   const [pin, setPin] = useState('')
 
-  const rows = lines.map((l) => {
+  const pctText = (discount: number, gross: number) =>
+    gross > 0 ? String(Math.round((discount / gross) * 100 * 100) / 100) : '0'
+
+  const rowStates = lines.map((l) => {
     const gross = l.price * l.quantity
-    const value = num(draft[l.variantId] ?? String(l.discount))
-    return { ...l, discount: Number.isFinite(value) ? Math.max(0, Math.min(gross, value)) : 0 }
+    const raw = draft[l.variantId]
+    const fallback = mode === 'amount' ? String(l.discount) : pctText(l.discount, gross)
+    const text = raw === undefined ? fallback : raw
+    if (text.trim() === '') {
+      return { line: l, gross, discount: 0, text, invalid: false }
+    }
+    const canonical = parseDecimalInput(text.trim(), 2)
+    const value = canonical === null ? Number.NaN : Number(canonical)
+    if (mode === 'amount') {
+      const invalid = canonical === null || value < 0 || value > gross + 1e-9
+      return { line: l, gross, discount: invalid ? l.discount : value, text, invalid }
+    }
+    const invalid = canonical === null || value < 0 || value > 100 + 1e-9
+    const discount = invalid ? l.discount : Math.round(gross * (value / 100) * 100) / 100
+    return { line: l, gross, discount, text, invalid }
   })
+  const hasInvalid = rowStates.some((state) => state.invalid)
+  const rows = rowStates.map(({ line, discount }) => ({ ...line, discount }))
   const ticketGross = rows.reduce((s, l) => s + l.price * l.quantity, 0)
   const ticketDiscount = rows.reduce((s, l) => s + l.discount, 0)
   const worstLine = rows.reduce(
@@ -3334,10 +3789,40 @@ function DiscountModal({
     onApproved(granted)
   })
 
+  function changeMode(next: 'amount' | 'percent') {
+    setMode(next)
+    setDraft({})
+    setGlobalDraft('')
+  }
+
+  function applyGlobalDiscount(raw: string) {
+    setGlobalDraft(raw)
+    const cleaned = raw.trim()
+    if (!cleaned) {
+      setDraft({})
+      return
+    }
+    const canonical = parseDecimalInput(cleaned, 2)
+    if (canonical === null) return
+    const value = Number(canonical)
+    if (!Number.isFinite(value) || value <= 0 || ticketGross <= 0) {
+      setDraft({})
+      return
+    }
+    const target = mode === 'amount' ? Math.min(value, ticketGross) : (ticketGross * Math.min(100, value)) / 100
+    const next: Record<number, string> = {}
+    for (const l of lines) {
+      const gross = l.price * l.quantity
+      const share = ticketGross > 0 ? Math.round(((target * gross) / ticketGross) * 100) / 100 : 0
+      next[l.variantId] = mode === 'amount' ? String(share) : gross > 0 ? pctText(share, gross) : '0'
+    }
+    setDraft(next)
+  }
+
   return (
     <Modal
       open={open}
-      title="Remise par ligne"
+      title="Remise — montant ou pourcentage"
       width="max-w-2xl"
       onClose={onClose}
       footer={
@@ -3345,19 +3830,70 @@ function DiscountModal({
           <Button variant="ghost" onClick={onClose}>
             Annuler
           </Button>
-          <Button onClick={() => onApply(rows)} disabled={!covers} title={covers ? undefined : 'Accord du gérant requis'}>
+          <Button
+            onClick={() => onApply(rows)}
+            disabled={!covers || hasInvalid}
+            title={hasInvalid ? 'Corrigez les remises invalides' : covers ? undefined : 'Accord du gérant requis'}
+          >
             Appliquer
           </Button>
         </>
       }
     >
       <div className="space-y-2.5">
-        <p className="text-xs text-slate-500">
-          Indiquez le montant à retirer sur chaque ligne. La remise est enregistrée avec votre nom, la date et l’heure.
-        </p>
-        {rows.map((l) => {
-          const gross = l.price * l.quantity
-          const net = gross - l.discount
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-200 bg-slate-50 px-3 py-2.5 dark:border-white/10 dark:bg-white/5">
+          <div>
+            <p className="text-xs font-semibold text-slate-700 dark:text-slate-200">Type de remise</p>
+            <p className="text-[11px] text-slate-500">Saisissez un montant direct en {CURRENCY} ou un pourcentage du prix.</p>
+          </div>
+          <div className="flex gap-1 rounded-xl bg-white p-0.5 ring-1 ring-slate-200 dark:bg-white/5 dark:ring-white/10">
+            {(['amount', 'percent'] as const).map((option) => (
+              <button
+                key={option}
+                type="button"
+                onClick={() => changeMode(option)}
+                className={cx(
+                  'rounded-lg px-3 py-1.5 text-xs font-bold transition',
+                  mode === option ? 'bg-brand-700 text-white' : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200',
+                )}
+              >
+                {option === 'amount' ? `Montant (${CURRENCY})` : 'Pourcentage (%)'}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="rounded-2xl border border-slate-200 px-3 py-2.5 dark:border-white/10">
+          <div className="flex flex-wrap items-end gap-3">
+            <label className="min-w-0 flex-1">
+              <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                Remise globale sur le ticket ({mode === 'amount' ? CURRENCY : '%'})
+              </span>
+              <Input
+                inputMode="decimal"
+                value={globalDraft}
+                onChange={(e) => applyGlobalDiscount(e.target.value)}
+                placeholder={mode === 'amount' ? `Ex. 500 ${CURRENCY}` : 'Ex. 5'}
+              />
+            </label>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setGlobalDraft('')
+                setDraft({})
+              }}
+            >
+              Effacer
+            </Button>
+          </div>
+          <p className="mt-1 text-[11px] text-slate-500">
+            Répartit la remise sur les lignes au prorata, ou ajustez chaque ligne ci-dessous.
+          </p>
+        </div>
+
+        {rowStates.map(({ line: l, gross, discount, text, invalid }) => {
+          const net = gross - discount
           return (
             <div key={l.variantId} className="rounded-2xl border border-slate-200 px-3 py-2.5 dark:border-white/10">
               <div className="flex items-center justify-between gap-4">
@@ -3370,25 +3906,35 @@ function DiscountModal({
                 </div>
                 <label className="shrink-0">
                   <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-slate-400">
-                    Remise ({CURRENCY})
+                    Remise ({mode === 'amount' ? CURRENCY : '%'})
                   </span>
                   <div className="w-32">
                     <Input
-                      type="number"
-                      min={0}
-                      max={gross}
-                      step={50}
-                      value={draft[l.variantId] ?? String(l.discount)}
-                      onChange={(e) => setDraft((prev) => ({ ...prev, [l.variantId]: e.target.value }))}
+                      inputMode="decimal"
+                      value={text}
+                      onChange={(e) => {
+                        setGlobalDraft('')
+                        setDraft((prev) => ({ ...prev, [l.variantId]: e.target.value }))
+                      }}
                       className="text-right"
                     />
                   </div>
                 </label>
               </div>
-              {l.discount > 0 && (
+              {invalid && (
+                <p className="mt-2 text-xs font-semibold text-rose-600 dark:text-rose-400">
+                  {mode === 'amount'
+                    ? `Remise invalide : montant entre 0 et ${money(gross)} (format Excel, ex. 500 ou 1,250.50).`
+                    : 'Pourcentage invalide : valeur entre 0 et 100 (ex. 5 ou 12.5).'}
+                </p>
+              )}
+              {discount > 0 && (
                 <p className="mt-2 border-t border-dashed border-slate-200 pt-2 text-xs dark:border-white/10">
                   <span className="text-slate-500">Le client paie </span>
                   <span className="font-bold tabular-nums text-emerald-700 dark:text-emerald-300">{money(net)}</span>
+                  <span className="ml-2 text-slate-500">
+                    (remise {money(discount)} soit {gross > 0 ? `${((discount / gross) * 100).toFixed(2)} %` : '0 %'})
+                  </span>
                 </p>
               )}
             </div>
@@ -3403,7 +3949,7 @@ function DiscountModal({
           </span>
         </div>
         <p className="text-[11px] text-slate-500">
-          Sans l’accord du gérant, vous pouvez retirer jusqu’à {ceiling.toFixed(2)} % sur une ligne.
+          Sans l’accord du gérant, vous pouvez retirer jusqu’à {ceiling.toFixed(2)} % sur une ligne ou le ticket.
         </p>
 
         {needsApproval &&
@@ -3524,7 +4070,10 @@ function TicketModal({ sale, onClose }: { sale: Sale; onClose: () => void }) {
     setThermalNotice('')
     const outcome = await printEscPos(ticket.escpos_base64, sale.number)
     setThermalBusy(false)
-    if (outcome.kind === 'printed') setThermalNotice('Ticket envoyé à l’imprimante thermique.')
+    if (outcome.kind === 'printed')
+      setThermalNotice(
+        'Ticket envoyé à l’imprimante thermique. Les prochaines ventes s’imprimeront automatiquement après validation.',
+      )
     else if (outcome.kind === 'downloaded')
       setThermalNotice(`Imprimante non accessible : fichier ESC/POS enregistré (${outcome.fileName}).`)
   }

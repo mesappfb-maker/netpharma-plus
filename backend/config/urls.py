@@ -12,6 +12,7 @@ from django.urls import include, path, re_path
 from django.views.static import serve
 from drf_spectacular.views import SpectacularAPIView, SpectacularSwaggerView
 
+from core import media as core_media
 from core import webapp
 from core.views import HealthView
 
@@ -41,8 +42,7 @@ urlpatterns = [
     # /media/ à Django. `serve` refuse toute évasion hors du dossier racine.
     re_path(
         rf"^{re.escape(settings.MEDIA_URL.strip('/'))}/(?P<path>.*)$",
-        serve,
-        {"document_root": settings.MEDIA_ROOT},
+        core_media.serve_media,
         name="media",
     ),
 ]

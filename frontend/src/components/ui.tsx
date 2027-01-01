@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { restartCaisseServer } from '../lib/restartCaisse'
 
 export function cx(...parts: (string | false | null | undefined)[]) {
@@ -131,14 +131,17 @@ export function Field({
   error,
   required,
   children,
+  below,
 }: {
   label: string
   hint?: string
   error?: string
   required?: boolean
   children: ReactNode
+  /** Contenu libre sous le champ, hors du <label> (évite qu'un bouton ou une 2e case ne devienne label du champ). */
+  below?: ReactNode
 }) {
-  return (
+  const controlLabel = (
     <label className="block">
       <span className="mb-1.5 flex items-center gap-1 text-xs font-semibold text-slate-600 dark:text-slate-300">
         {label}
@@ -151,6 +154,13 @@ export function Field({
         <span className="mt-1 block text-xs text-slate-400">{hint}</span>
       ) : null}
     </label>
+  )
+  if (!below) return controlLabel
+  return (
+    <div>
+      {controlLabel}
+      {below}
+    </div>
   )
 }
 
@@ -473,16 +483,25 @@ export function Modal({
   footer?: ReactNode
   width?: string
 }) {
+  const rootRef = useRef<HTMLDivElement>(null)
+
   useEffect(() => {
     if (!open) return
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return
+      // Quand une fenêtre d'alerte s'ouvre par-dessus un formulaire, seule la plus haute répond à Échap.
+      const openDialogs = document.querySelectorAll('[data-modal-root="true"]')
+      const last = openDialogs[openDialogs.length - 1]
+      if (last !== undefined && rootRef.current !== null && last !== rootRef.current) return
+      onClose()
+    }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [open, onClose])
 
   if (!open) return null
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center p-4">
+    <div ref={rootRef} data-modal-root="true" className="fixed inset-0 z-50 grid place-items-center p-4">
       <div className="absolute inset-0 bg-slate-900/60" onClick={onClose} />
       <div
         data-enter-scope
@@ -631,4 +650,7 @@ export const icons = {
   phone: 'M7 2h10a1 1 0 0 1 1 1v18a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1Zm3 17h4',
   image: 'M4 5h16v14H4V5Zm0 9 4-4 5 5m2-2 2-2 3 3M9 9h.01',
   lock: 'M6 11h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1Zm2 0V7a4 4 0 0 1 8 0v4',
+  eye: 'M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Zm10 3a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z',
+  eyeOff: 'M3 3l18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.2A10.4 10.4 0 0 1 12 5c6.4 0 10 7 10 7a16.5 16.5 0 0 1-3.1 4.1M6.2 6.2A16.4 16.4 0 0 0 2 12s3.6 7 10 7a10.7 10.7 0 0 0 4.1-.8',
+  copy: 'M9 9h10v12H9V9Zm-4 7H4V3h12v2',
 }

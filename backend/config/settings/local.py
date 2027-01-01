@@ -17,8 +17,11 @@ EDITION = "local"
 # Le poste du client n'ouvre son API qu'à un client portant un jeton de licence valide.
 # Le verrou n'est désactivable que sur un poste de développement explicite : une variable
 # d'environnement posée par un attaquant local ne doit pas ouvrir l'API.
+# NB 1.1.3.1 : les clés signées Ed25519 restent en préparation pour 1.1.4 ; cette version
+# intermédiaire conserve le fonctionnement de licence de 1.1.3 pour ne pas bloquer le poste.
 _DEV_MODE = env.bool("NETPHARMA_DEV", default=False)
 LICENSE_GATE_ENABLED = env.bool("LICENSE_GATE_ENABLED", default=True) if _DEV_MODE else True
+LICENSE_SIGNED_ONLY = env.bool("LICENSE_SIGNED_ONLY", default=False) if _DEV_MODE else False
 
 DEBUG = False
 # Le poste écoute sur le réseau local : les caisses l'adressent en IP, pas en nom. On énumère
@@ -71,7 +74,9 @@ STORAGES = {
     "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
     "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"},
 }
-WHITENOISE_ROOT = DATA_DIR / "media"
+# Ne jamais exposer DATA_DIR/media comme racine WhiteNoise : cela servait /logos/... et
+# /depenses/... directement à la racine, hors du contrôle de licence et hors /media/. Les
+# médias publics passent par la route /media/ protégée ; les pièces privées par l'API.
 
 MIDDLEWARE = [  # noqa: F811
     *MIDDLEWARE[:2],

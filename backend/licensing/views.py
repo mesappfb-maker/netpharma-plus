@@ -136,6 +136,19 @@ class LicenseAdminView(APIView):
         return Response({"results": LicenseSerializer(licenses, many=True).data})
 
     def post(self, request):
+        from django.conf import settings as django_settings
+
+        if getattr(django_settings, "LICENSE_SIGNED_ONLY", False):
+            return Response(
+                {
+                    "error": {
+                        "code": "license_issuer_only",
+                        "message": "L'émission des clés de licence est réservée à l'éditeur.",
+                        "details": [],
+                    }
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
         serializer = LicenseCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data

@@ -27,7 +27,13 @@ import { ApiError } from '../api/client'
 import { products, purchases } from '../api/resources'
 import type { BranchBrief, ProductVariant, PurchaseOrder, PurchaseOrderDocument as OrderDocument, Supplier } from '../api/types'
 import { useAsync, useMutation } from '../api/useAsync'
-import { dateLabel, money, moneyOf, num, personLabel, qtyOf } from '../lib/format'
+import { dateLabel, num, parseDecimalInput, parseFcInput, personLabel, qtyOf } from '../lib/format'
+import { useDisplayCurrency } from '../lib/displayCurrency'
+import { Money } from '../components/Money'
+import { UsdPriceHelper } from '../components/UsdPriceHelper'
+import { PriceWarningModal } from '../components/PriceWarningModal'
+import { findPriceAnomalies, parseCdfInput } from '../lib/currencyDisplay'
+import type { PriceAnomaly } from '../lib/currencyDisplay'
 import { mediaUrl } from '../lib/media'
 
 type Tab = 'fournisseurs' | 'commandes'
@@ -47,7 +53,7 @@ type SupplierDraft = {
   payment_terms: string
 }
 
-type LineDraft = { variant: number; sku: string; name: string; image: string; quantity: string; unit_cost: string }
+type LineDraft = { variant: number; sku: string; name: string; image: string; quantity: string; unit_cost: string; catalog_cost: number }
 
 /** purchase.manage autorise l’écriture ; la LECTURE de /purchase-orders/ exige « report.view » (backend/purchases/views.py). */
 const ORDER_STATUSES: { value: string; label: string; tone: Tone }[] = [
@@ -82,6 +88,15 @@ const PHONE_PATTERN = /^\+?[0-9 ()\-.]{6,20}$/
 const isoToday = () => new Date().toISOString().slice(0, 10)
 
 const remainingOf = (line: OrderLineRow) => num(line.quantity) - num(line.received_quantity)
+
+export function orderProductsSummary(lines: OrderLineRow[]) {
+  const shown = lines.slice(0, 3)
+  return {
+    shown,
+    moreCount: Math.max(0, lines.length - shown.length),
+    tooltip: lines.map((line) => `${line.product_name || line.variant_sku} × ${qtyOf(line.quantity)}`).join('\n'),
+  }
+}
 
 const variantLabel = (variant: ProductVariant) => `${variant.sku} · ${variant.product_name} · ${variant.name}`
 
@@ -139,8 +154,10 @@ function validateDraft(draft: SupplierDraft): string {
 
 export default function Purchasing() {
   const { user, branch, can, net, pendingSync } = useApp()
+  const { mainText } = useDisplayCurrency()
   const maySuppliers = can('supplier.manage')
   const mayPurchase = can('purchase.manage')
+  const canCost = can('product.cost')
   // La réception écrit dans le stock : réservée à l'admin, comme les ajustements de stock.
   const mayReceive = can('stock.adjust')
   const mayReadOrders = can('report.view')
@@ -313,20 +330,38 @@ export default function Purchasing() {
     {
       key: 'reference',
       label: 'Bon de commande',
-      cell: (order) => (
-        <div>
-          <p className="font-mono text-xs font-bold text-slate-800 dark:text-slate-100">{order.reference}</p>
-          <p className="text-[11px] text-slate-500">
-            {order.order_date ? dateLabel(order.order_date) : '—'} · {order.lines.length} ligne{order.lines.length > 1 ? 's' : ''}
-          </p>
-          <p className="text-[11px] text-slate-400">
-            {order.supplier_invoice_number === ''
-              ? 'sans n° de facture'
-              : `facture ${order.supplier_invoice_number}${order.invoice_date ? ` du ${dateLabel(order.invoice_date)}` : ''}`}
-            {order.created_by_name ? ` · saisi par ${personLabel(order.created_by_name, order.created_by_role_slugs ?? [])}` : ''}
-          </p>
-        </div>
-      ),
+      cell: (order) => {
+        const summary = orderProductsSummary(order.lines)
+        return (
+          <div>
+            <p className="font-mono text-xs font-bold text-slate-800 dark:text-slate-100">{order.reference}</p>
+            {summary.shown.length > 0 && (
+              <div className="mt-1 space-y-0.5" title={summary.tooltip}>
+                {summary.shown.map((line) => (
+                  <p key={line.id} className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                    {line.product_name || line.variant_sku}
+                    <span className="ml-1 font-normal text-slate-500">× {qtyOf(line.quantity)}</span>
+                  </p>
+                ))}
+                {summary.moreCount > 0 && (
+                  <p className="text-[11px] font-medium text-brand-700 dark:text-brand-300">
+                    + {summary.moreCount} autre{summary.moreCount > 1 ? 's' : ''} produit{summary.moreCount > 1 ? 's' : ''}
+                  </p>
+                )}
+              </div>
+            )}
+            <p className="text-[11px] text-slate-500">
+              {order.order_date ? dateLabel(order.order_date) : '—'} · {order.lines.length} ligne{order.lines.length > 1 ? 's' : ''}
+            </p>
+            <p className="text-[11px] text-slate-400">
+              {order.supplier_invoice_number === ''
+                ? 'sans n° de facture'
+                : `facture ${order.supplier_invoice_number}${order.invoice_date ? ` du ${dateLabel(order.invoice_date)}` : ''}`}
+              {order.created_by_name ? ` · saisi par ${personLabel(order.created_by_name, order.created_by_role_slugs ?? [])}` : ''}
+            </p>
+          </div>
+        )
+      },
     },
     {
       key: 'supplier',
@@ -370,8 +405,12 @@ export default function Purchasing() {
         )
       },
     },
-    { key: 'subtotal', label: 'Sous-total', align: 'right', cell: (order) => <span className="text-xs">{moneyOf(order.subtotal)}</span> },
-    { key: 'total', label: 'Total TTC', align: 'right', cell: (order) => <span className="font-semibold">{moneyOf(order.total)}</span> },
+    ...(canCost
+      ? [
+          { key: 'subtotal', label: 'Sous-total', align: 'right' as const, cell: (order: PurchaseOrder) => <Money value={order.subtotal} className="text-xs" /> },
+          { key: 'total', label: 'Total TTC', align: 'right' as const, cell: (order: PurchaseOrder) => <Money value={order.total} className="font-semibold" /> },
+        ]
+      : []),
     {
       key: 'actions',
       label: 'Actions',
@@ -467,12 +506,14 @@ export default function Purchasing() {
               icon={<Icon path={icons.box} className="h-5 w-5" />}
               value={ordersView.loading ? '…' : pendingOrders.length}
             />
-            <Stat
-              label="Montant commandé en attente"
-              tone="violet"
-              icon={<Icon path={icons.cash} className="h-5 w-5" />}
-              value={ordersView.loading ? '…' : money(pendingAmount)}
-            />
+            {canCost && (
+              <Stat
+                label="Montant commandé en attente"
+                tone="violet"
+                icon={<Icon path={icons.cash} className="h-5 w-5" />}
+                value={ordersView.loading ? '…' : <Money value={pendingAmount} />}
+              />
+            )}
             <Stat
               label="Unités restées"
               tone="green"
@@ -529,7 +570,7 @@ export default function Purchasing() {
           >
             Recharger
           </Button>
-          {tab === 'commandes' && mayPurchase && branch !== null && (
+          {tab === 'commandes' && mayPurchase && canCost && branch !== null && (
             <Button size="sm" icon={<Icon path={icons.plus} className="h-4 w-4" />} onClick={() => setCreateOpen(true)}>
               Nouveau bon
             </Button>
@@ -727,6 +768,7 @@ export default function Purchasing() {
         <ReceiveModal
           order={receiveTarget}
           mayReceive={mayReceive}
+          showCost={canCost}
           onClose={() => setReceiveTarget(null)}
           onDone={() => {
             setReceiveTarget(null)
@@ -735,7 +777,7 @@ export default function Purchasing() {
         />
       )}
 
-      {createOpen && branch !== null && (
+      {createOpen && branch !== null && canCost && (
         <CreateOrderModal
           sources={user?.branches ?? [branch]}
           activeBranch={branch}
@@ -781,7 +823,7 @@ export default function Purchasing() {
         message={
           cancelTarget === null
             ? ''
-            : `Annuler ${cancelTarget.reference} (${cancelTarget.supplier_name}, ${moneyOf(cancelTarget.total)}) ? Le bon passe au statut « annulée » et l’opération est inscrite au journal d’audit : rien n’est supprimé, les lignes restent consultables. Les quantités déjà réceptionnées sur ce bon ne sont pas retournées en stock.`
+            : `Annuler ${cancelTarget.reference} (${cancelTarget.supplier_name}${canCost && cancelTarget.total !== null ? `, ${mainText(cancelTarget.total)}` : ''}) ? Le bon passe au statut « annulée » et l’opération est inscrite au journal d’audit : rien n’est supprimé, les lignes restent consultables. Les quantités déjà réceptionnées sur ce bon ne sont pas retournées en stock.`
         }
         onCancel={() => {
           setCancelTarget(null)
@@ -913,11 +955,13 @@ function SupplierModal({
 function ReceiveModal({
   order,
   mayReceive,
+  showCost,
   onClose,
   onDone,
 }: {
   order: PurchaseOrder
   mayReceive: boolean
+  showCost: boolean
   onClose: () => void
   onDone: () => void
 }) {
@@ -932,7 +976,11 @@ function ReceiveModal({
   const [result, setResult] = useState<{ reference: string; status: string } | null>(null)
 
   const receivable = RECEIVABLE_STATUSES.includes(order.status)
-  const totalUnits = order.lines.reduce((sum, line) => sum + num(quantities[line.id] ?? '0'), 0)
+  const parsedQuantity = (lineId: number) => parseDecimalInput((quantities[lineId] ?? '0').trim(), 3)
+  const totalUnits = order.lines.reduce((sum, line) => {
+    const parsed = parsedQuantity(line.id)
+    return sum + (parsed === null ? Number.NaN : Number(parsed))
+  }, 0)
 
   const receive = useMutation(async (input: { note: string }) => {
     // Écart API : resources.ts type les lignes de réception en { variant, quantity } alors que
@@ -940,7 +988,7 @@ function ReceiveModal({
     // On envoie les deux clés : le serveur lit « line » et ignore « variant », ce qui rend la réception partielle possible.
     const rows = order.lines.map((line) => ({
       line: line.id,
-      quantity: String(Math.max(num(quantities[line.id] ?? '0'), 0)),
+      quantity: parsedQuantity(line.id) ?? '0',
     }))
     try {
       const updated = await purchases.receive(order.id, { lines: rows, note: input.note })
@@ -957,13 +1005,23 @@ function ReceiveModal({
       setLocalError(`Statut ${order.status_label} : aucune réception possible sur ce bon.`)
       return
     }
+    const parsedRows = order.lines.map((line) => ({ line, canonical: parsedQuantity(line.id) }))
+    const invalid = parsedRows.find((row) => row.canonical === null || Number(row.canonical) < 0)
+    if (invalid) {
+      setLocalError(
+        `${invalid.line.variant_sku} : quantité invalide (format Excel, 3 décimales max, ex. 2 ou 0.500).`,
+      )
+      return
+    }
     if (!(totalUnits > 0)) {
       setLocalError('Saisissez au moins une quantité reçue : une réception vide est rejetée.')
       return
     }
-    const overflow = order.lines.find((line) => num(quantities[line.id] ?? '0') > remainingOf(line))
+    const overflow = parsedRows.find((row) => Number(row.canonical) > remainingOf(row.line))
     if (overflow) {
-      setLocalError(`${overflow.variant_sku} : quantité demandée ${qtyOf(quantities[overflow.id] ?? '0')} pour ${qtyOf(remainingOf(overflow))} au maximum.`)
+      setLocalError(
+        `${overflow.line.variant_sku} : quantité demandée ${qtyOf(Number(overflow.canonical))} pour ${qtyOf(remainingOf(overflow.line))} au maximum.`,
+      )
       return
     }
     setLocalError('')
@@ -1057,16 +1115,20 @@ function ReceiveModal({
                             setLocalError('')
                           }}
                         />
-                        <span className="w-24 text-right text-[11px] text-slate-500">{moneyOf(line.unit_cost)} / u</span>
+                        {showCost && (
+                          <div className="text-right text-[11px] text-slate-500"><Money value={line.unit_cost} /></div>
+                        )}
                       </li>
                     )
                   })}
                 </ul>
               )}
-              <p className="mt-3 text-[11px] leading-relaxed text-slate-500">
-                Totaux du bon : sous-total {moneyOf(order.subtotal)}, TVA {moneyOf(order.tax_total)}, total {moneyOf(order.total)} —
-                la réception ne modifie pas ces montants, seul le stock et le statut bougent.
-              </p>
+              {showCost && (
+                <p className="mt-3 text-[11px] leading-relaxed text-slate-500">
+                  Totaux du bon : sous-total <Money value={order.subtotal} layout="inline" />, TVA <Money value={order.tax_total} layout="inline" />, total <Money value={order.total} layout="inline" /> —
+                  la réception ne modifie pas ces montants, seul le stock et le statut bougent.
+                </p>
+              )}
             </div>
 
             <Field label="Note de réception" error={undefined} hint="255 caractères maximum, conservée avec la réception.">
@@ -1124,6 +1186,9 @@ function CreateOrderModal({
   const [lines, setLines] = useState<LineDraft[]>([])
   const [localError, setLocalError] = useState('')
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
+  const [priceWarnings, setPriceWarnings] = useState<PriceAnomaly[] | null>(null)
+  const [pendingBody, setPendingBody] = useState<OrderInput | null>(null)
+  const [warningVariant, setWarningVariant] = useState<number | null>(null)
 
   useEffect(() => {
     const timer = setTimeout(() => setVariantSearch(variantQuery.trim()), 350)
@@ -1159,13 +1224,14 @@ function CreateOrderModal({
       setLocalError('Sélectionnez une variante de l’entreprise de la branche destination.')
       return
     }
-    const count = num(quantity)
-    if (quantity.trim() === '' || !(count > 0)) {
-      setLocalError('Quantité strictement positive requise (minimum 0,001).')
+    const quantityCanonical = parseDecimalInput(quantity.trim(), 3)
+    if (quantityCanonical === null || !(Number(quantityCanonical) > 0)) {
+      setLocalError('Quantité strictement positive requise (minimum 0.001, 3 décimales max).')
       return
     }
-    if (cost.trim() === '' || num(cost) < 0) {
-      setLocalError('Coût unitaire requis : 0 est accepté, le négatif est refusé.')
+    const costCanonical = cost.trim() === '' ? null : parseFcInput(cost)
+    if (costCanonical === null) {
+      setLocalError('Coût unitaire invalide : saisissez un montant en francs (ex. 13,800 ou 13800). 0 est accepté, le négatif est refusé.')
       return
     }
     if (lines.some((item) => item.variant === chosen.id)) {
@@ -1180,8 +1246,9 @@ function CreateOrderModal({
         sku: chosen.sku,
         name: `${chosen.product_name} · ${chosen.name}`,
         image: chosen.image_urls[0] ?? '',
-        quantity: quantity.trim(),
-        unit_cost: String(num(cost)),
+        quantity: quantityCanonical,
+        unit_cost: costCanonical,
+        catalog_cost: num(chosen.cost),
       },
     ])
     setVariantId('')
@@ -1203,21 +1270,54 @@ function CreateOrderModal({
       setLocalError('Au moins une ligne est requise.')
       return
     }
+    const preparedLines = lines.map((item) => ({
+      item,
+      quantity: parseDecimalInput(item.quantity.trim(), 3),
+      unitCost: parseFcInput(item.unit_cost),
+    }))
+    const badLine = preparedLines.find(
+      (entry) => entry.unitCost === null || entry.quantity === null || !(Number(entry.quantity) > 0),
+    )
+    if (badLine) {
+      setLocalError(`Ligne ${badLine.item.sku} invalide : vérifiez la quantité (3 décimales max) et le coût unitaire (ex. 13,800).`)
+      return
+    }
     setLocalError('')
-    void create
-      .run({
-        branch: destination.id,
-        supplier: supplier.id,
-        ...(expected === '' ? {} : { expected_date: expected }),
-        supplier_invoice_number: invoiceNumber.trim(),
-        invoice_date: invoiceDate || undefined,
-        notes: notes.trim(),
-        lines: lines.map((item) => ({ variant: item.variant, quantity: item.quantity, unit_cost: item.unit_cost })),
-      })
-      .then((ok) => ok && onCreated())
+    const body: OrderInput = {
+      branch: destination.id,
+      supplier: supplier.id,
+      ...(expected === '' ? {} : { expected_date: expected }),
+      supplier_invoice_number: invoiceNumber.trim(),
+      invoice_date: invoiceDate || undefined,
+      notes: notes.trim(),
+      lines: preparedLines.map(({ item, quantity, unitCost }) => ({
+        variant: item.variant,
+        quantity: quantity ?? '0',
+        unit_cost: unitCost ?? '0',
+      })),
+    }
+    const anomalies = findPriceAnomalies(
+      lines.map((item) => ({
+        key: `${item.variant}-cost`,
+        lineName: item.name,
+        fieldLabel: 'Coût unitaire',
+        valueCdf: parseCdfInput(item.unit_cost) ?? 0,
+        referenceCdf: item.catalog_cost,
+      })),
+    )
+    if (anomalies.length > 0) {
+      setPendingBody(body)
+      const firstKey = anomalies[0].key
+      setWarningVariant(lines.find((item) => `${item.variant}-cost` === firstKey)?.variant ?? null)
+      setPriceWarnings(anomalies)
+      return
+    }
+    setPendingBody(null)
+    void create.run(body).then((ok) => ok && onCreated())
   }
 
   return (
+    <>
     <Modal
       open
       title="Nouveau bon de commande"
@@ -1316,8 +1416,17 @@ function CreateOrderModal({
                 <div className="w-24">
                   <Input value={quantity} onChange={(e) => setQuantity(e.target.value)} inputMode="decimal" placeholder="Qté" />
                 </div>
-                <div className="w-28">
-                  <Input value={cost} onChange={(e) => setCost(e.target.value)} inputMode="decimal" placeholder="Coût u." />
+                <div className="w-44">
+                  <Input value={cost} onChange={(e) => setCost(e.target.value)} inputMode="decimal" placeholder="Coût u. (FC)" aria-label="Coût unitaire du bon" />
+                  <UsdPriceHelper
+                    valueCdf={cost}
+                    fieldLabel="Coût unitaire du bon"
+                    usdAriaLabel="Zone dollars : coût du bon"
+                    onApplyCdf={(v) => {
+                      setCost(v)
+                      setLocalError('')
+                    }}
+                  />
                 </div>
                 <Button variant="secondary" onClick={addLine} icon={<Icon path={icons.plus} className="h-4 w-4" />}>
                   Ajouter
@@ -1327,7 +1436,7 @@ function CreateOrderModal({
                 <div className="mt-2 flex items-center gap-2 rounded-xl bg-slate-50 px-2 py-1.5 text-[11px] text-slate-600 dark:bg-white/5 dark:text-slate-300">
                   <Thumb url={chosenVariant.image_urls[0] ?? ''} label={chosenVariant.product_name} size="sm" />
                   <span className="min-w-0 flex-1 truncate">{variantLabel(chosenVariant)}</span>
-                  <span className="tabular-nums text-slate-500">coût catalogue {moneyOf(chosenVariant.cost)}</span>
+                  <span className="tabular-nums text-slate-500">coût catalogue <Money value={chosenVariant.cost} layout="inline" /></span>
                 </div>
               )}
               {variantsView.error && <p className="mt-2 text-xs font-semibold text-rose-600">{variantsView.error}</p>}
@@ -1349,13 +1458,16 @@ function CreateOrderModal({
                     <Input
                       value={item.quantity}
                       inputMode="decimal"
+                      aria-label={`Quantité pour ${item.name}`}
                       onChange={(e) => setLines((prev) => prev.map((row) => (row.variant === item.variant ? { ...row, quantity: e.target.value } : row)))}
                     />
                   </div>
-                  <div className="w-28">
+                  <div className="w-32">
                     <Input
+                      id={`po-cost-${item.variant}`}
                       value={item.unit_cost}
                       inputMode="decimal"
+                      aria-label={`Coût unitaire pour ${item.name}`}
                       onChange={(e) => setLines((prev) => prev.map((row) => (row.variant === item.variant ? { ...row, unit_cost: e.target.value } : row)))}
                     />
                   </div>
@@ -1386,5 +1498,27 @@ function CreateOrderModal({
         )}
       </div>
     </Modal>
+    <PriceWarningModal
+      anomalies={priceWarnings}
+      pending={create.pending}
+      onFix={() => {
+        setPriceWarnings(null)
+        setPendingBody(null)
+        if (warningVariant !== null) {
+          const id = warningVariant
+          window.setTimeout(() => {
+            document.getElementById(`po-cost-${id}`)?.focus()
+          }, 0)
+        }
+      }}
+      onConfirm={() => {
+        const body = pendingBody
+        setPriceWarnings(null)
+        setPendingBody(null)
+        if (body === null) return
+        void create.run(body).then((ok) => ok && onCreated())
+      }}
+    />
+    </>
   )
 }

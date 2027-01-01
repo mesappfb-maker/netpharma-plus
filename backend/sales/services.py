@@ -430,12 +430,15 @@ def _find_approver(branch, pin):
 
     Le caissier n'a pas la liste des comptes : il tape le code, le serveur retrouve qui
     l'a saisi parmi les comptes actifs de la branche ayant le droit d'approuver une remise.
-    Un compte verrouillé ou sans PIN est simplement ignoré : le message d'erreur reste le même.
+    Un code erroné ne doit verrouiller aucun compte (sinon un caissier bloquerait tous les
+    gérants en tapant cinq fois à côté) : le débit est borné par le throttle de la vue.
     """
     if not (pin or "").isdigit():
         return None
     from django.contrib.auth import get_user_model
+    from django.contrib.auth.hashers import check_password
 
+    now = timezone.now()
     candidates = (
         get_user_model()
         .objects.filter(is_active=True)
@@ -446,7 +449,15 @@ def _find_approver(branch, pin):
     for user in candidates:
         if not has_permission_code(user, pc.DISCOUNT_APPROVE):
             continue
-        if user.check_pin(pin):
+        if user.pin_locked_until and user.pin_locked_until > now:
+            continue
+        if check_password(pin, user.pin_hash):
+            # Un PIN correct remet le compteur d'échecs du compte à zéro comme une connexion PIN.
+            if user.failed_pin_attempts or user.pin_lockouts or user.pin_locked_until:
+                user.failed_pin_attempts = 0
+                user.pin_lockouts = 0
+                user.pin_locked_until = None
+                user.save(update_fields=["failed_pin_attempts", "pin_lockouts", "pin_locked_until"])
             return user
     return None
 
@@ -858,14 +869,17 @@ def variant_currency(variants, branch):
 
 
 def allow_negative_for(variant, user):
-    """A category may allow negative stock, otherwise a dedicated permission is needed."""
+    """Une vente ne doit jamais faire passer un stock suivi sous zéro.
+
+    Seuls les services et produits sans suivi de stock échappent au contrôle ; ni la permission
+    ``stock.allow_negative`` ni l'option de catégorie ne permettent de vendre une quantité
+    supérieure au stock réellement disponible.
+    """
     if variant.product_id is None:
         return False
     if variant.product.type == Product.Type.SERVICE or not variant.product.track_stock:
         return True
-    if variant.product.category_id and variant.product.category.allow_negative_stock:
-        return True
-    return has_permission_code(user, "stock.allow_negative")
+    return False
 
 
 def _available_lots(branch, variant):

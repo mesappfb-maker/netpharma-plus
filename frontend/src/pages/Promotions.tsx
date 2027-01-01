@@ -3,7 +3,7 @@
  * seul à l'encaissement. La caisse n'envoie jamais de montant de promotion et ne peut pas en
  * inventer : elle affiche seulement une estimation lue sur `/promotions/active/`.
  */
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import {
   Badge,
   Button,
@@ -26,7 +26,8 @@ import { apiFailure } from '../api/client'
 import { products, promotions } from '../api/resources'
 import type { Promotion, PromotionInput, PromotionKind, PromotionScope } from '../api/types'
 import { useAsync, useMutation } from '../api/useAsync'
-import { dateTimeLabel, moneyOf } from '../lib/format'
+import { dateTimeLabel, parseDecimalInput } from '../lib/format'
+import { Money } from '../components/Money'
 
 const KIND_OPTIONS: { value: PromotionKind; label: string }[] = [
   { value: 'percent', label: 'Pourcentage (%)' },
@@ -63,9 +64,13 @@ function targetLabel(p: Promotion): string {
   return ''
 }
 
-function advantageLabel(p: Promotion): string {
+function advantageLabel(p: Promotion): ReactNode {
   if (p.kind === 'percent') return `−${Number(p.value)} %`
-  return p.scope === 'all' ? `−${moneyOf(p.value)} sur le panier` : `−${moneyOf(p.value)} par unité`
+  return (
+    <>
+      −<Money value={p.value} layout="inline" /> {p.scope === 'all' ? 'sur le panier' : 'par unité'}
+    </>
+  )
 }
 
 type WindowState = 'running' | 'scheduled' | 'expired'
@@ -167,7 +172,9 @@ export default function Promotions() {
         <div>
           <p className="font-semibold text-slate-800 dark:text-slate-100">{advantageLabel(p)}</p>
           {Number(p.min_purchase) > 0 && (
-            <p className="mt-0.5 text-[11px] text-slate-500">Dès {moneyOf(p.min_purchase)} d’achat</p>
+            <p className="mt-0.5 text-[11px] text-slate-500">
+              Dès <Money value={p.min_purchase} layout="inline" /> d’achat
+            </p>
           )}
         </div>
       ),
@@ -345,10 +352,13 @@ function PromotionFormModal({
     [productsView.data],
   )
 
-  const parsedValue = Number(value.trim().replace(',', '.'))
-  const parsedMin = Number((minPurchase.trim() || '0').replace(',', '.'))
-  const valueOk = Number.isFinite(parsedValue) && parsedValue > 0 && (kind !== 'percent' || parsedValue <= 100)
-  const minOk = Number.isFinite(parsedMin) && parsedMin >= 0
+  const valueCanonical = parseDecimalInput(value.trim(), 2)
+  const valueNumber = valueCanonical === null ? Number.NaN : Number(valueCanonical)
+  const minCanonical = parseDecimalInput(minPurchase.trim() || '0', 2)
+  const minNumber = minCanonical === null ? Number.NaN : Number(minCanonical)
+  const valueOk =
+    valueCanonical !== null && Number.isFinite(valueNumber) && valueNumber > 0 && (kind !== 'percent' || valueNumber <= 100)
+  const minOk = minCanonical !== null && Number.isFinite(minNumber) && minNumber >= 0
   const targetOk =
     scope === 'all' ||
     (scope === 'category' && category !== '') ||
@@ -362,12 +372,12 @@ function PromotionFormModal({
       name: name.trim(),
       code: code.trim(),
       kind,
-      value: value.trim().replace(',', '.'),
+      value: valueCanonical ?? '0',
       scope,
       category: scope === 'category' ? Number(category) : null,
       product: scope === 'product' ? Number(product) : null,
       variant: scope === 'variant' ? Number(variant) : null,
-      min_purchase: (minPurchase.trim() || '0').replace(',', '.'),
+      min_purchase: minCanonical ?? '0',
       starts_at: fromLocalInput(startsAt),
       ends_at: fromLocalInput(endsAt),
       is_active: isActive,
@@ -443,7 +453,18 @@ function PromotionFormModal({
               ))}
             </Select>
           </Field>
-          <Field label={kind === 'percent' ? 'Pourcentage' : 'Montant'} required hint={valueHint}>
+          <Field
+            label={kind === 'percent' ? 'Pourcentage' : 'Montant'}
+            required
+            hint={valueHint}
+            error={
+              value.trim() !== '' && !valueOk
+                ? kind === 'percent'
+                  ? 'Pourcentage invalide : nombre entre 0 exclu et 100 (ex. 10 ou 12.5).'
+                  : 'Montant invalide : nombre positif, 2 décimales max (format Excel : 500 ou 1,500.50).'
+                : undefined
+            }
+          >
             <Input
               inputMode="decimal"
               value={value}
@@ -500,7 +521,11 @@ function PromotionFormModal({
             </Field>
           )}
           {scope === 'all' && (
-            <Field label="Montant minimum d’achat" hint="0 = aucun minimum.">
+            <Field
+              label="Montant minimum d’achat"
+              hint="0 = aucun minimum."
+              error={!minOk ? 'Montant invalide : nombre positif ou nul (format Excel : 5,000.00).' : undefined}
+            >
               <Input
                 inputMode="decimal"
                 value={minPurchase}
@@ -513,7 +538,11 @@ function PromotionFormModal({
 
         {scope !== 'all' && (
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Montant minimum d’achat" hint="0 = aucun minimum.">
+            <Field
+              label="Montant minimum d’achat"
+              hint="0 = aucun minimum."
+              error={!minOk ? 'Montant invalide : nombre positif ou nul (format Excel : 5,000.00).' : undefined}
+            >
               <Input
                 inputMode="decimal"
                 value={minPurchase}

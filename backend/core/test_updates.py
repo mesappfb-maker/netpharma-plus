@@ -151,7 +151,7 @@ def test_maj_verifie_telecharge_en_silence_puis_propose_le_redemarrage(
             )
         assert configured.status_code == 200, configured.data
         assert configured.data["source"] == f"{base}/manifest.json"
-        assert configured.data["current_version"] == "1.1.2"
+        assert configured.data["current_version"] == "1.1.3.1"
 
         with django_capture_on_commit_callbacks(execute=True):
             checked = client.post("/api/v1/updates/", {"action": "check"}, format="json")
@@ -386,6 +386,16 @@ def test_les_adresses_sortantes_dangereuses_sont_refusees(update_env, login, sup
         == "http://127.0.0.1:8000/manifest.json"
     )
     assert net_guard.validate_outbound_url("http://localhost:9000/x") == "http://localhost:9000/x"
+
+    # GitHub Releases redirige vers une URL signée longue (~900 caractères) : elle doit être acceptée.
+    longue = (
+        "https://release-assets.githubusercontent.com/github-production-release-asset/1/2"
+        "?response-content-disposition=attachment&x=" + "a" * 850
+    )
+    assert len(longue) > 900
+    assert net_guard.validate_outbound_url(longue, label="redirection") == longue
+    with pytest.raises(net_guard.UnsafeUrl):
+        net_guard.validate_outbound_url("https://exemple.com/" + "a" * 5000, label="redirection")
 
 
 def test_le_script_d_installation_abandonne_si_l_application_ne_se_ferme_pas(update_env):

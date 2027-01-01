@@ -285,7 +285,7 @@ def test_message_erreur_interne_vocabulaire_commercant():
     assert "serveur" not in resp.data["error"]["message"].lower()
 
 
-def test_prix_de_vente_produit_resynchronise_la_variante_et_protege_le_prix(login, super_admin, manager, branch, company, currency):
+def test_prix_de_vente_produit_resynchronise_la_variante_et_protege_le_prix(login, super_admin, manager, cashier, branch, company, currency):
     from products.models import ProductVariant
 
     item, var = _product_sans_tva(company, currency, Decimal("5000"))
@@ -303,11 +303,17 @@ def test_prix_de_vente_produit_resynchronise_la_variante_et_protege_le_prix(logi
     var.refresh_from_db()
     assert var.price == Decimal("5000.00")
 
+    # Depuis 1.1.3.0, le gérant modifie directement le prix de vente du produit.
+    allowed = login(manager, branch).patch(f"/api/v1/products/{item.id}/", {"sale_price": "4500"}, format="json")
+    assert allowed.status_code == 200, allowed.content
+    var.refresh_from_db()
+    assert var.price == Decimal("4500.00")
+
     # Un profil sans droit « prix » ne peut pas contourner le contrôle en passant par sale_price du produit.
-    refus = login(manager, branch).patch(f"/api/v1/products/{item.id}/", {"sale_price": "1"}, format="json")
+    refus = login(cashier, branch).patch(f"/api/v1/products/{item.id}/", {"sale_price": "1"}, format="json")
     assert refus.status_code in (403, 422), refus.content
     var.refresh_from_db()
-    assert var.price == Decimal("5000.00")
+    assert var.price == Decimal("4500.00")
 
 
 def test_rapport_mensuel_encaisse_hors_credit_reste_du_et_ticket(login, cashier, super_admin, branch, company, currency):
@@ -383,16 +389,39 @@ def test_rapport_mensuel_encaisse_hors_credit_reste_du_et_ticket(login, cashier,
 
 
 
-def test_separateurs_milliers_points_et_virgule_decimales(login, super_admin, branch):
+def test_separateurs_milliers_virgule_et_point_decimales(login, super_admin, branch):
     from reports.services import lisible
     from reports.exports import _montant
     from sales.receipts import _money
 
-    assert lisible("177787616.00") == "177.787.616,00"
-    assert _money("177787616.50") == "177.787.616,50"
-    assert _montant("177787616", "FC") == "177.787.616,00 FC"
+    assert lisible("177787616.00") == "177,787,616.00"
+    assert _money("177787616.50") == "177,787,616.50"
+    assert _montant("177787616", "FC") == "177,787,616.00 FC"
     assert " " not in lisible("177787616.00")
 
     admin = login(super_admin, branch)
     pdf = admin.get("/api/v1/reports/mensuel/pdf/", {"mois": "2026-11"})
     assert pdf.status_code == 200, getattr(pdf, "content", b"")[:200]
+
+
+def test_grammaire_unique_des_nombres_excel_et_quantites():
+    from core.fields import normalize_decimal_text
+    from reports.exports import _quantite_lisible
+    from sales.receipts import _quantity
+
+    assert normalize_decimal_text("13,800") == "13800"
+    assert normalize_decimal_text("0,500") == "0.500"  # jamais 500
+    assert normalize_decimal_text("1.234") == "1.234"
+    assert normalize_decimal_text("1,500,000.75") == "1500000.75"
+    assert normalize_decimal_text("1 500,50") == "1500.50"
+    assert normalize_decimal_text("1 250,5") == "1250.5"
+    assert normalize_decimal_text("177.787.616") == "177787616"
+    for invalid in ("1 500,000", "123 456,789", "12,3,4", "1.2.3", "1e3", "+50", "5.", ".5", "1 23"):
+        with pytest.raises(ValueError):
+            normalize_decimal_text(invalid)
+
+    assert _quantity(Decimal("1234.500")) == "1,234.5"
+    assert _quantity(Decimal("0.500")) == "0.5"
+    assert _quantity(Decimal("1000")) == "1,000"
+    assert _quantite_lisible(Decimal("1234.500")) == "1,234.5"
+    assert _quantite_lisible(Decimal("0.500")) == "0.5"

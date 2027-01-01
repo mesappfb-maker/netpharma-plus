@@ -315,6 +315,14 @@ class StockSnapshotViewSet(BranchResolveMixin, ScopedQuerysetMixin, viewsets.Mod
             return qs.none()
         return qs
 
+    def filter_queryset(self, queryset):
+        ordering = self.request.query_params.get("ordering") or ""
+        if "cost_value" in ordering and not has_permission_code(self.request.user, pc.PRODUCT_COST):
+            raise InsufficientPermissions(
+                "Le tri par valeur au coût demande la permission « product.cost »."
+            )
+        return super().filter_queryset(queryset)
+
     def create(self, request, *args, **kwargs):
         serializer = StockSnapshotCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)

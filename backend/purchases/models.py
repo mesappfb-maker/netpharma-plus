@@ -74,13 +74,36 @@ class PurchaseOrder(TimeStampedModel):
     subtotal = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
     tax_total = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
     total = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+    transport_cost = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=Decimal("0"),
+        help_text="Frais de transport payés pour cette entrée, enregistrés en dépense.",
+    )
+    handling_cost = models.DecimalField(
+        max_digits=14,
+        decimal_places=2,
+        default=Decimal("0"),
+        help_text="Frais de manutention (déchargement, porteurs) payés pour cette entrée, en dépense.",
+    )
+    import_ref = models.CharField(
+        max_length=64,
+        blank=True,
+        db_index=True,
+        help_text="Identifiant de la fiche d'entrée importée (anti-doublon).",
+    )
 
     class Meta:
         verbose_name = "bon de commande"
         verbose_name_plural = "bons de commande"
         ordering = ["-order_date", "-created_at"]
         constraints = [
-            models.UniqueConstraint(Lower("reference"), models.F("company"), name="uniq_po_reference_per_company")
+            models.UniqueConstraint(Lower("reference"), models.F("company"), name="uniq_po_reference_per_company"),
+            models.UniqueConstraint(
+                fields=["company", "import_ref"],
+                condition=~models.Q(import_ref=""),
+                name="uniq_purchase_import_ref_per_company",
+            ),
         ]
         indexes = [
             models.Index(fields=["company", "status"], name="po_company_status_idx"),

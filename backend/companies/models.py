@@ -31,6 +31,9 @@ class Company(ArchivableModel, TimeStampedModel):
     country = models.CharField(max_length=64, blank=True)
     tax_id = models.CharField(max_length=64, blank=True, db_index=True, help_text="NIF / ICE / RCCM.")
     logo = models.URLField(blank=True)
+    website = models.CharField(
+        max_length=300, blank=True, help_text="Site internet de la pharmacie, affiché sur le QR du ticket."
+    )
     invoice_initials = models.CharField(
         max_length=4, blank=True, help_text="Initiales du numéro de facture ; vide = déduites du nom."
     )

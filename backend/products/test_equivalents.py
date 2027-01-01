@@ -149,7 +149,7 @@ def test_equivalents_sans_dci_association_manuelle_dans_les_deux_sens(
     assert [row["product_name"] for row in from_fercefol.data["results"]] == ["HIFER-Z SIROP"]
 
     # Retrait depuis l'autre côté de la paire.
-    removed = client.delete(f"{_url(amifer)}?{urlencode({'related': hifer.id, 'password': PASSWORD})}")
+    removed = client.delete(_url(amifer), {"related": hifer.id, "password": PASSWORD}, format="json")
     assert removed.status_code == 200, removed.content
     assert removed.data["count"] == 0
     assert [row["product_name"] for row in client.get(_url(hifer)).data["results"]] == ["FERCEFOL SIROP"]
@@ -209,7 +209,7 @@ def test_equivalents_masquent_les_quantites_au_caissier_mais_pas_la_disponibilit
 
     # Seul le gérant associe ou retire des produits.
     assert caissier.post(_url(target), {"related": twin.id, "password": PASSWORD}, format="json").status_code == 403
-    assert caissier.delete(f"{_url(target)}?{urlencode({'related': twin.id, 'password': PASSWORD})}").status_code == 403
+    assert caissier.delete(_url(target), {"related": twin.id, "password": PASSWORD}, format="json").status_code == 403
     assert ProductRelation.objects.count() == 0
 
 
@@ -231,10 +231,13 @@ def test_equivalents_exigent_le_mot_de_passe_du_pharmacien_pour_associer_ou_reti
 
     created = client.post(_url(target), {"related": twin.id, "password": PASSWORD}, format="json")
     assert created.status_code == 201, created.content
-    refused_delete = client.delete(f"{_url(target)}?related={twin.id}")
+    refused_delete = client.delete(_url(target), {"related": twin.id}, format="json")
     assert refused_delete.status_code == 403
     assert ProductRelation.objects.count() == 1
-    removed = client.delete(f"{_url(target)}?{urlencode({'related': twin.id, 'password': PASSWORD})}")
+    # Refusé aussi si le mot de passe reste dans l'URL plutôt que dans le corps.
+    refused_query = client.delete(f"{_url(target)}?{urlencode({'related': twin.id, 'password': PASSWORD})}")
+    assert refused_query.status_code == 403
+    removed = client.delete(_url(target), {"related": twin.id, "password": PASSWORD}, format="json")
     assert removed.status_code == 200, removed.content
     assert ProductRelation.objects.count() == 0
 
@@ -318,12 +321,15 @@ def test_marge_en_lot_exige_les_permissions_et_des_valeurs_valides(
     assert unconfirmed.status_code == 422
     product.refresh_from_db()
     assert product.sale_price == before_price
-    manager_refused = login(manager, branch).post(
+    # Le gérant possède product.price et product.manage depuis 1.1.3.0 : la marge en lot lui est ouverte.
+    manager_allowed = login(manager, branch).post(
         "/api/v1/products/bulk-margin/",
-        {"mode": "set", "value": "45", "ids": [product.pk]},
+        {"mode": "set", "value": "45", "ids": [product.pk], "confirm_scope": True},
         format="json",
     )
-    assert manager_refused.status_code == 403
+    assert manager_allowed.status_code == 200, manager_allowed.content
+    product.refresh_from_db()
+    assert product.sale_price != before_price
     cashier_client = login(cashier, branch)
     refused = cashier_client.post(
         "/api/v1/products/bulk-margin/",

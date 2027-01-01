@@ -53,6 +53,20 @@ def test_le_quota_de_branches_est_expose(login, super_admin, branch):
     assert data["business_type_label"] == "Supermarché"
 
 
+def test_le_site_internet_est_normalise_et_valide(login, super_admin, branch):
+    client = login(super_admin, branch)
+    response = client.patch(
+        f"/api/v1/companies/{branch.company_id}/", {"website": "pharmacie-test.cd"}, format="json"
+    )
+    assert response.status_code == 200, response.content
+    assert response.data["website"] == "https://pharmacie-test.cd"
+    invalid = client.patch(
+        f"/api/v1/companies/{branch.company_id}/", {"website": "pas un site"}, format="json"
+    )
+    assert invalid.status_code == 422, invalid.content
+    assert any(detail.get("field") == "website" for detail in invalid.data["error"]["details"])
+
+
 def _png_bytes() -> bytes:
     """Une vraie image : la signature seule ne suffit plus, Pillow décode le fichier entier."""
     buffer = BytesIO()

@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   page: vi.fn(),
   categories: vi.fn(),
   update: vi.fn(),
+  can: vi.fn((code: string) => ['product.view', 'product.manage', 'product.price'].includes(code)),
 }))
 
 const productRow = vi.hoisted(() => ({
@@ -55,7 +56,7 @@ vi.mock('../api/resources', () => ({
 vi.mock('../components/AppShell', () => ({
   useApp: () => ({
     branch: { id: 1, code: 'MAG01', name: 'Principal', company: 1, business_type: 'pharmacy', enabled_modules: [] },
-    can: (code: string) => ['product.view', 'product.manage', 'product.price'].includes(code),
+    can: mocks.can,
   }),
 }))
 
@@ -69,6 +70,9 @@ describe('écran Produits — prix de vente', () => {
     mocks.page.mockReset()
     mocks.categories.mockReset()
     mocks.update.mockReset()
+    mocks.can.mockImplementation((code: string) =>
+      ['product.view', 'product.manage', 'product.price'].includes(code),
+    )
     mocks.page.mockResolvedValue({ count: 1, next: null, previous: null, results: [productRow] })
     mocks.categories.mockResolvedValue([])
     mocks.update.mockResolvedValue(productRow)
@@ -84,6 +88,20 @@ describe('écran Produits — prix de vente', () => {
     await waitFor(() => expect(mocks.update).toHaveBeenCalledWith(1, { sale_price: '5200' }))
   })
 
+  it('refuse lettres et point seul sans appeler le serveur ni casser l’écran', async () => {
+    render(<Products />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Modifier le prix de vente de Amoxicilline 500mg' }))
+    const input = screen.getByLabelText('Prix de vente de Amoxicilline 500mg')
+    fireEvent.change(input, { target: { value: 'abc' } })
+    expect(input).toHaveValue('')
+    expect(screen.getByRole('alert').textContent).toMatch(/chiffres uniquement/i)
+    fireEvent.change(input, { target: { value: '.' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    expect(mocks.update).not.toHaveBeenCalled()
+    expect(screen.getAllByRole('alert').some((el) => /invalide/i.test(el.textContent ?? ''))).toBe(true)
+    expect(screen.getByText('Prix de vente')).toBeInTheDocument()
+  })
+
   it('préremplit le formulaire de modification avec le prix réel de la variante, pas l’ancien sale_price', async () => {
     render(<Products />)
     fireEvent.click(await screen.findByRole('button', { name: 'Amoxicilline 500mg' }))
@@ -94,4 +112,29 @@ describe('écran Produits — prix de vente', () => {
       expect(field.value).toBe('4500.00')
     })
   })
+
+  it('modifie directement le prix d’achat sur la ligne pour un gérant autorisé', async () => {
+    mocks.can.mockImplementation((code: string) =>
+      ['product.view', 'product.manage', 'product.price', 'product.cost'].includes(code),
+    )
+    render(<Products />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Modifier le prix d’achat de Amoxicilline 500mg' }))
+    const input = screen.getByLabelText('Prix d’achat de Amoxicilline 500mg')
+    fireEvent.change(input, { target: { value: '3 200' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+    await waitFor(() => expect(mocks.update).toHaveBeenCalledWith(1, { cost_price: '3200' }))
+  })
+
+  it('masque coût et marge sans product.cost', async () => {
+    mocks.can.mockImplementation((code: string) =>
+      ['product.view', 'product.manage', 'product.price'].includes(code),
+    )
+    render(<Products />)
+    expect(await screen.findByText('Prix de vente')).toBeInTheDocument()
+    expect(screen.queryByRole('columnheader', { name: 'Prix d’achat' })).toBeNull()
+    expect(screen.queryByRole('columnheader', { name: 'Marge' })).toBeNull()
+    expect(screen.queryByText(/Marge en lot/)).toBeNull()
+    expect(screen.queryByText('3,000 FC')).toBeNull()
+  })
+
 })

@@ -3,6 +3,82 @@
 Toutes les modifications notables du projet NetPharma+.
 Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versionnement sémantique.
 
+## [1.1.3.1] - 2027-01-01
+
+**Correctifs de finition 1.1.3 : rapports, caisse, QR, sécurité et mise à jour.**
+
+### Ajouté
+
+- **Alerte stock négatif** dans le rapport journalier et le rapport mensuel : nombre de références, valeur au coût, liste SKU/produit/branche/quantité et bouton **Corriger** direct (comptage physique) pour régulariser.
+- **Vérification publique du QR** : le QR utilise l'adresse réseau publiée (Wi-Fi ou Tailscale) au lieu de `127.0.0.1`, et l'API publique de vérification est exemptée du verrou de licence.
+- **Correction directe** d'un stock négatif depuis l'alerte du rapport (permission `stock.adjust`).
+
+### Corrigé
+
+- **Ventes** : blocage serveur et caisse de toute vente qui rendrait un stock suivi négatif ; les services et produits sans suivi restent vendables.
+- **Rapports** : prise en compte des stocks négatifs dans la clôture et le coût des marchandises vendues (plus de bénéfice faussé), suppression des messages d'écart de coût trop confus, libellés « coût d'achat » explicites.
+- **Prix** : blocage des lettres/symboles et des formats invalides à la saisie, message clair sans casser l'écran.
+- **Sécurité (red team)** : plus de verrouillage des gérants par un mauvais PIN de remise ; réinitialisation du mot de passe propriétaire par PIN limitée au poste local ; protection des médias privés contre `logos/../depenses/...` ; mot de passe retiré des URL (`DELETE` en corps JSON) ; throttling des actions sensibles ; garde taille avant décodage base64 des ordonnances.
+- **Installateur** : nettoyage automatique des anciennes copies `.prev-*` / `.old-*` / `.mixte-*` et des anciens installeurs téléchargés ; support des versions à quatre segments (`1.1.3.1`) et numéro de version Windows à quatre champs.
+- **Version** : `1.1.3.1` dans le produit, les réglages et l'OpenAPI ; Tauri/Cargo/package restent en `1.1.3`.
+
+## [1.1.3.0] - 2026-12-31
+
+**Version intermédiaire de finition 1.1.3 : import des entrées, rapport journalier par plage de dates, tableau de bord par caissier et droits de prix du gérant.**
+
+### Ajouté
+
+- **Rapport journalier par période** : le gérant choisit une date de début (« Du ») et une date de fin (« Au ») — par exemple du 10 au 20 décembre — ou reste sur une seule journée. Le serveur agrège les ventes, entrées, retours et dépenses de la plage et calcule le stock d'ouverture au début et le stock de clôture à la fin. Endpoint : `GET /api/v1/reports/journalier/?debut=AAAA-MM-JJ&fin=AAAA-MM-JJ` (l'ancien paramètre `date` reste accepté).
+- **Lecture claire du stock au prix de vente** : le rapport journalier affiche désormais, en plus du coût comptable, la valeur au prix de vente décomposée en « coût d'achat + marge potentielle » au début et à la fin de la période (ex. 5 unités à 3 000 FC achetées 2 000 FC : 15 000 FC au départ = coût 10 000 FC + marge 5 000 FC ; après vente d'une unité : 12 000 FC restant = coût 8 000 FC + marge 4 000 FC).
+- **Tableau de bord par caissier** : un caissier ne voit que ses propres ventes du jour (montant, nombre de tickets, articles vendus et liste des produits vendus) ; le gérant voit le total de la branche (ex. 13 tickets) avec la ventilation par caissier (4 / 6 / 3) et les montants. Rafraîchissement automatique au retour sur la fenêtre et toutes les 30 secondes.
+- **Prix modifiables directement par le gérant** : le rôle `manager` reçoit la permission `product.price` (migration `accounts.0014` pour les rôles déjà en place). Dans Produits, le gérant modifie d'un clic le **prix de vente** et le **prix d'achat** directement sur la ligne, au format Excel.
+- **Bouton « Importer une fiche » (`.npentree`)** remis en avant sur la page Entrées de stock, en complément du circuit d'import/export déjà livré.
+
+### Corrigé
+
+- **Onglets et actions inutiles masqués au caissier** : les onglets Ajustements, Archives mensuelles, Lots & péremption et Transferts de la page Stock ne s'affichent plus sans la permission correspondante ; le bouton « Remise ligne » de la caisse disparaît sans `sale.discount` ; les boutons de modification de prix restent réservés aux profils ayant `product.price`.
+- **Compteurs statiques du tableau de bord** : pour un caissier, « Produits actifs » et « Variantes » (qui ne diminuent pas après une vente) sont remplacés par ses ventes réelles du jour et les produits qu'il a vendus.
+- **Mises à jour** : le numéro de version accepte quatre segments (`1.1.3.0`) sans casser la comparaison avec les versions `1.1.3` ou `1.2.0`.
+- **Version et documentation** : produit, réglages et OpenAPI en `1.1.3.0` ; les clés de licence signées 1.1.4 restent en préparation et le fonctionnement de licence 1.1.3 est conservé dans cette version intermédiaire.
+
+## [1.1.3] - 2026-12-30
+
+**Affichage FC/$ au choix, montants au format facture Excel, garde-fous de saisie des prix et aperçu des commandes en ligne.**
+Aucune migration de schéma : produits, ventes, licences et réglages existants sont conservés.
+
+### Ajouté
+
+- **Bascule FC / $ à l'écran** : le menu du haut affiche les montants en francs (équivalent $ en petit) ou en dollars (montant réel en FC en dessous) ; le choix est mémorisé sur le poste, les données restent enregistrées en FC. Le taux du jour (`1 USD = ... CDF`) est relu au retour sur la fenêtre et toutes les 5 minutes ; un compte avec `settings.manage` peut le modifier depuis la barre du haut, avec 8 décimales conservées.
+- **Montants au format facture Excel, de bout en bout** : milliers par virgule et décimales par point (`1,000`, `26,016,728`, `8,554.00`) pour l'affichage (`money`, `qty`), le rapport mensuel (écran, PDF, XLSX), les tickets, factures, bons et exports ; les quantités gardent jusqu'à 3 décimales (`0.500`) et les taux de change jusqu'à 8 décimales. La saisie (`parseDecimalInput` côté écran, `LocalDecimalField` côté API et imports CSV) suit une seule grammaire : `13,800` = 13 800, `0,500` = 0,5 (jamais 500), `1.234` = 1,234 pour une quantité mais refusé pour un montant à 2 décimales ; les écritures ambiguës comme `1 500,000` sont refusées au lieu d'être devinées.
+- **Aide à la conversion $ → FC** dans les entrées, commandes fournisseur et création de produit : la case de prix reste en FC, le bouton « Mettre dans la case » y reporte le montant converti.
+- **Alerte d'écart de prix** avant enregistrement d'une entrée, d'un bon de commande ou d'un prix forcé : confirmation explicite au-delà de 3 fois le prix habituel ou en dessous du tiers.
+- **Rapport mensuel** : phrases d'analyse recomposées avec les montants dans la devise d'affichage ; valorisation du stock par branche active dans Stock et Rapports ; résumé des produits des bons de commande (3 premiers + « + N autres »).
+- **Rapport journalier du gérant** : nouvel écran « Rapport journalier » (`/app/rapport-journalier`) et endpoint `GET /api/v1/reports/journalier/?date=AAAA-MM-JJ&branche=`. Une seule journée dans le fuseau du magasin : ventes de la caisse `occurred_at` du jour hors tickets annulés, stock d'ouverture/clôture lu sur le grand livre (ouverture stricte), CMV = ouverture + entrées − clôture, bénéfice brut/net, dépenses, encaissé/crédit/remises/TVA/coût direct, ventilation par caissier, produit et ticket, analyse rédigée en devise d'affichage. Permissions exigées en ET : `report.financial` et `product.cost` (écran et API) ; pas d'export PDF/XLSX journalier.
+- **Cloisonnement strict des coûts et des finances** : sans `product.cost`, aucun coût, marge ou prix d'achat n'est servi ni affiché (produits, variantes, stock, lots, transferts, achats, réquisitions, entrées, rayons, historique, exports) ; l'écran Entrées est réservé à `product.cost`, les colonnes/fiches de coût et les totaux d'achat sont masqués ailleurs. Sans `report.financial`, les indicateurs financiers, graphiques, performances, listes de ventes et contenus financiers sont masqués côté serveur (tableau de bord) et côté écran (Pilotage, Dashboard, Rapports) ; les entrées de menu « Rapport journalier » et « Rapport mensuel » exigent les deux permissions.
+- **Bascule FC / $ étendue** : les montants d'écran restants suivent la devise d'affichage (caisse et panier, ventes, séances de caisse, clients, rayons, promotions, commandes en ligne, achats, réquisition, stock, historique produit). Les saisies de prix, paiements en devise réelle, rendu de monnaie, fonds de caisse, tickets, factures, bons et documents imprimés restent dans leur devise réelle.
+- **Commandes en ligne (aperçu local)** : nouvel écran « Commandes en ligne » avec faux site client téléphone, exemples de commandes et d'ordonnances, cloche d'alerte et réglages de liaison. Aperçu en mémoire uniquement (aucune écriture en base ni dans le stock) ; horloge et « il y a X min » rafraîchis, quantités du panier client plafonnées par le stock.
+
+### Corrigé
+
+- **Exports du rapport mensuel (PDF/XLSX)** : `lisible()` passe au format Excel (`9,615,046.98`) pour suivre l'écran et les factures ; quantités PDF/XLSX à 3 décimales max.
+- **Taux de change** : rafraîchissement au retour de fenêtre et toutes les 5 minutes, synchronisation de la devise d'affichage entre onglets du même poste ; la modale « Modifier le taux » et les Paramètres conservent 8 décimales et envoient la valeur canonique (plus d'arrondi silencieux à 2 décimales).
+- **Saisie sans conversion silencieuse** : postes et durée de licence de l'assistant de première configuration, ordre des rayons, points de fidélité et copies d'étiquettes valident explicitement les entiers au lieu de tronquer ou de transformer une saisie invalide en 0 ; montants et quantités refusent les écritures ambiguës avec un message clair (format Excel).
+- **Catalogue de la caisse** : les produits à stock suivi en rupture (quantité zéro ou négative) sont désormais filtrés côté serveur par `/api/v1/products/pos/` en plus de l'écran, dans la liste, la recherche, les filtres et les compteurs de rayons ; la dernière unité, les quantités fractionnaires positives, les services et les produits sans suivi de stock restent visibles. Les paniers en attente déjà enregistrés restent rechargeables.
+- **Cloisonnement coûts/marges (red team 1.1.3)** : le filtre par marge des produits, la marge en lot et le tri des archives de stock par valeur au coût exigent `product.cost` ; le dernier prix d'achat fournisseur de la réquisition est masqué sans cette permission. Les contrôles sont côté API, pas seulement à l'écran.
+- **Rapports et retours** : le rapport journalier et le rapport mensuel déduisent les remboursements de retours du chiffre d'affaires et neutralisent dans le CMV les mouvements de stock des ventes annulées (y compris une annulation différée), pour ne plus fabriquer de bénéfice artificiel.
+- **Rayons du catalogue** : la valeur et les quantités de stock affichées par rayon sont limitées à la branche active, au lieu de cumuler tous les magasins de l'entreprise.
+- **Médias privés et cache PWA** : les justificatifs de dépense et pièces du dossier produit ne sont plus servis par `/media/` ni par l'ancienne racine WhiteNoise ; les justificatifs passent par l'API authentifiée et bornée au périmètre. Le service worker ne met plus en cache les API financières/privées et purge le cache médias à la déconnexion.
+- **Connexion PIN à distance** : le PIN et la liste des opérateurs PIN sont refusés derrière un relais distant (Tailscale Serve / reverse proxy) ; le mot de passe reste utilisé à distance.
+- **Commandes en ligne (démo)** : badge « Aperçu démo — prochaine mise à jour 1.1.4 » ajouté sans modifier le parcours local.
+- **Aide $** : message « Saisissez un montant en $. » au lieu d'un « = … FC » sans montant.
+- **Installateur et livraison** : build PyInstaller avec `--clean`, contrôle de la version dans la documentation embarquée, sidecar SHA-256 toujours réécrit et nom de l'installeur vérifié lors de la publication.
+- **Version et documentation** : 1.1.3 dans le produit, l'OpenAPI, le frontend/Tauri, les guides et scripts de livraison ; catalogue de référence régénéré dans `livraison/NetPharmaPlus-1.1.3`.
+
+### Tests
+
+- Frontend : 28 fichiers / 162 tests verts (dont rapport journalier et permissions ET, masquage coûts/finance, devise d'affichage, badge démo Commandes en ligne), typecheck OK, lint sans erreur (avertissements existants), build web OK.
+- Backend : 620 tests verts en copie isolée (dont `reports/tests.py` pour le rapport journalier, les retours/annulations et le cloisonnement `report.financial` + `product.cost`, `core/test_redteam_113.py` dont la valorisation des rayons par branche, `core/test_media_privacy.py`, `products/test_pos_catalog.py` et `products/test_catalogue_107.py`), `manage.py check` et `makemigrations --check --dry-run` OK.
+
 ## [1.1.2] — 2026-12-27
 
 **Fiabilité comptable des retours et des annulations, sécurité et parcours de caisse validés en conditions réelles.**

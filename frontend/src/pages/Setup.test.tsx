@@ -84,4 +84,43 @@ describe('Assistant Première configuration', () => {
     await waitFor(() => expect(screen.getByText('Moteur local injoignable')).toBeInTheDocument())
     expect(screen.getByRole('button', { name: 'Créer ma pharmacie' })).toBeEnabled()
   })
+
+  it('refuse les postes ou la durée non entiers ou hors bornes sans appeler le serveur', () => {
+    render(<Setup />)
+    fillAccountAndReachDevices()
+
+    fireEvent.change(screen.getByLabelText(/Caisses activables/), { target: { value: '1,5' } })
+    fireEvent.change(screen.getByLabelText(/Durée de la licence/), { target: { value: '0' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Créer ma pharmacie' }))
+
+    expect(screen.getByText(/Nombre entier entre 1 et 50/)).toBeInTheDocument()
+    expect(screen.getByText(/Nombre entier entre 1 et 60/)).toBeInTheDocument()
+    expect(mocks.post).not.toHaveBeenCalled()
+  })
+
+  it('envoie des entiers validés pour les postes et la durée de licence', async () => {
+    mocks.post.mockResolvedValue({
+      company: 'Pharmacie Test',
+      branch: 'Principale',
+      email: 'gerant@pharmacie.test',
+      password: 'Pass#2026-test',
+      license_key: 'KEY-1',
+      license_expires_at: '2027-12-30T00:00:00Z',
+      devices: 10,
+    })
+    render(<Setup />)
+    fillAccountAndReachDevices()
+
+    fireEvent.change(screen.getByLabelText(/Caisses activables/), { target: { value: '10' } })
+    fireEvent.change(screen.getByLabelText(/Durée de la licence/), { target: { value: '24' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Créer ma pharmacie' }))
+
+    await waitFor(() =>
+      expect(mocks.post).toHaveBeenCalledWith(
+        '/setup/',
+        expect.objectContaining({ devices: 10, months: 24 }),
+        { auth: false },
+      ),
+    )
+  })
 })

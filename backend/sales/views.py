@@ -271,6 +271,8 @@ class VerifySaleView(APIView):
             Sale.objects.select_related("company", "branch", "currency"),
             verification_token=token,
         )
+        from sales.receipts import SUPPORT_PHONE, company_website
+
         voided = sale.status == Sale.Status.VOIDED
         return Response(
             {
@@ -286,6 +288,9 @@ class VerifySaleView(APIView):
                 "currency_symbol": sale.currency.symbol if sale.currency_id else "",
                 "company": sale.company.name,
                 "branch": sale.branch.name,
+                "website": company_website(sale),
+                "phone": (sale.company.phone or sale.branch.phone or "").strip(),
+                "support_phone": SUPPORT_PHONE,
                 "checked_at": timezone.now().isoformat(),
             }
         )

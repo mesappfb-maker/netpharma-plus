@@ -5,6 +5,8 @@ from decimal import Decimal
 from django.db import transaction
 
 from audit.services import record_audit
+from cash.models import CashSession, Expense
+from cash.services import register_expense
 from core.exceptions import BusinessRuleViolation
 from inventory.models import Lot, MovementType
 from inventory.services import apply_movement
@@ -53,6 +55,120 @@ def _lot_for(line, *, branch, unit_cost, receipt, supplier_reference):
     if fields:
         lot.save(update_fields=fields + ["updated_at"])
     return lot
+
+
+@transaction.atomic
+def cancel_received_order(order, user, reason="", request=None):
+    """Annule une entrée déjà reçue : sort du stock ce qui était entré et retire les frais liés.
+
+    Les mouvements de stock d'origine restent immuables : l'annulation écrit des mouvements
+    ``purchase_in`` négatifs (même clé d'idempotence par mouvement d'origine), ce qui neutralise
+    l'achat dans le grand livre et dans les rapports. Refusée si la marchandise a déjà été vendue
+    (stock insuffisant), pour ne jamais rendre un stock négatif.
+    """
+    from django.utils import timezone
+    from inventory.models import MovementType, StockMovement
+    from inventory.services import apply_movement
+
+    order = (
+        PurchaseOrder.objects.select_for_update()
+        .select_related("company", "branch", "supplier")
+        .get(pk=order.pk)
+    )
+    if order.status == PurchaseOrder.Status.CANCELLED:
+        raise BusinessRuleViolation("Cette entrée est déjà annulée.")
+    if not order.receipts.exists():
+        raise BusinessRuleViolation("Cette commande ne comporte aucune entrée validée à annuler.")
+    movements = list(
+        StockMovement.objects.filter(
+            reference_type="PurchaseOrder",
+            reference_id=str(order.pk),
+            movement_type=MovementType.PURCHASE_IN,
+        )
+        .select_related("variant", "lot")
+        .order_by("id")
+    )
+    if not movements:
+        raise BusinessRuleViolation("Aucun mouvement de stock rattaché à cette entrée.")
+    motif = (reason or "").strip()[:200] or "Annulation de l'entrée"
+    reversed_ids = []
+    for movement in movements:
+        if movement.quantity <= 0:
+            continue
+        apply_movement(
+            branch=order.branch,
+            variant=movement.variant,
+            quantity=-movement.quantity,
+            movement_type=MovementType.PURCHASE_IN,
+            reason=f"Annulation entrée {order.reference} — {motif}",
+            reference_type="PurchaseOrderCancel",
+            reference_id=order.pk,
+            created_by=user,
+            unit_cost=movement.unit_cost,
+            lot=movement.lot,
+            idempotency_key=f"po-{order.pk}-cancel-{movement.id}",
+        )
+        reversed_ids.append(movement.id)
+    Expense.objects.filter(
+        branch=order.branch,
+        category__in=["transport", "manutention"],
+        label__endswith=f"— Entrée {order.reference}",
+    ).delete()
+    before_status = order.status
+    order.status = PurchaseOrder.Status.CANCELLED
+    order.save(update_fields=["status", "updated_at"])
+    record_audit(
+        request=request,
+        user=user,
+        action="purchase_cancel",
+        company=order.company,
+        branch=order.branch,
+        model_name="PurchaseOrder",
+        object_id=order.pk,
+        reason=f"Annulation de l'entrée {order.reference} — {motif}",
+        changes={
+            "status": {"before": before_status, "after": order.status},
+            "reason": motif,
+            "movements_reversed": reversed_ids,
+            "cancelled_at": timezone.now().isoformat(),
+        },
+    )
+    return order
+
+
+def record_entry_expenses(order, user, request=None):
+    """Enregistre les frais de transport et de manutention d'une entrée comme dépenses du rapport.
+
+    Si une caisse est ouverte sur la branche, la dépense sort du tiroir (mouvement de caisse) ;
+    sinon elle reste une dépense comptable de la branche (payée hors tiroir) pour ne jamais
+    bloquer l'enregistrement de l'entrée.
+    """
+    created = []
+    entries = (
+        ("Transport", "transport", order.transport_cost),
+        ("Manutention", "manutention", order.handling_cost),
+    )
+    for label, category, raw_amount in entries:
+        amount = Decimal(raw_amount or 0)
+        if amount <= 0:
+            continue
+        expense = Expense(
+            company=order.company,
+            branch=order.branch,
+            label=f"{label} — Entrée {order.reference}",
+            category=category,
+            amount=amount,
+            reason=f"Frais de {label.lower()} pour l'entrée {order.reference}",
+            payment_method=Expense.Method.CASH,
+            created_by=user,
+        )
+        session = order.branch.cash_sessions.filter(status=CashSession.Status.OPEN).first()
+        if session is not None:
+            expense.session = session
+        else:
+            expense.payment_method = Expense.Method.BANK
+        created.append(register_expense(expense, request=request))
+    return created
 
 
 @transaction.atomic

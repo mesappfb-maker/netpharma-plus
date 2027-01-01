@@ -13,7 +13,7 @@ from django.db.models import Count, Exists, OuterRef, Q, Sum
 from django.db.models.functions import TruncDate
 from django.utils import timezone
 from rest_framework import status as http_status, viewsets
-from rest_framework.decorators import action
+from rest_framework.decorators import action, throttle_scope
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -57,8 +57,13 @@ from products.models import Product, ProductVariant
 DAY_LABELS = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"]
 
 
-def _sales_feed(branch_ids):
-    """Sept derniers jours d'encaissement : KPI, courbe, mix de paiement et meilleures ventes."""
+def _sales_feed(branch_ids, *, cashier=None):
+    """Sept derniers jours d'encaissement : KPI, courbe, mix de paiement et meilleures ventes.
+
+    ``cashier`` limite tout le flux aux ventes de ce compte : un caissier ne voit que ses
+    propres tickets, le gérant (``sale.view.all``) voit toute la branche et la ventilation par
+    caissier.
+    """
     from cash.models import CashSession, Expense
     from customers.models import Customer
     from sales.models import Payment, PaymentMethod, Sale, SaleLine
@@ -71,6 +76,8 @@ def _sales_feed(branch_ids):
     sales = Sale.objects.filter(branch_id__in=branch_ids, occurred_at__gte=window_start).exclude(
         status=Sale.Status.VOIDED
     )
+    if cashier is not None:
+        sales = sales.filter(cashier=cashier)
     per_day = {
         row["day"]: row
         for row in sales.annotate(day=TruncDate("occurred_at")).values("day").annotate(
@@ -101,6 +108,18 @@ def _sales_feed(branch_ids):
         .annotate(units=Sum("quantity"), revenue=Sum("line_total"))
         .order_by("-revenue")[:5]
     )
+    today_lines = SaleLine.objects.filter(sale__in=todays)
+    today_top_rows = (
+        today_lines.values("sku", "product_name")
+        .annotate(units=Sum("quantity"), revenue=Sum("line_total"))
+        .order_by("-revenue")[:20]
+    )
+    units_today = today_lines.aggregate(total=Sum("quantity"))["total"] or Decimal("0")
+    cashier_rows = (
+        todays.values("cashier_id", "cashier__full_name")
+        .annotate(total=Sum("grand_total"), count=Count("id"))
+        .order_by("-total", "cashier__full_name")
+    )
     month_start = timezone.make_aware(
         timezone.datetime.combine(today - timedelta(days=29), timezone.datetime.min.time())
     )
@@ -113,8 +132,10 @@ def _sales_feed(branch_ids):
     )
 
     return {
+        "scope": "own" if cashier is not None else "all",
         "sales_today": str(todays.aggregate(total=Sum("grand_total"))["total"] or Decimal("0")),
         "sales_count_today": todays.count(),
+        "units_sold_today": str(units_today),
         "cash_today": str(todays.aggregate(total=Sum("cash_total"))["total"] or Decimal("0")),
         "open_sessions": CashSession.objects.filter(branch_id__in=branch_ids, status=CashSession.Status.OPEN).count(),
         "expenses_today": str(
@@ -146,6 +167,24 @@ def _sales_feed(branch_ids):
             }
             for row in top_rows
         ],
+        "today_products": [
+            {
+                "sku": row["sku"],
+                "name": row["product_name"],
+                "units": str(row["units"] or Decimal("0")),
+                "revenue": str(row["revenue"] or Decimal("0")),
+            }
+            for row in today_top_rows
+        ],
+        "by_cashier": [
+            {
+                "cashier": row["cashier_id"],
+                "name": row["cashier__full_name"] or "—",
+                "tickets": row["count"],
+                "total": str(row["total"] or Decimal("0")),
+            }
+            for row in cashier_rows
+        ],
         "branch_performance": [
             {
                 "branch": row["branch_id"],
@@ -173,6 +212,8 @@ class HealthView(APIView):
             logging.getLogger(__name__).exception("Health check : base de données injoignable")
             database = "error"
         company = Company.objects.order_by("name").first()
+        from licensing.machine import server_machine_code
+
         return Response(
             {
                 "status": "ok",
@@ -183,6 +224,7 @@ class HealthView(APIView):
                 "database": database,
                 "configured": company is not None,
                 "company": company.name if company else None,
+                "machine_code": server_machine_code(),
                 "license_gate": bool(getattr(settings, "LICENSE_GATE_ENABLED", False)),
             }
         )
@@ -260,6 +302,25 @@ class SetupView(APIView):
         serializer = SetupSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         fields = serializer.validated_data
+
+        license_key = (fields.get("license_key") or "").strip()
+        license_payload = None
+        if getattr(settings, "LICENSE_SIGNED_ONLY", False):
+            if not license_key:
+                return Response(
+                    {"license_key": ["Saisissez la clé de licence fournie par l'éditeur."]},
+                    status=http_status.HTTP_400_BAD_REQUEST,
+                )
+            from licensing.services import LicenseRefused, verify_signed_license_for_machine
+
+            try:
+                license_payload = verify_signed_license_for_machine(license_key)
+            except LicenseRefused as refusal:
+                return Response(
+                    {"license_key": [str(refusal.detail)]},
+                    status=http_status.HTTP_400_BAD_REQUEST,
+                )
+
         owner = User(email=fields["email"], username=fields["email"], full_name=fields["owner_name"])
         if fields.get("password"):
             try:
@@ -279,6 +340,8 @@ class SetupView(APIView):
                 owner_name=fields["owner_name"] or "Propriétaire",
                 months=fields["months"],
                 devices=fields["devices"],
+                license_key=license_key,
+                license_payload=license_payload,
             )
         except RuntimeError:
             # Seul cas attendu : l'installation vient d'être configurée (course ou double clic).
@@ -483,7 +546,19 @@ class DashboardSummaryView(APIView):
             )
 
         sales_scope = [branch.id] if branch is not None else list(allowed_branches)
-        feed = _sales_feed(sales_scope)
+        # Un compte sans `sale.view.all` (caissier) ne lit que ses propres ventes ; le gérant
+        # et l'administrateur voient toute la branche avec la ventilation par caissier.
+        financial = has_permission_code(user, pc.REPORT_FINANCIAL)
+        can_view_all_sales = user.is_super_admin or has_permission_code(user, pc.SALE_VIEW_ALL)
+        can_view_own_sales = has_permission_code(user, pc.SALE_VIEW) or has_permission_code(user, pc.SALE_CREATE)
+        show_sales = financial or can_view_own_sales
+        scoped_cashier = None if can_view_all_sales else (user if can_view_own_sales else None)
+        feed = _sales_feed(sales_scope, cashier=scoped_cashier)
+        if not show_sales:
+            feed = {**feed, "series": [], "payment_mix": [], "top_products": [], "today_products": [],
+                    "by_cashier": [], "branch_performance": [], "sales_today": "0.00",
+                    "sales_count_today": 0, "units_sold_today": "0.000", "cash_today": "0.00",
+                    "expenses_today": "0.00", "debtors": 0}
 
         # Lots encore en stock dont la péremption tombe dans les 30 jours (ou est déjà passée) :
         # le téléphone du gérant doit voir ce qui demande une action, pas seulement le stock bas.
@@ -498,7 +573,6 @@ class DashboardSummaryView(APIView):
         if branch is not None:
             expiring = expiring.filter(branch=branch)
         expiring_rows = list(expiring.order_by("expiry_date", "code")[:20])
-        financial = has_permission_code(user, pc.REPORT_FINANCIAL)
         stock_quantity = has_permission_code(user, pc.STOCK_QUANTITY)
         product_cost = has_permission_code(user, pc.PRODUCT_COST)
         audit_view = has_permission_code(user, pc.AUDIT_VIEW)
@@ -518,17 +592,21 @@ class DashboardSummaryView(APIView):
                     "stock_retail_value": str(value["retail_value"]) if stock_quantity else "0.00",
                     "low_stock": len(low) if stock_quantity else 0,
                     "out_of_stock": len(empty) if stock_quantity else 0,
-                    "sales_today": feed["sales_today"] if financial else "0.00",
-                    "sales_count_today": feed["sales_count_today"] if financial else 0,
+                    "sales_today": feed["sales_today"] if show_sales else "0.00",
+                    "sales_count_today": feed["sales_count_today"] if show_sales else 0,
+                    "units_sold_today": feed["units_sold_today"] if show_sales else "0.000",
                     "cash_today": feed["cash_today"] if financial else "0.00",
                     "expenses_today": feed["expenses_today"] if financial else "0.00",
                     "open_sessions": feed["open_sessions"],
                     "debtors": feed["debtors"] if financial else 0,
                 },
                 "sales": {
+                    "scope": feed["scope"] if show_sales else "none",
                     "series": feed["series"] if financial else [],
                     "payment_mix": feed["payment_mix"] if financial else [],
                     "top_products": feed["top_products"] if financial else [],
+                    "today_products": feed["today_products"] if show_sales else [],
+                    "by_cashier": feed["by_cashier"] if show_sales else [],
                     "branch_performance": feed["branch_performance"] if financial else [],
                 },
                 "alerts": {
@@ -903,6 +981,7 @@ def _account_password_matches(request) -> bool:
     return isinstance(password, str) and bool(password) and request.user.check_password(password)
 
 
+@throttle_scope("sensitive")
 class UpdateView(APIView):
     """Mise à jour silencieuse depuis l'application (bouton MAJ du Pilotage).
 
@@ -1003,12 +1082,14 @@ class UpdateView(APIView):
         return Response({"detail": "Action de mise à jour inconnue."}, status=400)
 
 
+@throttle_scope("sensitive")
 class EcommerceView(APIView):
     """Configuration et supervision de la synchronisation sortante e-commerce / livraison.
 
-    Le secret partagé n'est jamais renvoyé en clair : on indique seulement s'il est configuré et
-    ses 4 derniers caractères. Toute action est réservée à ``settings.manage`` et inscrite à
-    l'audit (sans le secret).
+    Le secret partagé n'est jamais renvoyé dans l'état courant : on indique seulement s'il est
+    configuré et ses 4 derniers caractères. Le gérant peut demander son affichage explicite
+    (action ``reveal``) avec le mot de passe de son compte pour le copier dans la boutique ;
+    chaque consultation est inscrite à l'audit sans jamais y écrire le secret.
     """
 
     permission_classes = [IsAuthenticated, IsActiveUser, RolePermission]
@@ -1063,6 +1144,28 @@ class EcommerceView(APIView):
             payload["message"] = (
                 "Synchronisation e-commerce activée." if endpoint.enabled else "Synchronisation e-commerce désactivée."
             )
+            return Response(payload)
+        if action == "reveal":
+            if not _account_password_matches(request):
+                return Response(
+                    {"detail": "Mot de passe du compte incorrect : le secret partagé n'a pas été affiché."},
+                    status=403,
+                )
+            endpoint = ecommerce.get_endpoint(company)
+            if endpoint is None or not endpoint.secret:
+                return Response({"detail": "Aucun secret partagé enregistré."}, status=400)
+            record_audit(
+                action=AuditAction.SETTINGS,
+                request=request,
+                company=company,
+                model_name="EcommerceEndpoint",
+                object_id=str(endpoint.pk),
+                reason="Consultation du secret partagé e-commerce",
+                changes={"secret_configured": True},
+            )
+            payload = ecommerce.status_for(company)
+            payload["secret"] = endpoint.secret
+            payload["message"] = "Secret partagé affiché. Copiez-le puis verrouillez à nouveau les réglages."
             return Response(payload)
         if action == "test":
             try:

@@ -21,7 +21,19 @@ import {
 
 type Phase = 'boot' | 'checking' | 'activate' | 'refused' | 'grace_expired' | 'ready'
 
+/**
+ * Le site client public (`/#/commander/<slug>`) est une vitrine ouverte aux clients : il ne doit
+ * jamais demander la clé de licence du poste, même sur un téléphone qui n'a jamais activé la caisse.
+ * Seule cette route publique est exemptée ; le reste de l'application garde son verrou.
+ */
+function isPublicStorefrontRoute(): boolean {
+  if (typeof window === 'undefined') return false
+  const route = window.location.hash.replace(/^#/, '')
+  return /^\/commander\/[^/]+\/?$/i.test(route)
+}
+
 export default function ActivationGate({ children }: { children: ReactNode }) {
+  if (isPublicStorefrontRoute()) return <>{children}</>
   if (!isDesktop()) return <WebGate>{children}</WebGate>
   return <DesktopGate>{children}</DesktopGate>
 }

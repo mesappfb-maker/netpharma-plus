@@ -5,7 +5,7 @@
    - écritures : jamais touchées ici — elles passent par l'outbox IndexedDB du client (src/api/offline.ts)
 */
 
-const VERSION = 'netpharma-v4'
+const VERSION = 'netpharma-v6'
 const SHELL = `${VERSION}-shell`
 const API = `${VERSION}-api`
 const MEDIA = `${VERSION}-media`
@@ -41,11 +41,42 @@ self.addEventListener('activate', (event) => {
   )
 })
 
+/* Données financières, RH et fichiers privés : jamais dans le cache hors-ligne du navigateur. */
+const NO_CACHE_API = [
+  '/api/v1/reports/',
+  '/api/v1/backups',
+  '/api/v1/audit',
+  '/api/v1/customers',
+  '/api/v1/expenses',
+  '/api/v1/outbox',
+  '/api/v1/users',
+  '/api/v1/roles',
+  '/api/v1/system-settings',
+  '/api/v1/licensing',
+  '/api/v1/local-server',
+  '/api/v1/updates',
+  '/api/v1/ecommerce',
+  '/api/v1/online-orders',
+  '/api/v1/public/storefront',
+]
+const PRIVATE_MEDIA = ['/media/depenses/', '/media/produits/documents/', '/media/private/']
+
+function isPrivateApi(pathname) {
+  return NO_CACHE_API.some((prefix) => pathname.startsWith(prefix))
+}
+
+function isPrivateMedia(pathname) {
+  return PRIVATE_MEDIA.some((prefix) => pathname.toLowerCase().startsWith(prefix))
+}
+
 self.addEventListener('message', (event) => {
   if (event.data && event.data.type === 'purge-api-cache') {
-    event.waitUntil(caches.delete(API).then(() => self.clients.matchAll()).then((clients) =>
-      clients.map((client) => client.postMessage({ type: 'api-cache-purged' })),
-    ))
+    /* La déconnexion doit aussi effacer les justificatifs et documents privés mis en cache. */
+    event.waitUntil(
+      Promise.all([caches.delete(API), caches.delete(MEDIA)])
+        .then(() => self.clients.matchAll())
+        .then((clients) => clients.map((client) => client.postMessage({ type: 'api-cache-purged' }))),
+    )
   }
 })
 
@@ -55,11 +86,11 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(request.url)
   if (url.origin !== self.location.origin) return
   if (url.pathname.startsWith('/api/v1')) {
-    event.respondWith(apiRead(request))
+    event.respondWith(isPrivateApi(url.pathname) ? fetch(request) : apiRead(request))
     return
   }
   if (url.pathname.startsWith('/media/')) {
-    event.respondWith(media(request))
+    event.respondWith(isPrivateMedia(url.pathname) ? fetch(request) : media(request))
     return
   }
   if (request.mode === 'navigate') {
@@ -71,6 +102,7 @@ self.addEventListener('fetch', (event) => {
 
 async function apiRead(request) {
   try {
+    if (isPrivateApi(new URL(request.url).pathname)) return fetch(request)
     const response = await fetch(request)
     if (response.ok && (response.headers.get('content-type') || '').includes('json')) {
       const cache = await caches.open(API)

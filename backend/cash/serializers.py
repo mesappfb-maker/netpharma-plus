@@ -182,11 +182,30 @@ class OpenSessionSerializer(serializers.Serializer):
             raise serializers.ValidationError({"register": "Choisissez un tiroir ou une branche."})
         if int(branch_id) not in get_allowed_branch_ids(request.user):
             raise serializers.ValidationError({"branch": "Branche hors de votre périmètre."})
-        register = CashRegister.objects.filter(
-            branch_id=branch_id, status=CashRegister.Status.ACTIVE
-        ).order_by("name").first()
+        from branches.models import Branch
+
+        branch = Branch.objects.filter(pk=branch_id, is_active=True).first()
+        if branch is None:
+            raise serializers.ValidationError({"branch": "Branche introuvable ou inactive."})
+        registers = list(
+            CashRegister.objects.filter(branch=branch, status=CashRegister.Status.ACTIVE).order_by("name")
+        )
+        register = next(
+            (row for row in registers if not row.sessions.filter(status=CashSession.Status.OPEN).exists()),
+            None,
+        )
         if register is None:
-            raise serializers.ValidationError({"branch": "Aucun tiroir actif dans cette branche."})
+            # Aucun tiroir libre (ou aucun tiroir du tout) : l'ouverture directe crée le tiroir
+            # manquant au lieu de laisser la caisse bloquée derrière un bouton inactif.
+            attrs["branch_object"] = branch
+            attrs["register_object"] = None
+            submitted = attrs.get("opening_fund")
+            if has_permission_code(request.user, pc.CASH_MANAGE):
+                attrs["opening_fund"] = quantize_money(submitted or 0, 2)
+            else:
+                attrs["opening_fund"] = Decimal("0.00")
+                attrs["fund_fixed_by_manager"] = True
+            return attrs
         attrs["register_object"] = register
         return self._with_fund(attrs, register)
 

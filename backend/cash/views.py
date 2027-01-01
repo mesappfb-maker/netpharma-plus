@@ -131,8 +131,13 @@ class CashSessionViewSet(ScopedQuerysetMixin, viewsets.ReadOnlyModelViewSet):
         """
         serializer = OpenSessionSerializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
+        register = serializer.validated_data.get("register_object")
+        if register is None:
+            register = services.ensure_branch_register(
+                serializer.validated_data["branch_object"], request.user
+            )
         session = services.open_session(
-            serializer.validated_data["register_object"],
+            register,
             request.user,
             serializer.validated_data["opening_fund"],
             request=request,
@@ -284,3 +289,47 @@ class ExpenseViewSet(AuditedModelMixin, CSVExportMixin, ScopedQuerysetMixin, vie
             {"receipt_url": default_storage.url(stored), "name": original, "size": len(content)},
             status=status.HTTP_201_CREATED,
         )
+
+    @action(
+        detail=False,
+        methods=["get"],
+        url_path="receipt",
+        required_permissions=[pc.EXPENSE_MANAGE, pc.CASH_MANAGE, pc.CASH_CLOSE, pc.REPORT_FINANCIAL],
+    )
+    def receipt(self, request):
+        """Justificatif privé : authentifié, contrôlé par permission et périmètre de branche."""
+        import re
+
+        from django.conf import settings
+        from django.http import FileResponse
+
+        raw_url = (request.query_params.get("url") or "").strip()
+        path = raw_url
+        if path.startswith(str(settings.MEDIA_URL)):
+            path = path[len(str(settings.MEDIA_URL)):]
+        path = path.lstrip("/")
+        if not re.fullmatch(r"depenses/[0-9a-f]{32}\.(png|jpg|jpeg|pdf)", path, re.I):
+            return Response({"detail": "Justificatif introuvable."}, status=status.HTTP_404_NOT_FOUND)
+        # Si la dépense est déjà enregistrée, elle doit appartenir au périmètre de l'utilisateur.
+        if Expense.objects.filter(receipt_url__endswith=path).exists():
+            if self.get_queryset().filter(receipt_url__endswith=path).first() is None:
+                return Response({"detail": "Justificatif introuvable."}, status=status.HTTP_404_NOT_FOUND)
+        elif not has_permission_code(request.user, pc.EXPENSE_MANAGE):
+            # Un justificatif tout juste téléversé (avant enregistrement de la dépense) n'a pas
+            # encore de branche : on l'autorise seulement avec la permission de dépense.
+            return Response({"detail": "Justificatif introuvable."}, status=status.HTTP_404_NOT_FOUND)
+        try:
+            handle = default_storage.open(path, "rb")
+        except (FileNotFoundError, OSError):
+            return Response({"detail": "Justificatif introuvable."}, status=status.HTTP_404_NOT_FOUND)
+        suffix = Path(path).suffix.lower()
+        content_type = {
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".pdf": "application/pdf",
+        }.get(suffix, "application/octet-stream")
+        response = FileResponse(handle, as_attachment=False, filename=Path(path).name, content_type=content_type)
+        response["Cache-Control"] = "private, no-store"
+        response["X-Content-Type-Options"] = "nosniff"
+        return response

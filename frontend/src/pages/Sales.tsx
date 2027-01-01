@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import {
   Badge,
   Button,
@@ -26,7 +26,9 @@ import { ApiError } from '../api/client'
 import { sales } from '../api/resources'
 import type { Payment, PrintableDocument, ReturnOrder, Sale, SaleLine, SaleStatus, SaleTicket } from '../api/types'
 import { useAsync, useMutation } from '../api/useAsync'
-import { dateTimeLabel, money, moneyOf, num, plural, qtyOf } from '../lib/format'
+import { dateTimeLabel, num, parseDecimalInput, plural, qtyOf } from '../lib/format'
+import { Money } from '../components/Money'
+import { useDisplayCurrency } from '../lib/displayCurrency'
 import { escPosSupported, printEscPos } from '../lib/printer'
 
 type Tab = 'ventes' | 'retours'
@@ -182,15 +184,15 @@ export default function Sales() {
       align: 'center',
       cell: (sale) => <Badge tone={statusTone(sale.status)}>{sale.status_label}</Badge>,
     },
-    { key: 'total', label: 'Total', align: 'right', cell: (sale) => <span className="font-semibold">{moneyOf(sale.grand_total)}</span> },
-    { key: 'paid', label: 'Payé', align: 'right', cell: (sale) => moneyOf(sale.paid_total) },
+    { key: 'total', label: 'Total', align: 'right', cell: (sale) => <span className="font-semibold"><Money value={sale.grand_total} layout="inline" /></span> },
+    { key: 'paid', label: 'Payé', align: 'right', cell: (sale) => <Money value={sale.paid_total} layout="inline" /> },
     {
       key: 'balance',
       label: 'Reste',
       align: 'right',
       cell: (sale) => (
         <span className={cx('font-semibold', num(sale.balance_due) > 0 ? 'text-rose-600' : 'text-slate-500')}>
-          {moneyOf(sale.balance_due)}
+          <Money value={sale.balance_due} layout="inline" />
         </span>
       ),
     },
@@ -241,7 +243,7 @@ export default function Sales() {
       align: 'right',
       cell: (row) => (
         <span className={cx('font-semibold', num(row.refund_amount) > 0 ? 'text-rose-600' : 'text-slate-500')}>
-          {moneyOf(row.refund_amount)}
+          <Money value={row.refund_amount} layout="inline" />
         </span>
       ),
     },
@@ -283,7 +285,7 @@ export default function Sales() {
           label="CA de la liste (hors annulées)"
           tone="blue"
           icon={<Icon path={icons.cash} className="h-5 w-5" />}
-          value={salesView.loading ? '…' : money(revenue)}
+          value={salesView.loading ? '…' : <Money value={revenue} />}
         />
         <Stat
           label="Tickets chargés"
@@ -295,13 +297,13 @@ export default function Sales() {
           label="Encaissé"
           tone="green"
           icon={<Icon path={icons.check} className="h-5 w-5" />}
-          value={salesView.loading ? '…' : money(collected)}
+          value={salesView.loading ? '…' : <Money value={collected} />}
         />
         <Stat
           label="Reste à encaisser"
           tone="amber"
           icon={<Icon path={icons.clock} className="h-5 w-5" />}
-          value={salesView.loading ? '…' : money(outstanding)}
+          value={salesView.loading ? '…' : <Money value={outstanding} />}
         />
         <Stat
           label="Annulées / retournées"
@@ -459,7 +461,7 @@ export default function Sales() {
             <>
               <Table columns={returnColumns} rows={returnRows} rowKey={(row) => row.id} />
               <p className="border-t border-slate-100 px-4 py-3 text-xs text-slate-500 dark:border-white/5">
-                {plural(returnRows.length, 'avoir')} · {money(returnRows.reduce((sum, row) => sum + num(row.refund_amount), 0))} remboursés
+                {plural(returnRows.length, 'avoir')} · {<Money value={returnRows.reduce((sum, row) => sum + num(row.refund_amount), 0)} layout="inline" />} remboursés
               </p>
             </>
           )}
@@ -604,12 +606,12 @@ function SaleDetailModal({
       ),
     },
     { key: 'quantity', label: 'Qté', align: 'right', cell: (line) => qtyOf(line.quantity) },
-    { key: 'price', label: 'P.U.', align: 'right', cell: (line) => moneyOf(line.unit_price) },
+    { key: 'price', label: 'P.U.', align: 'right', cell: (line) => <Money value={line.unit_price} layout="inline" /> },
     {
       key: 'discount',
       label: 'Remise',
       align: 'right',
-      cell: (line) => <span className={num(line.discount_total) > 0 ? 'text-amber-600' : 'text-slate-400'}>{moneyOf(line.discount_total)}</span>,
+      cell: (line) => <span className={num(line.discount_total) > 0 ? 'text-amber-600' : 'text-slate-400'}><Money value={line.discount_total} layout="inline" /></span>,
     },
     {
       key: 'tax',
@@ -617,11 +619,11 @@ function SaleDetailModal({
       align: 'right',
       cell: (line) => (
         <span className="text-xs text-slate-500">
-          {qtyOf(line.tax_rate)} % · {moneyOf(line.tax_amount)}
+          {qtyOf(line.tax_rate)} % · <Money value={line.tax_amount} layout="inline" />
         </span>
       ),
     },
-    { key: 'total', label: 'Total ligne', align: 'right', cell: (line) => <span className="font-semibold">{moneyOf(line.line_total)}</span> },
+    { key: 'total', label: 'Total ligne', align: 'right', cell: (line) => <span className="font-semibold"><Money value={line.line_total} layout="inline" /></span> },
     {
       key: 'returned',
       label: 'Retourné',
@@ -639,24 +641,24 @@ function SaleDetailModal({
 
   const paymentColumns: Column<Payment>[] = [
     { key: 'method', label: 'Mode', cell: (p) => <Badge tone={p.method === 'credit' ? 'amber' : 'blue'}>{p.method_label}</Badge> },
-    { key: 'amount', label: 'Montant', align: 'right', cell: (p) => <span className="font-semibold">{moneyOf(p.amount)}</span> },
-    { key: 'tendered', label: 'Remis', align: 'right', cell: (p) => (p.tendered === null ? '—' : moneyOf(p.tendered)) },
-    { key: 'change', label: 'Monnaie', align: 'right', cell: (p) => (p.change === null ? '—' : moneyOf(p.change)) },
+    { key: 'amount', label: 'Montant', align: 'right', cell: (p) => <span className="font-semibold"><Money value={p.amount} layout="inline" /></span> },
+    { key: 'tendered', label: 'Remis', align: 'right', cell: (p) => (p.tendered === null ? '—' : <Money value={p.tendered} layout="inline" />) },
+    { key: 'change', label: 'Monnaie', align: 'right', cell: (p) => (p.change === null ? '—' : <Money value={p.change} layout="inline" />) },
     { key: 'reference', label: 'Référence', cell: (p) => <span className="text-xs text-slate-500">{p.reference || '—'}</span> },
     { key: 'card', label: 'Carte', align: 'center', cell: (p) => (p.card_last4 ? <span className="font-mono text-xs">•••• {p.card_last4}</span> : '—') },
   ]
 
-  const totals: [string, string][] = sale
+  const totals: [string, ReactNode][] = sale
     ? [
-        ['Sous-total', moneyOf(sale.subtotal)],
-        ['Remises ligne', moneyOf(sale.discount_total)],
+        ['Sous-total', <Money value={sale.subtotal} layout="inline" />],
+        ['Remises ligne', <Money value={sale.discount_total} layout="inline" />],
         ...(sale.discount_approval
-          ? [['Remise approuvée par', `${sale.discount_approval.approver} (${num(sale.discount_approval.percent)} %)`] as [string, string]]
+          ? [['Remise approuvée par', `${sale.discount_approval.approver} (${num(sale.discount_approval.percent)} %)`] as [string, ReactNode]]
           : []),
-        ['Remise fidélité', moneyOf(sale.loyalty_discount)],
-        ['Total HT', moneyOf(sale.total_without_tax)],
-        ['TVA', moneyOf(sale.tax_total)],
-        ['Reste dû', moneyOf(sale.balance_due)],
+        ['Remise fidélité', <Money value={sale.loyalty_discount} layout="inline" />],
+        ['Total HT', <Money value={sale.total_without_tax} layout="inline" />],
+        ['TVA', <Money value={sale.tax_total} layout="inline" />],
+        ['Reste dû', <Money value={sale.balance_due} layout="inline" />],
       ]
     : []
 
@@ -747,11 +749,11 @@ function SaleDetailModal({
               <hr className="my-2 border-dashed border-slate-300 dark:border-white/10" />
               <div className="flex items-baseline justify-between">
                 <span className="text-xs font-bold uppercase tracking-wide text-slate-500">Total TTC</span>
-                <span className="text-xl font-extrabold text-slate-900 dark:text-white">{moneyOf(sale.grand_total)}</span>
+                <span className="text-xl font-extrabold text-slate-900 dark:text-white"><Money value={sale.grand_total} layout="inline" /></span>
               </div>
               <div className="mt-2 flex flex-wrap gap-2 text-[11px]">
-                <Badge tone="slate">Réglé {moneyOf(sale.paid_total)}</Badge>
-                <Badge tone={num(sale.credit_amount) > 0 ? 'amber' : 'slate'}>Crédit {moneyOf(sale.credit_amount)}</Badge>
+                <Badge tone="slate">Réglé <Money value={sale.paid_total} layout="inline" /></Badge>
+                <Badge tone={num(sale.credit_amount) > 0 ? 'amber' : 'slate'}>Crédit <Money value={sale.credit_amount} layout="inline" /></Badge>
                 <Badge tone="violet">{plural(sale.points_earned, 'point gagné', 'points gagnés')}</Badge>
                 {sale.points_redeemed > 0 && <Badge tone="blue">{plural(sale.points_redeemed, 'point utilisé', 'points utilisés')}</Badge>}
               </div>
@@ -770,7 +772,7 @@ function SaleDetailModal({
                         {p.operator ? ` · ${p.operator}` : ''}
                         {p.card_last4 ? ` · •••• ${p.card_last4}` : ''}
                       </span>
-                      <span className="font-semibold text-slate-800 dark:text-slate-100">{moneyOf(p.amount)}</span>
+                      <span className="font-semibold text-slate-800 dark:text-slate-100"><Money value={p.amount} layout="inline" /></span>
                     </li>
                   ))}
                 </ul>
@@ -958,6 +960,7 @@ function DocumentModal({
 }
 
 function VoidModal({ sale, onClose, onVoided }: { sale: Sale; onClose: () => void; onVoided: () => void }) {
+  const { mainText } = useDisplayCurrency()
   const [reason, setReason] = useState('')
   const [localError, setLocalError] = useState('')
   const [confirmOpen, setConfirmOpen] = useState(false)
@@ -1031,12 +1034,12 @@ function VoidModal({ sale, onClose, onVoided }: { sale: Sale; onClose: () => voi
               {sale.branch_name} · {customerLabel(sale)} · {dateTimeLabel(sale.occurred_at || sale.created_at)}
             </p>
             <p className="mt-1 font-semibold text-slate-700 dark:text-slate-200">
-              {plural(sale.lines.length, 'ligne')} · {moneyOf(sale.grand_total)} TTC · {moneyOf(sale.paid_total)} réglés
+              {plural(sale.lines.length, 'ligne')} · <Money value={sale.grand_total} layout="inline" /> TTC · <Money value={sale.paid_total} layout="inline" /> réglés
             </p>
           </div>
           <div className="rounded-2xl bg-amber-500/10 px-4 py-3 text-[11px] leading-relaxed text-amber-800 dark:text-amber-200">
             Cette annulation réintègre chaque ligne au stock, retire le montant des espèces de la séance de caisse et
-            marque la vente « Annulée ». Rien n’est supprimé. Ici {moneyOf(sale.cash_total)} ont été encaissés en
+            marque la vente « Annulée ». Rien n’est supprimé. Ici <Money value={sale.cash_total} layout="inline" /> ont été encaissés en
             espèces : si la séance d’origine est déjà clôturée, ouvrez une caisse avant d’annuler.
           </div>
           {sale.status !== 'completed' && (
@@ -1054,7 +1057,7 @@ function VoidModal({ sale, onClose, onVoided }: { sale: Sale; onClose: () => voi
         danger
         title="Confirmer l’annulation"
         confirmLabel={mut.pending ? 'Envoi…' : 'Annuler la vente'}
-        message={`Annuler ${sale.number} (${money(num(sale.grand_total))}) avec le motif « ${reason.trim()} » ? Stock réintégré, caisse débitée et écriture d’audit : opération irréversible et non rejouable hors-ligne.`}
+        message={`Annuler ${sale.number} (${mainText(sale.grand_total)}) avec le motif « ${reason.trim()} » ? Stock réintégré, caisse débitée et écriture d’audit : opération irréversible et non rejouable hors-ligne.`}
         onCancel={() => setConfirmOpen(false)}
         onConfirm={() => {
           if (mut.pending) return
@@ -1084,6 +1087,7 @@ function ReturnModal({
   onDone: () => void
 }) {
   const { net } = useApp()
+  const { mainText } = useDisplayCurrency()
   // Lecture fraîche : returned_quantity évolue à chaque avoir, on repart du serveur.
   const view = useAsync(() => sales.get(sale.id), [sale.id])
   const current = view.data ?? sale
@@ -1115,7 +1119,7 @@ function ReturnModal({
         sale: current.id,
         lines: selectedIds.map((line) => ({
           sale_line: line.id,
-          quantity: String(num(quantities[line.id] ?? '0')),
+          quantity: parseDecimalInput((quantities[line.id] ?? '0').trim(), 3) ?? '0',
         })),
         reason: input.reason,
         restock,
@@ -1154,10 +1158,16 @@ function ReturnModal({
     if (reason.trim().length > 255) return 'Motif limité à 255 caractères.'
     if (selectedIds.length === 0) return 'Sélectionnez au moins une ligne à retourner.'
     const bad = selectedIds.find((line) => {
-      const value = num(quantities[line.id])
-      return !(value > 0) || value > returnable(line)
+      const parsed = parseDecimalInput((quantities[line.id] ?? '').trim(), 3)
+      if (parsed === null || !(Number(parsed) > 0) || Number(parsed) > returnable(line)) return true
+      return false
     })
-    if (bad) return `${bad.sku} : quantité entre 0 et ${qtyOf(returnable(bad))} (retournable).`
+    if (bad) {
+      const parsed = parseDecimalInput((quantities[bad.id] ?? '').trim(), 3)
+      return parsed === null
+        ? `${bad.sku} : quantité invalide (format Excel, 3 décimales max, ex. 1 ou 0.500).`
+        : `${bad.sku} : quantité entre 0 et ${qtyOf(returnable(bad))} (retournable).`
+    }
     return ''
   }
 
@@ -1169,7 +1179,10 @@ function ReturnModal({
   }
 
   // Seules des UNITÉS sont agrégées ici (lecture seule) : le montant du avoir est produit par le serveur.
-  const selectedUnits = selectedIds.reduce((sum, line) => sum + num(quantities[line.id] ?? '0'), 0)
+  const selectedUnits = selectedIds.reduce((sum, line) => {
+    const parsed = parseDecimalInput((quantities[line.id] ?? '0').trim(), 3)
+    return sum + (parsed === null ? 0 : Number(parsed))
+  }, 0)
 
   return (
     <>
@@ -1210,7 +1223,7 @@ function ReturnModal({
             <p className="mt-1 text-emerald-700 dark:text-emerald-300">
               {result.queued
                 ? 'Gardé sur ce poste : le numéro d’avoir et le montant remboursé s’afficheront dès que la caisse répondra.'
-                : `Remboursement : ${result.refund === null ? 'montant pas encore relu' : moneyOf(result.refund)}${refund ? ` par ${refundMethods.find((m) => m.value === method)?.label ?? method}` : ' (aucun remboursement demandé)'}.`}
+                : `Remboursement : ${result.refund === null ? 'montant pas encore relu' : mainText(result.refund)}${refund ? ` par ${refundMethods.find((m) => m.value === method)?.label ?? method}` : ' (aucun remboursement demandé)'}.`}
             </p>
           </div>
           <p className="text-[11px] leading-relaxed text-slate-500">
@@ -1270,7 +1283,7 @@ function ReturnModal({
                           onChange={(e) => setQuantities((prev) => ({ ...prev, [line.id]: e.target.value }))}
                         />
                       </div>
-                      <span className="w-24 text-right text-[11px] text-slate-500">{moneyOf(line.unit_price)} / u</span>
+                      <span className="w-24 text-right text-[11px] text-slate-500"><Money value={line.unit_price} layout="inline" /> / u</span>
                     </li>
                   )
                 })}

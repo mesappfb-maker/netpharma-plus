@@ -9,12 +9,14 @@
 $ErrorActionPreference = "Stop"
 
 $Racine = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-# La version vient de backend\core\product.py : un seul endroit fait foi, aucun « 1.1.1 » oublié
+# La version vient de backend\core\product.py : un seul endroit fait foi, aucun « 1.1.3 » oublié
 # dans ce script ne peut produire un installeur mal nommé.
 $Version = (
     Select-String -Path (Join-Path $Racine "backend\core\product.py") -Pattern '^VERSION\s*=\s*"([^"]+)"'
 ).Matches[0].Groups[1].Value.Trim()
 if (-not $Version) { throw "Version introuvable dans backend\core\product.py." }
+# VIProductVersion de NSIS attend exactement quatre champs numériques (x.x.x.x).
+$FileVersion = if ($Version -match '^\d+\.\d+\.\d+\.\d+$') { $Version } elseif ($Version -match '^\d+\.\d+\.\d+$') { "$Version.0" } else { throw "Version non compatible avec l'installeur Windows : $Version" }
 $Staging = Join-Path $Racine "packaging\staging"
 $Livraison = Join-Path $Racine "livraison\NetPharmaPlus-$Version"
 $Installeur = "NetPharmaPlus-Setup-$Version.exe"
@@ -25,7 +27,7 @@ Etape "Serveur local congelé (PyInstaller, mode onedir)"
 Push-Location (Join-Path $Racine "backend")
 try {
     $env:DJANGO_SETTINGS_MODULE = "config.settings.local"
-    python -m PyInstaller --noconfirm `
+    python -m PyInstaller --noconfirm --clean `
         --distpath (Join-Path $env:TEMP "netpharma-emballage-dist") `
         --workpath (Join-Path $env:TEMP "netpharma-emballage-build") `
         netpharma-serveur.spec
@@ -95,6 +97,13 @@ foreach ($doc in @("INSTALLATION.md", "HORS_LIGNE_ET_DESKTOP.md", "NOUVEAUTES.md
     if (-not (Test-Path $source)) { throw "Le guide client « $doc » est introuvable : l'installeur partirait sans documentation." }
     Copy-Item $source (Join-Path $Staging "documentation")
 }
+# Une documentation restée à l'ancienne version ne doit jamais partir dans l'installeur.
+foreach ($doc in @("INSTALLATION.md", "NOUVEAUTES.md")) {
+    $stagedDoc = Join-Path $Staging "documentation\$doc"
+    if (-not (Select-String -Path $stagedDoc -Pattern ([regex]::Escape($Version)) -Quiet -ErrorAction SilentlyContinue)) {
+        throw "Le guide embarqué $doc ne porte pas la version $Version : mettez la documentation à jour avant de construire."
+    }
+}
 $Webview = Get-ChildItem -Path (Join-Path $Racine "packaging\webview2") -Filter "*.exe" -ErrorAction SilentlyContinue |
     Select-Object -First 1
 if ($Webview) {
@@ -142,7 +151,7 @@ if (-not (Test-Path $Livraison)) { New-Item -ItemType Directory -Path $Livraison
 Push-Location $Racine
 try {
     # Chemins absolus : makensis ne doit rien résoudre par rapport au répertoire courant.
-    & $Makensis "-DVERSION=$Version" "-DSTAGING=$Staging" "-DICON=$Ico" "-DWELCOME_BITMAP=$WelcomeBmp" "-DHEADER_BITMAP=$HeaderBmp" "packaging\installeur.nsi"
+    & $Makensis "-DVERSION=$Version" "-DFILEVERSION=$FileVersion" "-DSTAGING=$Staging" "-DICON=$Ico" "-DWELCOME_BITMAP=$WelcomeBmp" "-DHEADER_BITMAP=$HeaderBmp" "packaging\installeur.nsi"
     if ($LASTEXITCODE -ne 0) { throw "makensis a échoué ($LASTEXITCODE)." }
 }
 finally { Pop-Location }

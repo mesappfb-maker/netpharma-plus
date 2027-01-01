@@ -292,7 +292,7 @@ def test_api_ecommerce_masque_le_secret_et_reserve_les_settings(
     assert SECRET not in json.dumps(saved.data)
     assert EcommerceEndpoint.objects.get(company=company).secret == SECRET
 
-    # Un secret vide conserve le secret existant ; l'API ne le divulgue jamais.
+    # Un secret vide conserve le secret existant ; l'état courant ne le divulgue jamais.
     with django_capture_on_commit_callbacks(execute=True):
         kept = admin.post(
             "/api/v1/ecommerce/",
@@ -302,6 +302,26 @@ def test_api_ecommerce_masque_le_secret_et_reserve_les_settings(
     assert kept.status_code == 200
     assert EcommerceEndpoint.objects.get(company=company).secret == SECRET
     assert SECRET not in json.dumps(kept.data)
+    assert SECRET not in json.dumps(admin.get("/api/v1/ecommerce/").data)
+
+    # Affichage explicite pour copie : mot de passe du compte obligatoire, puis journal d'audit.
+    from audit.models import AuditLog
+
+    without_password = admin.post("/api/v1/ecommerce/", {"action": "reveal"}, format="json")
+    assert without_password.status_code == 403
+    wrong_password = admin.post(
+        "/api/v1/ecommerce/", {"action": "reveal", "password": "mauvais"}, format="json"
+    )
+    assert wrong_password.status_code == 403
+    with django_capture_on_commit_callbacks(execute=True):
+        revealed = admin.post(
+            "/api/v1/ecommerce/", {"action": "reveal", "password": PASSWORD}, format="json"
+        )
+    assert revealed.status_code == 200, revealed.data
+    assert revealed.data["secret"] == SECRET
+    assert AuditLog.objects.filter(
+        model_name="EcommerceEndpoint", reason__contains="Consultation du secret partagé"
+    ).exists()
 
     # Événement de test signé et livré, puis relance des échecs.
     with django_capture_on_commit_callbacks(execute=True):

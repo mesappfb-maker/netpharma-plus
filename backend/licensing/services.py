@@ -1,19 +1,34 @@
 """Activation et renouvellement : le serveur est la seule autorité qui délivre et révoque.
 
-Le jeton signé sert au poste à se ré-authentifier sans compte (heartbeat) et à mesurer
-sa grâce hors-ligne ; il ne remplace jamais le contrôle serveur, qui revoit la licence
-à chaque renouvellement.
+Deux formats de clés coexistent :
+- les clés signées Ed25519 `NPHA1.<payload>.<signature>` (édition locale 1.1.4+) : la signature,
+  le code machine et l'expiration sont vérifiés localement, sans réseau ;
+- les clés historiques `NPHA-XXXX-XXXX-XXXX` (tests et éditions hébergées tant que
+  `LICENSE_SIGNED_ONLY` n'est pas activé).
+
+Le jeton signé sert au poste à se ré-authentifier sans compte (heartbeat) et à mesurer sa grâce
+hors-ligne ; il ne remplace jamais le contrôle serveur, qui revoit la licence à chaque
+renouvellement.
 """
 
 from datetime import timedelta
 
+from django.conf import settings
 from django.core import signing
 from django.db import transaction
 from django.utils import timezone
 from rest_framework.exceptions import APIException
 
 from core.base_models import ArchivableModel
+from licensing import machine as license_machine
 from licensing.models import WEB_FINGERPRINT_PREFIX, Activation, License
+from licensing.records import sync_signed_license
+from licensing.signing import (
+    PUBLIC_KEY_B64,
+    LicenseKeyError,
+    license_expires_at,
+    parse_license_key,
+)
 
 TOKEN_SALT = "netpharma.license"
 # Jetons émis avant le changement de marque : ils restent vérifiables jusqu'à leur expiration,
@@ -34,7 +49,15 @@ class LicenseRefused(APIException):
     default_detail = "Licence refusée."
 
 
+def _signed_only() -> bool:
+    return bool(getattr(settings, "LICENSE_SIGNED_ONLY", False))
+
+
 def _ensure_usable(license_obj):
+    if _signed_only() and not license_obj.signed_key:
+        raise LicenseRefused(
+            "Cette licence historique n'est plus valide : saisissez une nouvelle clé de licence signée."
+        )
     if license_obj.status == ArchivableModel.Status.ARCHIVED:
         raise LicenseRefused("Cette licence a été révoquée.")
     if license_obj.status == ArchivableModel.Status.INACTIVE:
@@ -62,11 +85,43 @@ def _too_many_web_seats(license_obj):
     )
 
 
-def activate(*, key, fingerprint, device_name="", ip=None):
-    license_obj = License.objects.filter(key__iexact=key).select_related("company").first()
-    if license_obj is None:
-        raise LicenseRefused("Clé de licence inconnue.")
+def verify_signed_license_for_machine(key: str) -> dict:
+    """Vérifie une clé signée NPHA1 pour cette machine (signature, machine, expiration)."""
+    public_key = getattr(settings, "LICENSE_PUBLIC_KEY", PUBLIC_KEY_B64)
+    try:
+        payload = parse_license_key((key or "").strip(), public_key_b64=public_key)
+    except LicenseKeyError as exc:
+        raise LicenseRefused(str(exc)) from exc
+    expected_machine = license_machine.server_machine_code()
+    if payload["machine"] != expected_machine:
+        raise LicenseRefused(
+            "Cette clé de licence est liée à une autre machine (code machine différent). "
+            "Demandez une clé pour cette installation."
+        )
+    expires_at = license_expires_at(payload)
+    if expires_at is not None and expires_at <= timezone.now():
+        raise LicenseRefused(f"Cette licence a expiré le {expires_at:%d/%m/%Y}.")
+    return payload
 
+
+def _resolve_company_for_payload(payload: dict):
+    from companies.models import Company
+
+    existing = License.objects.filter(license_uid=payload["lid"]).select_related("company").first()
+    if existing is not None:
+        return existing.company
+    companies = list(Company.objects.order_by("id")[:2])
+    if len(companies) == 1:
+        return companies[0]
+    named = Company.objects.filter(name__iexact=payload["client"].strip()).first()
+    if named is not None:
+        return named
+    raise LicenseRefused(
+        "Aucune entreprise locale ne correspond à cette licence : configurez d'abord cette installation."
+    )
+
+
+def _activate_on_license(license_obj, *, fingerprint, device_name, ip):
     with transaction.atomic():
         license_obj = License.objects.select_for_update().select_related("company").get(pk=license_obj.pk)
         _ensure_usable(license_obj)
@@ -105,6 +160,23 @@ def activate(*, key, fingerprint, device_name="", ip=None):
             activation.save(update_fields=["deactivated_at", "device_name", "last_seen_at", "last_ip", "updated_at"])
 
     return activation
+
+
+def activate(*, key, fingerprint, device_name="", ip=None):
+    cleaned = (key or "").strip()
+    if _signed_only() or cleaned.startswith("NPHA1."):
+        payload = verify_signed_license_for_machine(cleaned)
+        with transaction.atomic():
+            company = _resolve_company_for_payload(payload)
+            license_obj, _created = sync_signed_license(company, cleaned, payload)
+            return _activate_on_license(
+                license_obj, fingerprint=fingerprint, device_name=device_name, ip=ip
+            )
+
+    license_obj = License.objects.filter(key__iexact=cleaned).select_related("company").first()
+    if license_obj is None:
+        raise LicenseRefused("Clé de licence inconnue.")
+    return _activate_on_license(license_obj, fingerprint=fingerprint, device_name=device_name, ip=ip)
 
 
 def resume(*, fingerprint, ip=None):
@@ -198,10 +270,16 @@ def activation_payload(activation, *, reveal_key=False):
     """Réponse d'activation. Seule l'activation explicite avec la clé complète la renvoie ;
     reprise, heartbeat et renouvellement ne rendent qu'une clé masquée."""
     license_obj = activation.license
-    key = license_obj.key if reveal_key else f"{license_obj.key[:5]}••••-••••-{license_obj.key[-4:]}"
+    if reveal_key:
+        key = license_obj.key
+    elif license_obj.key.startswith("NPHA1."):
+        key = f"{license_obj.key[:10]}…{license_obj.key[-4:]}"
+    else:
+        key = f"{license_obj.key[:5]}…-…-{license_obj.key[-4:]}"
     return {
         "license": {
             "key": key,
+            "plan_type": license_obj.plan_type or "",
             "company": license_obj.company.name,
             "label": license_obj.label,
             "expires_at": license_obj.expires_at.isoformat(),

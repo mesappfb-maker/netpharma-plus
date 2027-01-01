@@ -65,6 +65,31 @@ def test_creation_refuse_un_montant_invalide_avec_champ_precis(login, super_admi
     assert Product.objects.count() == before
 
 
+def test_creation_grammaire_excel_et_refus_des_ambiguites(login, super_admin, branch, company):
+    client = login(super_admin, branch)
+    response = client.post(
+        "/api/v1/products/",
+        _payload(company, sale_price="13,800", cost_price="0,50", min_stock="1.234"),
+        format="json",
+    )
+    assert response.status_code == 201, response.data
+    item = Product.objects.get(pk=response.data["id"])
+    assert item.sale_price == Decimal("13800.00")
+    assert item.cost_price == Decimal("0.50")
+    assert item.variants.get(is_default=True).min_stock == Decimal("1.234")
+
+    for ambiguous in ("0,500", "1 500,000", "123 456,789"):
+        before = Product.objects.count()
+        rejected = client.post(
+            "/api/v1/products/",
+            _payload(company, sale_price=ambiguous),
+            format="json",
+        )
+        assert rejected.status_code == 422
+        assert _field_error(rejected, "sale_price")
+        assert Product.objects.count() == before
+
+
 def test_creation_trop_de_decimales_message_francais(login, super_admin, branch, company):
     client = login(super_admin, branch)
     response = client.post(

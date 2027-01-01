@@ -37,7 +37,7 @@ FAMILLES_DEPENSES = [
     ("rent", "Loyer", ["loyer*", "bail*", "location*"]),
     ("utilities", "Électricité et eau", ["electricit*", "eau", "forage*", "generateur*", "courant"]),
     ("telecom", "Internet et communication", ["internet", "telephone*", "forfait*", "abonnement*", "sms", "whatsapp"]),
-    ("transport", "Transport", ["transport*", "carburant*", "essence", "livraison*", "camion*", "taxi*", "deplacement*"]),
+    ("transport", "Transport", ["transport*", "manutention*", "carburant*", "essence", "livraison*", "camion*", "taxi*", "deplacement*"]),
     ("security", "Sécurité", ["securit*", "gardien*", "vigile*", "surveillance"]),
     ("packaging", "Emballages", ["emballage*", "sachet*", "carton*", "film*", "etiquette*"]),
     ("maintenance", "Réparations et entretien", ["reparation*", "panne*", "entretien*", "maintenance", "plombier*", "electricien*"]),
@@ -149,8 +149,8 @@ MOIS_FRANCAIS = (
 
 
 def lisible(valeur) -> str:
-    """Un montant que le gérant peut lire à voix haute : 9.615.046,98 et non 9615046.98."""
-    return f"{Decimal(str(valeur)):,.2f}".replace(",", "|").replace(".", ",").replace("|", ".")
+    """Un montant au format des factures Excel : 9,615,046.98 et non 9615046.98."""
+    return f"{Decimal(str(valeur)):,.2f}"
 
 
 def jour_lisible(iso: str) -> str:
@@ -219,6 +219,11 @@ def mois_courant(branch_ids):
     return mois_de(f"{aujourdhui.year:04d}-{aujourdhui.month:02d}")
 
 
+def aujourdhui(branch_ids):
+    """La date du jour dans le fuseau du magasin, pour le rapport journalier par défaut."""
+    return datetime.now(ZoneInfo(_fuseau(branch_ids))).date()
+
+
 def _controler_periode(debut, fin):
     if fin < debut:
         raise InvalidPeriod("Le dernier jour vient avant le premier.")
@@ -230,6 +235,46 @@ def _requete_ventes(branch_ids, t0, t1):
     return Sale.objects.filter(
         branch_id__in=branch_ids, occurred_at__gte=t0, occurred_at__lte=t1
     ).exclude(status=Sale.Status.VOIDED)
+
+
+def _ajustement_annulations(branch_ids, t0, t1):
+    """Neutralise dans le CMV les mouvements de stock des tickets annulés.
+
+    Les ventes annulées sont hors chiffre d'affaires (décision des rapports). Le grand livre a
+    pourtant gardé la sortie ``SALE`` puis la remise en stock ``SALE_REVERSAL`` : sur une journée
+    ou un mois, cette variation ferait apparaître un bénéfice ou une perte sans vente. On ajoute
+    donc au CMV la variation signée de valeur de ces mouvements : sortie négative → on retire le
+    coût du CMV ; remise en stock positive → on le rajoute. Le même jour, les deux s'annulent.
+    """
+    rows = list(
+        StockMovement.objects.filter(
+            branch_id__in=branch_ids,
+            created_at__gte=t0,
+            created_at__lte=t1,
+            reference_type="Sale",
+            movement_type__in=(MovementType.SALE, MovementType.SALE_REVERSAL),
+        ).values("reference_id", "quantity", "unit_cost")
+    )
+    candidats = {
+        int(str(row["reference_id"]).strip())
+        for row in rows
+        if str(row["reference_id"] or "").strip().isdigit()
+    }
+    if not candidats:
+        return Decimal("0")
+    annules = set(
+        Sale.objects.filter(
+            pk__in=candidats, branch_id__in=branch_ids, status=Sale.Status.VOIDED
+        ).values_list("pk", flat=True)
+    )
+    if not annules:
+        return Decimal("0")
+    ajustement = Decimal("0")
+    for row in rows:
+        raw = str(row["reference_id"] or "").strip()
+        if raw.isdigit() and int(raw) in annules:
+            ajustement += Decimal(row["quantity"] or 0) * Decimal(row["unit_cost"] or 0)
+    return quantize_money(ajustement)
 
 
 def _section_ventes(branch_ids, t0, t1, fuseau, conv: _Convertisseur):
@@ -485,6 +530,7 @@ def _section_achats(branch_ids, t0, t1):
         GoodsReceipt.objects.filter(
             order__branch_id__in=branch_ids, received_at__gte=t0, received_at__lte=t1
         )
+        .exclude(order__status=PurchaseOrder.Status.CANCELLED)
         .select_related("order__supplier")
         .annotate(
             valeur=Coalesce(
@@ -520,16 +566,19 @@ def _section_achats(branch_ids, t0, t1):
     }
 
 
-def _valeur_stock(branch_ids, a_moment):
+def _valeur_stock(branch_ids, a_moment, *, strict=False):
     """Quantité et valeur du stock d'un périmètre à une date donnée, reconstituées par le grand livre.
 
     « balance_after » ne renseigne que le dernier mouvement de chaque (branche, variante) : la
     quantité au moment choisi s'obtient donc par somme signée des mouvements antérieurs, et le
     coût retenu est celui du tout dernier mouvement antérieur — la valeur de marchandise telle
     qu'elle était inscrite dans les livres à cette date, pas le prix de la fiche produit d'aujourd'hui.
+    Avec ``strict=True``, les mouvements posés exactement à l'instant choisi restent au jour qui
+    commence : c'est l'ouverture du rapport journalier.
     """
+    filtre = {"created_at__lt": a_moment} if strict else {"created_at__lte": a_moment}
     presence = (
-        StockMovement.objects.filter(created_at__lte=a_moment, branch_id__in=branch_ids)
+        StockMovement.objects.filter(branch_id__in=branch_ids, **filtre)
         .order_by()
         .values("variant_id", "branch_id")
         .annotate(quantite=Sum("quantity"), dernier_id=Max("id"))
@@ -542,19 +591,95 @@ def _valeur_stock(branch_ids, a_moment):
     quantite = Decimal("0")
     valeur = Decimal("0")
     lignes = {}
+    negatifs = []
     for row in presence:
         q = Decimal(row["quantite"] or 0)
-        if q <= 0:
+        if q == 0:
             continue
-        valeur += q * couts.get(row["dernier_id"], Decimal("0"))
+        cout = couts.get(row["dernier_id"], Decimal("0"))
+        # Un stock négatif (ajustement, écart) reste une dette : il doit réduire la valeur de
+        # clôture ET être signalé clairement dans le rapport, jamais masqué.
+        valeur += q * cout
         quantite += q
         lignes[row["variant_id"]] = lignes.get(row["variant_id"], Decimal("0")) + q
+        if q < 0:
+            negatifs.append(
+                {
+                    "branch_id": row["branch_id"],
+                    "variant_id": row["variant_id"],
+                    "quantite": q,
+                    "valeur_cout": quantize_money(q * cout),
+                }
+            )
     return {
         "valeur": _argent(valeur),
         "unites": _parts(quantite),
         "references": len(lignes),
         "par_variant": lignes,
+        "negatifs": negatifs,
     }
+
+
+def _negatifs_payload(negatifs):
+    """Liste lisible des références en stock négatif à la clôture, avec leur valeur au coût."""
+    if not negatifs:
+        return {"negatifs": [], "negatifs_nombre": 0, "negatifs_valeur": "0.00"}
+    from branches.models import Branch
+    from products.models import ProductVariant
+
+    branches = Branch.objects.in_bulk({item["branch_id"] for item in negatifs if item["branch_id"]})
+    variants = ProductVariant.objects.select_related("product").in_bulk(
+        {item["variant_id"] for item in negatifs if item["variant_id"]}
+    )
+    rows = []
+    total = Decimal("0")
+    for item in negatifs:
+        variant = variants.get(item["variant_id"])
+        branch = branches.get(item["branch_id"])
+        total += item["valeur_cout"]
+        rows.append(
+            {
+                "variant": item["variant_id"],
+                "branche_id": item["branch_id"],
+                "sku": variant.sku if variant is not None else "",
+                "nom": variant.product.name if variant is not None else "Référence inconnue",
+                "variante": (variant.name if variant is not None else "") or "",
+                "branche": branch.name if branch is not None else "",
+                "quantite": _parts(item["quantite"]),
+                "valeur_cout": _argent(item["valeur_cout"]),
+            }
+        )
+    rows.sort(key=lambda row: (row["nom"].lower(), row["branche"], row["sku"]))
+    return {
+        "negatifs": rows[:100],
+        "negatifs_nombre": len(rows),
+        "negatifs_valeur": _argent(total),
+    }
+
+
+def _valeur_vente_stock(par_variant, conv: _Convertisseur, moment) -> Decimal:
+    """Valeur du stock au prix de vente catalogue, dans la devise de référence du rapport.
+
+    Le grand livre garde le coût d'achat ; cette valorisation ajoute la lecture commerçante
+    (prix de vente = coût + marge potentielle) pour que le rapport journalier ne se lise pas
+    comme une perte de trésorerie quand seul le coût est affiché.
+    """
+    from products.models import ProductVariant
+
+    ids = [int(variant_id) for variant_id, qty in par_variant.items() if Decimal(qty or 0) != 0]
+    if not ids:
+        return Decimal("0")
+    rows = ProductVariant.objects.filter(id__in=ids).values(
+        "id", "price", "currency_id", "product__currency_id"
+    )
+    total = Decimal("0")
+    for row in rows:
+        quantite = Decimal(par_variant.get(row["id"], 0) or 0)
+        if quantite == 0:
+            continue
+        cid = row["currency_id"] or row["product__currency_id"]
+        total += conv.convertir(Decimal(row["price"] or 0) * quantite, cid, moment)
+    return quantize_money(total)
 
 
 def _section_inventaire(branch_ids, t0, t1, fuseau):
@@ -611,6 +736,7 @@ def _section_inventaire(branch_ids, t0, t1, fuseau):
         "pertes_constatees": _argent(pertes),
         "par_nature": natures,
         "stocks_actuels": _etats_de_stock(branch_ids, t1, fuseau),
+        **_negatifs_payload(fin.get("negatifs") or []),
     }
 
 
@@ -699,21 +825,25 @@ def _section_depenses(branch_ids, t0, t1, conv: _Convertisseur):
     }
 
 
-def _resultat(ventes, achats, inventaire, depenses):
+def _resultat(ventes, achats, inventaire, depenses, ajustement_annulations=Decimal("0")):
     """Le compte de résultat, tel que l'établit un gérant de supermarché."""
-    chiffre = Decimal(ventes["total"])
+    ventes_brutes = Decimal(ventes["total"])
+    retours = Decimal((ventes.get("retours") or {}).get("montant") or 0)
+    chiffre = quantize_money(ventes_brutes - retours)
     stock_initial = Decimal(inventaire["stock_initial"])
     stock_final = Decimal(inventaire["stock_final"])
     cout_direct = Decimal(ventes["cout_direct"])
     marchandises = Decimal(achats["marchandises"])
     autres = Decimal(achats["autres_entrees"])
     entrees = quantize_money(marchandises + autres)
-    cmv = quantize_money(stock_initial + entrees - stock_final)
+    cmv = quantize_money(stock_initial + entrees - stock_final + Decimal(ajustement_annulations or 0))
     benefice_brut = quantize_money(chiffre - cmv)
     charges = Decimal(depenses["total"])
     benefice_net = quantize_money(benefice_brut - charges)
     return {
         "chiffre_affaires": _argent(chiffre),
+        "ventes_brutes": _argent(ventes_brutes),
+        "retours_deduits": _argent(retours),
         "stock_initial": _argent(stock_initial),
         "achats": _argent(marchandises),
         "autres_entrees": _argent(autres),
@@ -736,7 +866,7 @@ def _phrases(ventes, resultat, inventaire, comparaison):
     """L'analyse automatique : des phrases que le gérant peut recopier dans son carnet."""
     notes = [
         "Chiffre d’affaires de {} sur {} jour(s) d’activité.".format(
-            lisible(ventes["total"]), ventes["jours_actifs"] or 1
+            lisible(resultat["chiffre_affaires"]), ventes["jours_actifs"] or 1
         ),
         "Coût des marchandises vendues : {} (écart de {} avec le coût direct des lignes de vente).".format(
             lisible(resultat["cout_marchandises_vendues"]), lisible(resultat["ecart_cout"])
@@ -775,6 +905,13 @@ def _phrases(ventes, resultat, inventaire, comparaison):
     stocks = inventaire["stocks_actuels"]
     if stocks["rupture"]:
         notes.append(f"{len(stocks['rupture'])} référence(s) sont en rupture de stock.")
+    if int(inventaire.get("negatifs_nombre") or 0) > 0:
+        notes.append(
+            "ALERTE stock négatif : {} référence(s) pour une valeur au coût de {} — "
+            "régularisez par une entrée ou un inventaire.".format(
+                inventaire["negatifs_nombre"], lisible(inventaire["negatifs_valeur"])
+            )
+        )
     if stocks["dormants"]:
         notes.append(
             f"{len(stocks['dormants'])} référence(s) dorment : aucune vente depuis 45 jours."
@@ -815,7 +952,10 @@ def rapport(branch_ids, debut, fin):
     achats = _section_achats(branch_ids, t0, t1)
     inventaire = _section_inventaire(branch_ids, t0, t1, fuseau)
     depenses = _section_depenses(branch_ids, t0, t1, conv)
-    compte = _resultat(ventes, achats, inventaire, depenses)
+    compte = _resultat(
+        ventes, achats, inventaire, depenses,
+        ajustement_annulations=_ajustement_annulations(branch_ids, t0, t1),
+    )
     analyse_produits = _produits(branch_ids, t0, t1, ventes, inventaire, conv)
 
     duree = (fin - debut).days + 1
@@ -841,6 +981,313 @@ def rapport(branch_ids, debut, fin):
         "produits": analyse_produits,
         "comparaison": comparaison,
         "analyse": _phrases(ventes, compte, inventaire, comparaison),
+    }
+
+
+def _phrases_jour(jour, ventes, resultat, stock, depenses, fin=None):
+    """Le résumé de la journée (ou de la période) en phrases, dans l'écriture Excel des rapports."""
+    fin = fin or jour
+    if fin == jour:
+        moment_lisible = f"le {jour_lisible(jour.isoformat())}"
+        debut_phrase = "du début de la journée"
+        fin_phrase = "en fin de journée"
+    else:
+        moment_lisible = f"du {jour_lisible(jour.isoformat())} au {jour_lisible(fin.isoformat())}"
+        debut_phrase = "au début de la période"
+        fin_phrase = "en fin de période"
+    if Decimal(ventes["total"]) == 0:
+        notes = [f"Aucune vente à la caisse {moment_lisible}."]
+    else:
+        notes = [
+            "Ventes à la caisse {} : {} pour {} ticket(s).".format(
+                moment_lisible, lisible(ventes["total"]), ventes["transactions"]
+            ),
+            "Bénéfice brut de {}, soit une marge brute de {} %.".format(
+                lisible(resultat["benefice_brut"]), lisible(resultat["marge_brute"])
+            ),
+        ]
+    notes.append(
+        "Stock au prix de vente : {} {} (coût {} + marge potentielle {}), "
+        "{} restant {} (coût {} + marge potentielle {}).".format(
+            lisible(stock["valeur_vente_ouverture"]),
+            debut_phrase,
+            lisible(stock["valeur_ouverture"]),
+            lisible(stock["marge_potentielle_ouverture"]),
+            lisible(stock["valeur_vente_cloture"]),
+            fin_phrase,
+            lisible(stock["valeur_cloture"]),
+            lisible(stock["marge_potentielle_cloture"]),
+        )
+    )
+    if int(stock.get("negatifs_nombre") or 0) > 0:
+        notes.append(
+            "ALERTE stock négatif : {} référence(s) pour une valeur au coût de {} — "
+            "régularisez par une entrée ou un inventaire.".format(
+                stock["negatifs_nombre"], lisible(stock["negatifs_valeur"])
+            )
+        )
+    if Decimal(depenses["total"]) != 0:
+        notes.append(
+            "Dépenses : {} ; bénéfice net de {}.".format(
+                lisible(depenses["total"]), lisible(resultat["benefice_net"])
+            )
+        )
+    if Decimal(resultat["ecart_cout"]) != 0:
+        notes.append(
+            "Contrôle du coût : écart de {} entre le carnet de stock et les lignes de vente.".format(
+                lisible(resultat["ecart_cout"])
+            )
+        )
+    return notes
+
+
+def rapport_journalier(branch_ids, jour, fin=None):
+    """Le tableau du gérant pour une journée ou une période : stock du début, ventes de la caisse,
+    stock restant, bénéfice et vendeurs.
+
+    Sans ``fin``, la période est la seule journée ``jour``. Avec ``fin``, toutes les ventes,
+    entrées, retours et dépenses entre les deux dates incluses sont agrégés ; le stock
+    d'ouverture est celui du début et le stock de clôture celui de la fin. Les ventes retenues
+    sont celles encaissées à la caisse (``occurred_at`` dans le fuseau du magasin), hors tickets
+    annulés.
+    """
+    fin = fin or jour
+    _controler_periode(jour, fin)
+    branch_ids = list(branch_ids)
+    fuseau = _fuseau(branch_ids)
+    reference = _devise_reference(branch_ids)
+    conv = _Convertisseur(reference, fuseau)
+    t0, t1 = bornes(jour, fin, fuseau)
+
+    ouverture = _valeur_stock(branch_ids, t0, strict=True)
+    cloture = _valeur_stock(branch_ids, t1)
+    vente_ouverture = _valeur_vente_stock(ouverture["par_variant"], conv, t0)
+    vente_cloture = _valeur_vente_stock(cloture["par_variant"], conv, t1)
+    cout_ouverture = Decimal(ouverture["valeur"])
+    cout_cloture = Decimal(cloture["valeur"])
+    marge_ouverture = quantize_money(vente_ouverture - cout_ouverture)
+    marge_cloture = quantize_money(vente_cloture - cout_cloture)
+    achats = _achats_valorises(branch_ids, t0, t1)
+    autres = _autres_entrees(branch_ids, t0, t1)
+    entrees = quantize_money(achats + autres)
+    cmv = quantize_money(
+        cout_ouverture + entrees - cout_cloture
+        + _ajustement_annulations(branch_ids, t0, t1)
+    )
+
+    zone = ZoneInfo(fuseau)
+    ventes_qs = _requete_ventes(branch_ids, t0, t1)
+    sale_rows = list(
+        ventes_qs.values(
+            "id",
+            "number",
+            "occurred_at",
+            "currency_id",
+            "branch__currency_id",
+            "branch__company__base_currency_id",
+            "grand_total",
+            "paid_total",
+            "credit_amount",
+            "discount_total",
+            "tax_total",
+            "cashier__full_name",
+        )
+    )
+    meta: dict[int, tuple[str, Decimal, datetime]] = {}
+    caissiers: dict[str, dict] = {}
+    tickets_par_vente: dict[int, dict] = {}
+    total = Decimal("0")
+    encaisse = Decimal("0")
+    credit = Decimal("0")
+    remises = Decimal("0")
+    taxes = Decimal("0")
+    for row in sale_rows:
+        cid = _devise_operation(
+            row["currency_id"], row["branch__currency_id"], row["branch__company__base_currency_id"]
+        )
+        moment = row["occurred_at"]
+        rate = conv.taux(cid, moment)
+        nom = row["cashier__full_name"] or "—"
+        meta[row["id"]] = (nom, rate, moment)
+        grand = Decimal(row["grand_total"] or 0) * rate
+        total += grand
+        encaisse += Decimal(row["paid_total"] or 0) * rate
+        credit += Decimal(row["credit_amount"] or 0) * rate
+        remises += Decimal(row["discount_total"] or 0) * rate
+        taxes += Decimal(row["tax_total"] or 0) * rate
+        caissier = caissiers.setdefault(nom, {"total": Decimal("0"), "cout": Decimal("0"), "tickets": 0})
+        caissier["total"] += grand
+        caissier["tickets"] += 1
+        tickets_par_vente[row["id"]] = {
+            "numero": row["number"],
+            "heure": timezone.localtime(moment, zone).strftime("%H:%M"),
+            "caissier": nom,
+            "total": grand,
+            "cout": Decimal("0"),
+            "_moment": moment,
+        }
+
+    cout_direct = Decimal("0")
+    produits: dict[tuple[str, str], dict] = {}
+    lignes = SaleLine.objects.filter(sale_id__in=list(meta)).values(
+        "sale_id", "sku", "product_name", "quantity", "unit_cost", "line_total"
+    )
+    for row in lignes:
+        nom, rate, _ = meta[row["sale_id"]]
+        cout = Decimal(row["quantity"] or 0) * Decimal(row["unit_cost"] or 0) * rate
+        montant = Decimal(row["line_total"] or 0) * rate
+        unites = Decimal(row["quantity"] or 0)
+        cout_direct += cout
+        caissiers[nom]["cout"] += cout
+        tickets_par_vente[row["sale_id"]]["cout"] += cout
+        clef = (row["sku"], row["product_name"])
+        produit = produits.setdefault(
+            clef,
+            {
+                "sku": row["sku"],
+                "nom": row["product_name"],
+                "unites": Decimal("0"),
+                "total": Decimal("0"),
+                "cout": Decimal("0"),
+            },
+        )
+        produit["unites"] += unites
+        produit["total"] += montant
+        produit["cout"] += cout
+
+    retours_total = Decimal("0")
+    retours_nombre = 0
+    for retour in Return.objects.filter(
+        branch_id__in=branch_ids, created_at__gte=t0, created_at__lte=t1
+    ).select_related("sale__currency", "sale__branch__currency", "sale__branch__company__base_currency"):
+        cid = _devise_operation(
+            retour.sale.currency_id,
+            retour.sale.branch.currency_id,
+            retour.sale.branch.company.base_currency_id,
+        )
+        retours_total += conv.convertir(retour.refund_amount, cid, retour.created_at)
+        retours_nombre += 1
+
+    depenses_total = Decimal("0")
+    depenses_nombre = 0
+    for row in Expense.objects.filter(
+        branch_id__in=branch_ids, created_at__gte=t0, created_at__lte=t1
+    ).values("amount", "created_at", "branch__currency_id", "branch__company__base_currency_id"):
+        cid = _devise_operation(None, row["branch__currency_id"], row["branch__company__base_currency_id"])
+        depenses_total += conv.convertir(row["amount"], cid, row["created_at"])
+        depenses_nombre += 1
+    depenses_total = quantize_money(depenses_total)
+
+    chiffre_affaires_net = quantize_money(total - retours_total)
+    benefice_brut = quantize_money(chiffre_affaires_net - cmv)
+    benefice_net = quantize_money(benefice_brut - depenses_total)
+    resultat = {
+        "chiffre_affaires": _argent(chiffre_affaires_net),
+        "ventes_brutes": _argent(total),
+        "retours_deduits": _argent(retours_total),
+        "stock_initial": ouverture["valeur"],
+        "stock_initial_vente": _argent(vente_ouverture),
+        "marge_potentielle_initiale": _argent(marge_ouverture),
+        "achats": _argent(achats),
+        "autres_entrees": _argent(autres),
+        "entrees_de_marchandise": _argent(entrees),
+        "stock_final": cloture["valeur"],
+        "stock_final_vente": _argent(vente_cloture),
+        "marge_potentielle_finale": _argent(marge_cloture),
+        "cout_marchandises_vendues": _argent(cmv),
+        "cout_direct_des_ventes": _argent(cout_direct),
+        "ecart_cout": _argent(cmv - cout_direct),
+        "benefice_brut": _argent(benefice_brut),
+        "marge_brute": _pourcent(benefice_brut, chiffre_affaires_net),
+        "taux_de_marque": _pourcent(cmv, chiffre_affaires_net),
+        "depenses_exploitation": _argent(depenses_total),
+        "benefice_net": _argent(benefice_net),
+        "marge_nette": _pourcent(benefice_net, chiffre_affaires_net),
+        "situation": "benefice" if benefice_net > 0 else ("perte" if benefice_net < 0 else "equilibre"),
+    }
+    stock = {
+        "valeur_ouverture": ouverture["valeur"],
+        "valeur_cloture": cloture["valeur"],
+        "valeur_vente_ouverture": _argent(vente_ouverture),
+        "valeur_vente_cloture": _argent(vente_cloture),
+        "marge_potentielle_ouverture": _argent(marge_ouverture),
+        "marge_potentielle_cloture": _argent(marge_cloture),
+        "unites_ouverture": ouverture["unites"],
+        "unites_cloture": cloture["unites"],
+        "references_ouverture": ouverture["references"],
+        "references_cloture": cloture["references"],
+        "achats": _argent(achats),
+        "autres_entrees": _argent(autres),
+        "entrees": _argent(entrees),
+        **_negatifs_payload(cloture.get("negatifs") or []),
+    }
+    par_caissier = []
+    for nom, valeur in sorted(caissiers.items(), key=lambda item: -item[1]["total"]):
+        benefice = valeur["total"] - valeur["cout"]
+        par_caissier.append(
+            {
+                "nom": nom,
+                "tickets": valeur["tickets"],
+                "total": _argent(valeur["total"]),
+                "cout": _argent(valeur["cout"]),
+                "benefice": _argent(benefice),
+                "marge": _pourcent(benefice, valeur["total"]),
+            }
+        )
+    par_produit = []
+    for row in sorted(produits.values(), key=lambda item: -item["total"])[:50]:
+        benefice = row["total"] - row["cout"]
+        par_produit.append(
+            {
+                "sku": row["sku"],
+                "nom": row["nom"],
+                "unites": _parts(row["unites"]),
+                "total": _argent(row["total"]),
+                "cout": _argent(row["cout"]),
+                "benefice": _argent(benefice),
+                "marge": _pourcent(benefice, row["total"]),
+            }
+        )
+    tickets = []
+    for row in sorted(tickets_par_vente.values(), key=lambda item: item["_moment"]):
+        tickets.append(
+            {
+                "numero": row["numero"],
+                "heure": row["heure"],
+                "caissier": row["caissier"],
+                "total": _argent(row["total"]),
+                "cout": _argent(row["cout"]),
+                "benefice": _argent(row["total"] - row["cout"]),
+            }
+        )
+    ventes = {
+        "total": _argent(total),
+        "transactions": len(sale_rows),
+        "encaisse": _argent(encaisse),
+        "credit_accorde": _argent(credit),
+        "remises": _argent(remises),
+        "taxe": _argent(taxes),
+        "cout_direct": _argent(cout_direct),
+        "par_caissier": par_caissier,
+        "par_produit": par_produit,
+        "tickets": tickets,
+        "retours": {"montant": _argent(retours_total), "nombre": retours_nombre},
+    }
+    depenses = {"total": _argent(depenses_total), "nombre": depenses_nombre}
+    return {
+        "perimetre": {"branches": branch_ids, "fuseau": fuseau},
+        "devise_reference": (
+            {"code": reference.code, "symbol": reference.symbol, "nom": reference.name}
+            if reference is not None
+            else None
+        ),
+        "periode": {"debut": jour.isoformat(), "fin": fin.isoformat(), "jours": (fin - jour).days + 1},
+        "genere_le": timezone.localtime().isoformat(),
+        "stock": stock,
+        "ventes": ventes,
+        "depenses": depenses,
+        "resultat": resultat,
+        "analyse": _phrases_jour(jour, ventes, resultat, stock, depenses, fin=fin),
     }
 
 
@@ -919,6 +1366,17 @@ def _comparaison(
         )
         ventes_p_total += Decimal(row["grand_total"] or 0) * conv.taux(cid, row["occurred_at"])
         ventes_p_count += 1
+    retours_p = Decimal("0")
+    for retour in Return.objects.filter(
+        branch_id__in=branch_ids, created_at__gte=p0, created_at__lte=p1
+    ).select_related("sale__currency", "sale__branch__currency", "sale__branch__company__base_currency"):
+        cid = _devise_operation(
+            retour.sale.currency_id,
+            retour.sale.branch.currency_id,
+            retour.sale.branch.company.base_currency_id,
+        )
+        retours_p += conv.convertir(retour.refund_amount, cid, retour.created_at)
+    ventes_p_net = quantize_money(ventes_p_total - retours_p)
     achats_p = _achats_valorises(branch_ids, p0, p1)
     depenses_p = Decimal("0")
     for row in Expense.objects.filter(
@@ -931,8 +1389,9 @@ def _comparaison(
     stock_fin_p = _valeur_stock(branch_ids, p1)["valeur"]
     cmv_p = quantize_money(
         Decimal(stock_debut_p) + achats_p + _autres_entrees(branch_ids, p0, p1) - Decimal(stock_fin_p)
+        + _ajustement_annulations(branch_ids, p0, p1)
     )
-    benefice_brut_p = quantize_money(ventes_p_total - cmv_p)
+    benefice_brut_p = quantize_money(ventes_p_net - cmv_p)
     benefice_net_p = quantize_money(benefice_brut_p - depenses_p)
 
     def comparer(actuel, precedent):
@@ -954,7 +1413,7 @@ def _comparaison(
 
     return {
         "periode_precedente": {"debut": precedent_debut.isoformat(), "fin": precedent_fin.isoformat()},
-        "ventes": comparer(ventes["total"], ventes_p_total),
+        "ventes": comparer(compte["chiffre_affaires"], ventes_p_net),
         "transactions": comparaison_tickets,
         "achats": comparer(achats["marchandises"], achats_p),
         "depenses": comparer(depenses["total"], depenses_p),

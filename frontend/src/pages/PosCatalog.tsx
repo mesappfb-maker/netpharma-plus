@@ -19,7 +19,8 @@ import {
   type PointerEvent as ReactPointerEvent,
 } from 'react'
 import { Badge, Button, ErrorState, Icon, Input, Select, Skeleton, cx, icons } from '../components/ui'
-import { money, plural, qty } from '../lib/format'
+import { parseDecimalInput, plural, qty } from '../lib/format'
+import { Money } from '../components/Money'
 import { mediaUrl } from '../lib/media'
 import { unitShort } from '../lib/units'
 
@@ -44,6 +45,13 @@ export type Item = {
   isWeighted: boolean
 }
 
+/** Un article proposé en caisse : les produits à stock suivi en rupture (0 ou négatif) sont masqués. */
+function visibleInPosCatalog(item: Item): boolean {
+  if (!item.trackStock) return true
+  if (item.stock !== null) return item.stock > 0
+  return item.stockState !== 'out'
+}
+
 /** Colonnes redimensionnables de la liste produits (largeurs mémorisées dans le navigateur). */
 type ColKey = 'sku' | 'name' | 'category' | 'stock' | 'price'
 const COL_MIN: Record<ColKey, number> = { sku: 60, name: 120, category: 60, stock: 60, price: 70 }
@@ -66,14 +74,19 @@ function loadColWidths(): Record<ColKey, number> {
 type ColFilters = { sku: string; name: string; category: string; stock: string; price: string }
 const EMPTY_FILTERS: ColFilters = { sku: '', name: '', category: '', stock: '', price: '' }
 
-/** Filtre numérique façon tableur : « 5 », « =5 », « >5 », « >=5 », « <5 », « <=5 ». */
+/**
+ * Filtre numérique façon tableur : « 5 », « =5 », « >5 », « >=5 », « <5 », « <=5 ».
+ * Le nombre suit la grammaire Excel (« 1,234 » = 1234, « 12.5 » ou « 12,5 » = 12.5).
+ */
 function matchNumberFilter(value: number | null, raw: string): boolean {
-  const text = raw.trim().replace(',', '.')
+  const text = raw.trim()
   if (!text) return true
   if (value === null || !Number.isFinite(value)) return false
-  const match = text.match(/^(>=|<=|>|<|=)?\s*(-?\d+(?:\.\d+)?)$/)
+  const match = text.match(/^(>=|<=|>|<|=)?\s*(.+)$/)
   if (!match) return true
-  const target = Number(match[2])
+  const canonical = parseDecimalInput(match[2].trim(), 12, true)
+  if (canonical === null) return true
+  const target = Number(canonical)
   switch (match[1]) {
     case '>':
       return value > target
@@ -211,7 +224,7 @@ const CatalogCard = memo(function CatalogCard({
         {p.sku}
       </p>
       <div className="mt-1 flex w-full items-end justify-between">
-        <span className="text-base font-extrabold text-teal-800 dark:text-teal-300">{money(p.price)}</span>
+        <span className="text-base font-extrabold text-teal-800 dark:text-teal-300"><Money value={p.price} layout="inline" /></span>
         <span className="text-[11px] text-slate-500">
           {showStockQty
             ? p.stock === null
@@ -314,7 +327,7 @@ const CatalogRow = memo(function CatalogRow({
               : '—'}
       </td>
       <td className="overflow-hidden whitespace-nowrap border-l border-slate-100 px-2 py-[5px] text-right font-mono text-[12px] font-bold text-teal-800 dark:border-white/5 dark:text-teal-300">
-        {money(p.price)}
+        <Money value={p.price} layout="inline" />
       </td>
       <td className="border-l border-slate-100 px-2 py-[5px] text-center dark:border-white/5">
         <span className="inline-grid h-5 w-5 place-items-center bg-teal-700 text-white">
@@ -358,14 +371,15 @@ export const PosCatalog = memo(function PosCatalog({
   const deferredQuery = useDeferredValue(query)
   const deferredFilters = useDeferredValue(filters)
 
+  const availableItems = useMemo(() => items.filter(visibleInPosCatalog), [items])
   const categoryNames = useMemo(() => new Map(cats.map((c) => [c.id, c.name])), [cats])
   const catCounts = useMemo(() => {
     const counts = new Map<number, number>()
-    for (const item of items) {
+    for (const item of availableItems) {
       if (item.category !== null) counts.set(item.category, (counts.get(item.category) ?? 0) + 1)
     }
     return counts
-  }, [items])
+  }, [availableItems])
   const visibleCats = useMemo(() => {
     const needle = catQuery.trim().toLowerCase()
     return cats.filter((c) => {
@@ -377,7 +391,7 @@ export const PosCatalog = memo(function PosCatalog({
 
   const entries = useMemo<CatalogEntry[]>(
     () =>
-      items.map((item) => {
+      availableItems.map((item) => {
         const categoryLabel = item.category === null ? '—' : categoryNames.get(item.category) ?? '—'
         return {
           item,
@@ -388,7 +402,7 @@ export const PosCatalog = memo(function PosCatalog({
           categoryLower: fold(categoryLabel),
         }
       }),
-    [items, categoryNames],
+    [availableItems, categoryNames],
   )
 
   const list = useMemo(() => {
@@ -437,9 +451,9 @@ export const PosCatalog = memo(function PosCatalog({
   const resetWindow = () => setVisibleCount(CATALOG_STEP)
 
   // Un catalogue remplacé (changement de branche, rechargement) repart aussi du premier palier.
-  const [loadedItems, setLoadedItems] = useState(items)
-  if (items !== loadedItems) {
-    setLoadedItems(items)
+  const [loadedItems, setLoadedItems] = useState(availableItems)
+  if (availableItems !== loadedItems) {
+    setLoadedItems(availableItems)
     setVisibleCount(CATALOG_STEP)
   }
 
@@ -578,7 +592,7 @@ export const PosCatalog = memo(function PosCatalog({
               }}
               className="h-9 w-auto! min-w-[200px] py-1! text-xs"
             >
-              <option value="all">Tous les rayons ({items.length})</option>
+              <option value="all">Tous les rayons ({availableItems.length})</option>
               {!visibleCats.length && (
                 <option value="" disabled>
                   Aucun rayon trouvé
@@ -639,11 +653,13 @@ export const PosCatalog = memo(function PosCatalog({
             <div className="border border-dashed border-slate-300 py-16 text-center dark:border-white/15">
               <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">Aucun produit trouvé</p>
               <p className="mt-1 text-xs text-slate-500">
-                {items.length
+                {availableItems.length
                   ? filtersActive && view === 'list'
                     ? 'Aucun produit ne correspond aux filtres de colonnes.'
                     : 'Modifiez la recherche ou changez de catégorie.'
-                  : `Aucune variante active vendable sur ${branchName}.`}
+                  : items.length
+                    ? `Aucun produit en stock sur ${branchName}.`
+                    : `Aucune variante active vendable sur ${branchName}.`}
               </p>
               {filtersActive && view === 'list' && (
                 <Button

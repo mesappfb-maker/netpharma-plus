@@ -28,6 +28,12 @@ def _montant(valeur, devise):
     return "{} {}".format(lisible(valeur), devise).strip()
 
 
+def _quantite_lisible(valeur):
+    """Quantité façon Excel : virgule de milliers, point décimal, jusqu'à 3 décimales sans zéro inutile."""
+    texte = f"{_nombre(valeur):,.3f}".rstrip("0").rstrip(".")
+    return texte or "0"
+
+
 def _pourcentage(valeur):
     return "{} %".format(lisible(valeur))
 
@@ -330,7 +336,7 @@ class FeuilleA4:
         pieces += self._section(
             "Ventes par rayon",
             ("Rayon", "Unités", "Montant", "Part du chiffre d’affaires"),
-            [[rayon["categorie"], lisible(rayon["unites"]), _montant(rayon["total"], devise),
+            [[rayon["categorie"], _quantite_lisible(rayon["unites"]), _montant(rayon["total"], devise),
               _part(rayon["total"], ventes["total"])] for rayon in ventes["par_rayon"][:25]],
             [62, 22, 44, 50],
             droites=(1, 2, 3),
@@ -359,7 +365,7 @@ class FeuilleA4:
         pieces = self._section(
             "Produits les plus vendus",
             ("Référence", "Désignation", "Unités", "Chiffre d’affaires"),
-            [[ligne["sku"], _rogné(ligne["nom"], 46), lisible(ligne["unites"]), _montant(ligne["total"], devise)]
+            [[ligne["sku"], _rogné(ligne["nom"], 46), _quantite_lisible(ligne["unites"]), _montant(ligne["total"], devise)]
              for ligne in rapport["ventes"]["par_produit"][:20]],
             [26, 90, 20, 42],
             droites=(2, 3),
@@ -431,7 +437,7 @@ class FeuilleA4:
                 ("Références en stock", "{} au premier jour, {} au dernier".format(
                     inventaire["references_initiales"], inventaire["references_finales"])),
                 ("Unités en stock", "{} au premier jour, {} au dernier".format(
-                    lisible(inventaire["unites_initiales"]), lisible(inventaire["unites_finale"]))),
+                    _quantite_lisible(inventaire["unites_initiales"]), _quantite_lisible(inventaire["unites_finale"]))),
                 ("Écarts d’inventaire", _montant(inventaire["ecarts_inventaire"], devise)),
                 ("Pertes constatées", _montant(inventaire["pertes_constatees"], devise)),
             ],
@@ -439,7 +445,7 @@ class FeuilleA4:
         pieces += self._section(
             "Mouvements par nature",
             ("Nature", "Quantité", "Valeur"),
-            [[ligne["nature"], lisible(ligne["quantite"]), _montant(ligne["valeur"], devise)]
+            [[ligne["nature"], _quantite_lisible(ligne["quantite"]), _montant(ligne["valeur"], devise)]
              for ligne in inventaire["par_nature"]],
             [108, 35, 35],
             droites=(1, 2),
@@ -564,7 +570,8 @@ def pdf(rapport, contexte):
 
 # -- classeur Excel --------------------------------------------------------
 # Les montants partent en vrais nombres, pas en chaînes déjà jolies : le comptable doit pouvoir
-# trier, sommer et contester une ligne. L'écriture française vient du format de cellule.
+# trier, sommer et contester une ligne. L'écriture Excel (virgule de milliers, point décimal)
+# vient du format de cellule.
 
 
 def _texte(valeur):
@@ -662,7 +669,7 @@ def _styles(devise):
         "droite": Alignment(horizontal="right"),
         "formats": {
             "argent": '#,##0.00 "{}"'.format(devise),
-            "quantite": "#,##0.000",
+            "quantite": "#,##0.###",
             "entier": "#,##0",
             "taux": '0.00" %"',
         },

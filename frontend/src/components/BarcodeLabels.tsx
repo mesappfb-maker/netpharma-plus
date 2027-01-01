@@ -4,7 +4,7 @@ import { InvoicePrintOverlay } from './Invoice'
 import { BarcodeSvg } from './Barcode'
 import { products } from '../api/resources'
 import { useAsync } from '../api/useAsync'
-import { moneyOf } from '../lib/format'
+import { moneyOf, parseDecimalInput } from '../lib/format'
 import { isEncodableCode128 } from '../lib/code128'
 
 const MAX_LABELS = 240
@@ -50,17 +50,22 @@ export function BarcodeLabelsModal({ open, onClose }: { open: boolean; onClose: 
       v.code.toLowerCase().includes(search),
   )
 
-  const copyCount = (variant: LabelVariant) => {
+  const copyState = (variant: LabelVariant) => {
     const raw = copies[variant.id]
-    const value = raw === undefined ? 1 : Number(raw)
-    return Number.isFinite(value) ? Math.min(50, Math.max(1, Math.floor(value))) : 1
+    if (raw === undefined || raw.trim() === '') return { count: 1, invalid: false }
+    const canonical = parseDecimalInput(raw.trim(), 0)
+    if (canonical === null) return { count: 1, invalid: true }
+    const value = Number(canonical)
+    if (!Number.isFinite(value) || value < 1 || value > 50) return { count: 1, invalid: true }
+    return { count: value, invalid: false }
   }
 
   const labels = variants
     .filter((v) => selected.has(v.id) && isEncodableCode128(v.code))
-    .flatMap((v) => Array.from({ length: copyCount(v) }, () => v))
+    .flatMap((v) => Array.from({ length: copyState(v).count }, () => v))
   const skipped = variants.filter((v) => selected.has(v.id) && !isEncodableCode128(v.code))
   const tooMany = labels.length > MAX_LABELS
+  const invalidCopySelected = variants.some((v) => selected.has(v.id) && copyState(v).invalid)
 
   const toggle = (id: number) => {
     const next = new Set(selected)
@@ -84,6 +89,10 @@ export function BarcodeLabelsModal({ open, onClose }: { open: boolean; onClose: 
   const allVisibleSelected = visible.length > 0 && visible.every((v) => selected.has(v.id))
 
   function startPrint() {
+    if (invalidCopySelected) {
+      setError('Nombre d’étiquettes invalide : saisissez un entier entre 1 et 50.')
+      return
+    }
     if (labels.length === 0) {
       setError('Cochez au moins une variante avec un code-barres ou un SKU encodable.')
       return
@@ -115,7 +124,7 @@ export function BarcodeLabelsModal({ open, onClose }: { open: boolean; onClose: 
             </Button>
             <Button
               onClick={startPrint}
-              disabled={labels.length === 0 || tooMany}
+              disabled={labels.length === 0 || tooMany || invalidCopySelected}
               icon={<Icon path={icons.print} className="h-4 w-4" />}
             >
               Aperçu et impression
@@ -218,12 +227,20 @@ export function BarcodeLabelsModal({ open, onClose }: { open: boolean; onClose: 
                         </td>
                         <td className="border-l border-slate-100 px-2 py-1 text-right dark:border-white/5" onClick={(e) => e.stopPropagation()}>
                           <input
-                            type="number"
-                            min={1}
-                            max={50}
+                            type="text"
+                            inputMode="numeric"
                             value={copies[variant.id] ?? '1'}
-                            onChange={(e) => setCopies({ ...copies, [variant.id]: e.target.value })}
-                            className="h-7 w-14 border border-slate-300 bg-white px-1.5 text-right font-mono text-xs text-slate-800 focus:border-teal-700 focus:outline-none dark:border-white/15 dark:bg-slate-950 dark:text-slate-100"
+                            onChange={(e) => {
+                              setCopies({ ...copies, [variant.id]: e.target.value })
+                              setError('')
+                            }}
+                            title={copyState(variant).invalid ? 'Entier entre 1 et 50' : undefined}
+                            className={cx(
+                              'h-7 w-14 border bg-white px-1.5 text-right font-mono text-xs text-slate-800 focus:border-teal-700 focus:outline-none dark:bg-slate-950 dark:text-slate-100',
+                              copyState(variant).invalid
+                                ? 'border-rose-500 dark:border-rose-400'
+                                : 'border-slate-300 dark:border-white/15',
+                            )}
                           />
                         </td>
                       </tr>

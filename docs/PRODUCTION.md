@@ -3,8 +3,8 @@
 Mode opératoire complet pour mettre NetPharma+ en service. Trois chantiers,
 dans cet ordre : **le serveur**, **l'installateur `.exe`**, **les licences client**.
 
-> **Deux livraisons, pas une.** Ce qui est livré aujourd'hui (1.1.1) est le **paquet local** :
-> `NetPharmaPlus-Setup-1.1.1.exe` contient la caisse **et** le serveur congelé, la base SQLite
+> **Deux livraisons, pas une.** Ce qui est livré aujourd'hui (1.1.3) est le **paquet local** :
+> `NetPharmaPlus-Setup-1.1.3.exe` contient la caisse **et** le serveur congelé, la base SQLite
 > reste dans `C:\ProgramData\NetPharmaPlus` sur le poste qui la porte. Rien, dans ce mode, ne
 > dépend d'un hébergement Internet — c'est délibéré : une caisse ne doit pas s'arrêter parce qu'un
 > louage tombe. Le §1 à §3 (VPS, Docker, PostgreSQL) décrivent l'étape **d'après**, quand les
@@ -181,8 +181,8 @@ documentation, puis le moteur d'affichage `packaging\webview2\MicrosoftEdgeWebVi
 si présent — sinon l'installeur **prévient** au lieu de télécharger. Sortie :
 
 ```
-livraison\NetPharmaPlus-1.1.1\NetPharmaPlus-Setup-1.1.1.exe
-livraison\NetPharmaPlus-1.1.1\INSTALLEUR-SHA256.txt
+livraison\NetPharmaPlus-1.1.3\NetPharmaPlus-Setup-1.1.3.exe
+livraison\NetPharmaPlus-1.1.3\INSTALLEUR-SHA256.txt
 ```
 
 Aucune URL d'API n'est compilée dans ce paquet : la caisse découvre son serveur local, son port et
@@ -207,7 +207,7 @@ construit avec le même script en remplaçant la base cible :
    "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://pos.soleil.ci; font-src 'self' data:; connect-src 'self' ipc: http://ipc.localhost https://pos.soleil.ci; manifest-src 'self'"
    ```
 
-   Et incrémenter `"version"` à chaque livraison (ex. `"1.1.1"`).
+   Et incrémenter `"version"` à chaque livraison (ex. `"1.1.3"`).
 
 ```bash
 cd frontend
@@ -342,7 +342,7 @@ les traiter en priorité.
 ## 9. Ce qui reste manuel (assumé)
 
 - **Signature du `.exe`** : certificat à acheter avant diffusion large (SmartScreen). Le livrable
-  1.1.1 est volontairement distribué non signé, avec l'empreinte SHA-256 jointe
+  1.1.3 est volontairement distribué non signé, avec l'empreinte SHA-256 jointe
   (`INSTALLEUR-SHA256.txt`) pour que le client puisse contrôler le fichier reçu.
 - **Sauvegarde sur serveur loué** : cron (§3) ; la tâche Celery `beat` est prévue mais pas écrite.
   Le mode local, lui, sauvegarde seul au démarrage.

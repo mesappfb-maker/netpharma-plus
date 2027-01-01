@@ -44,7 +44,10 @@ ${Using:StrFunc} UnStrStr
 !define KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\NetPharmaPlus"
 !define WEBVIEW_KEY "Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
 
-VIProductVersion "${VERSION}.0"
+!ifndef FILEVERSION
+  !define FILEVERSION "${VERSION}.0"
+!endif
+VIProductVersion "${FILEVERSION}"
 VIAddVersionKey "ProductName" "${PRODUCT}"
 VIAddVersionKey "CompanyName" "${PUBLISHER}"
 VIAddVersionKey "LegalCopyright" "© 2026 fabricefb · +243 999 071 754"
@@ -90,6 +93,71 @@ ShowUninstDetails show
 
 !insertmacro MUI_LANGUAGE "French"
 
+; Nettoyeur des anciennes copies de secours laissées par les déploiements/mises à jour
+; précédents (dossiers netpharma-serveur.prev-*, .old-*, .mixte-* et exécutables de secours).
+; Sans lui, chaque mise à jour pouvait laisser ~128 Mo derrière elle chez le client.
+!macro NettoyerAnciennesSauvegardes
+  FindFirst $0 $1 "$INSTDIR\${SERVER_DIR}.prev-*"
+  ${Do}
+    ${If} $0 == ""
+      ${Break}
+    ${EndIf}
+    RMDir /r "$INSTDIR\$1"
+    FindNext $0 $1
+  ${Loop}
+  FindClose $0
+
+  FindFirst $0 $1 "$INSTDIR\${SERVER_DIR}.old-*"
+  ${Do}
+    ${If} $0 == ""
+      ${Break}
+    ${EndIf}
+    RMDir /r "$INSTDIR\$1"
+    FindNext $0 $1
+  ${Loop}
+  FindClose $0
+
+  FindFirst $0 $1 "$INSTDIR\${SERVER_DIR}.mixte-*"
+  ${Do}
+    ${If} $0 == ""
+      ${Break}
+    ${EndIf}
+    RMDir /r "$INSTDIR\$1"
+    FindNext $0 $1
+  ${Loop}
+  FindClose $0
+
+  FindFirst $0 $1 "$INSTDIR\${APP_EXE}.prev-*"
+  ${Do}
+    ${If} $0 == ""
+      ${Break}
+    ${EndIf}
+    Delete "$INSTDIR\$1"
+    FindNext $0 $1
+  ${Loop}
+  FindClose $0
+
+  FindFirst $0 $1 "$INSTDIR\${APP_EXE}.old-*"
+  ${Do}
+    ${If} $0 == ""
+      ${Break}
+    ${EndIf}
+    Delete "$INSTDIR\$1"
+    FindNext $0 $1
+  ${Loop}
+  FindClose $0
+
+  FindFirst $0 $1 "$INSTDIR\${APP_EXE}.mixte-*"
+  ${Do}
+    ${If} $0 == ""
+      ${Break}
+    ${EndIf}
+    Delete "$INSTDIR\$1"
+    FindNext $0 $1
+  ${Loop}
+  FindClose $0
+!macroend
+
 Section "Caisse et serveur local" InstallMain
   ; En silencieux, laisser l'OS finir de libérer les handles juste après l'arrêt des processus.
   ${If} ${Silent}
@@ -123,6 +191,9 @@ Section "Caisse et serveur local" InstallMain
     SetErrorLevel 1
     Abort
   ${EndIf}
+
+  ; Nettoyage des copies de secours des versions précédentes avant de réécrire les programmes.
+  !insertmacro NettoyerAnciennesSauvegardes
 
   ; MultiCommerce POS 1.0.0 à 1.0.3 étalaient le contenu du serveur congelé à la racine : la caisse,
   ; qui le cherchait dans « multicommerce-serveur\ », ne le trouvait pas et restait sans moteur.
@@ -227,6 +298,7 @@ Section "Uninstall"
     Abort
   ${EndIf}
 
+  !insertmacro NettoyerAnciennesSauvegardes
   Delete "$INSTDIR\${APP_EXE}"
   Delete "$INSTDIR\uninstall.exe"
   RMDir /r "$INSTDIR\${SERVER_DIR}"

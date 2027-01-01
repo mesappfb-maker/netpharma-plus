@@ -66,20 +66,26 @@ _QUANTITY = DecimalField(max_digits=18, decimal_places=3)
 _MONEY = DecimalField(max_digits=18, decimal_places=2)
 
 
-def _attach_category_extras(categories):
+def _attach_category_extras(categories, branch=None):
     """Stock et unités de base des rayons de la page, en requêtes groupées.
 
     Deux sous-requêtes corrélées par ligne forçaient SQLite à rebalayer le catalogue pour
     chaque rayon (plusieurs secondes sur 10 000 produits), et précharger tous les produits
     pour lire leur unité en instanciait des milliers d'objets Django : quelques agrégations
     groupées prennent des millisecondes.
+
+    ``branch`` borne la quantité et la valeur au point de vente actif : la page Rayons ne doit
+    pas afficher le stock cumulé de tous les magasins quand une succursale est sélectionnée.
     """
     ids = [category.pk for category in categories if category.pk is not None]
     totals = {}
     units = {}
     if ids:
+        stock_queryset = Stock.objects.filter(variant__product__category_id__in=ids)
+        if branch is not None:
+            stock_queryset = stock_queryset.filter(branch=branch)
         rows = (
-            Stock.objects.filter(variant__product__category_id__in=ids)
+            stock_queryset
             .values("variant__product__category_id")
             .annotate(
                 total_quantity=Sum("quantity"),
@@ -161,10 +167,11 @@ class CategoryViewSet(AuditedModelMixin, ScopedQuerysetMixin, viewsets.ModelView
 
     def get_serializer(self, *args, **kwargs):
         instance = args[0] if args else kwargs.get("instance")
+        branch = resolve_active_branch(self.request) if getattr(self, "request", None) is not None else None
         if isinstance(instance, (list, tuple)):
-            _attach_category_extras(instance)
+            _attach_category_extras(instance, branch=branch)
         elif instance is not None and getattr(instance, "pk", None) is not None:
-            _attach_category_extras([instance])
+            _attach_category_extras([instance], branch=branch)
         return super().get_serializer(*args, **kwargs)
 
     def perform_destroy(self, instance):
@@ -247,6 +254,16 @@ class ProductViewSet(
             .order_by("name")
         )
 
+    def filter_queryset(self, queryset):
+        """Le filtre par marge est un oracle de coût : il exige ``product.cost``."""
+        if not has_permission_code(self.request.user, pc.PRODUCT_COST):
+            params = self.request.query_params
+            if (params.get("margin_min") or "").strip() or (params.get("margin_max") or "").strip():
+                raise InsufficientPermissions(
+                    "Le filtre par marge demande la permission « product.cost »."
+                )
+        return super().filter_queryset(queryset)
+
     @action(detail=False, methods=["get"], url_path="pos", required_permissions=pc.PRODUCT_VIEW)
     def pos_catalog(self, request):
         """Catalogue plat et allégé pour la caisse : une requête, aucune variante imbriquée.
@@ -273,6 +290,7 @@ class ProductViewSet(
                 queryset,
                 branch=branch,
                 can_quantity=has_permission_code(request.user, pc.STOCK_QUANTITY),
+                hide_out_of_stock=branch is not None,
             )
         response = Response({"count": len(results), "results": results})
         response["Cache-Control"] = "private, no-store"
@@ -326,15 +344,16 @@ class ProductViewSet(
             return self._equivalents_response(request, target)
 
         # Autorisation du pharmacien : associer ou retirer un produit en relation exige le mot de
-        # passe du compte connecté, en plus de la permission « product.manage ».
-        password = request.data.get("password") if request.method == "POST" else request.query_params.get("password")
+        # passe du compte connecté, en plus de la permission « product.manage ». Le secret reste
+        # dans le corps JSON, jamais dans l'URL (journaux, historique, Referer).
+        password = request.data.get("password")
         if not isinstance(password, str) or not password or not request.user.check_password(password):
             return Response(
                 {"detail": "Autorisation du pharmacien requise : mot de passe du compte incorrect."},
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        other_id = request.data.get("related") if request.method == "POST" else request.query_params.get("related")
+        other_id = request.data.get("related")
         try:
             other_id = int(other_id)
         except (TypeError, ValueError):
@@ -367,6 +386,10 @@ class ProductViewSet(
         if not has_permission_code(request.user, pc.PRODUCT_PRICE):
             raise InsufficientPermissions(
                 "Modifier les prix de vente demande la permission « product.price »."
+            )
+        if not has_permission_code(request.user, pc.PRODUCT_COST):
+            raise InsufficientPermissions(
+                "L’aperçu et l’application de marge demandent la permission « product.cost »."
             )
         mode = str(request.data.get("mode") or "set").strip().lower()
         if mode not in {"set", "add"}:

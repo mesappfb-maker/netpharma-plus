@@ -130,6 +130,32 @@ def _movement(session, kind, amount, *, reason="", reference_type="", reference_
 
 
 @transaction.atomic
+def ensure_branch_register(branch, user=None):
+    """Renvoie un tiroir libre de la branche, ou en crée un pour l'ouverture directe.
+
+    Une branche sans tiroir (ou dont tous les tiroirs sont déjà ouverts) ne doit pas bloquer la
+    caisse : on fabrique le tiroir manquant avec un fond à zéro, que le gérant pourra ajuster.
+    """
+    registers = list(
+        CashRegister.objects.filter(branch=branch, status=CashRegister.Status.ACTIVE).order_by("name")
+    )
+    for register in registers:
+        if register.open_session is None:
+            return register
+    number = len(registers) + 1
+    while CashRegister.objects.filter(branch=branch, code__iexact=f"C{number}").exists():
+        number += 1
+    return CashRegister.objects.create(
+        company=branch.company,
+        branch=branch,
+        name=f"Caisse {number}",
+        code=f"C{number}",
+        opening_float=Decimal("0"),
+        created_by=user if getattr(user, "pk", None) else None,
+    )
+
+
+@transaction.atomic
 def open_session(register, user, opening_fund, request=None):
     """Opens the till; one open session per register at a time.
 

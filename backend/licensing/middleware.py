@@ -24,6 +24,10 @@ EXEMPT_PATHS = frozenset(
         "/api/v1/licensing/heartbeat/",
     }
 )
+# Le site client public (vitrine + commande + suivi par jeton) et la vérification d'un ticket
+# scanné au QR ne peuvent pas porter le jeton de licence personnel de la pharmacie. Seuls ces
+# préfixes strictement publics sont exemptés ; toute l'API interne reste derrière le verrou.
+PUBLIC_EXEMPT_PREFIXES = ("/api/v1/public/storefront/", "/api/v1/sales/verify/")
 LICENSE_HEADER = "X-License-Token"
 MISSING_MESSAGE = "Cette installation n'est pas activée : saisissez la clé de licence."
 
@@ -37,6 +41,8 @@ class LicenseGateMiddleware:
             return self.get_response(request)
         path = request.path
         normalized = path if path.endswith("/") else f"{path}/"
+        if path.startswith(PUBLIC_EXEMPT_PREFIXES):
+            return self.get_response(request)
         # Les médias (logos, photos produits) sont servis par Django hors /api/ : sans contrôle,
         # une simple URL /media/... livrait les fichiers du commerce sans jeton de licence. Une
         # balise <img> ne porte pas d'en-tête : le jeton signé est accepté en `?t=` pour ce seul

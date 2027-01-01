@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: NetPharma+ API
-  version: 1.1.1
+  version: 1.1.3.1
   description: API de gestion commerciale multi-boutique, multi-branche et omnicanale.
 paths:
   /health:
@@ -99,7 +99,7 @@ paths:
       tags:
       - api
       security:
-      - jwtAuth: []
+      - {}
       responses:
         '200':
           description: No response body
@@ -188,6 +188,18 @@ paths:
       responses:
         '200':
           description: No response body
+  /api/v1/auth/confirm-password/:
+    post:
+      operationId: api_v1_auth_confirm_password_create
+      description: Confirme le mot de passe du compte avant de déverrouiller un réglage
+        sensible.
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
   /api/v1/auth/permissions/:
     get:
       operationId: api_v1_auth_permissions_retrieve
@@ -199,10 +211,37 @@ paths:
         '200':
           description: No response body
   /api/v1/users/:
+    post:
+      operationId: api_v1_users_create
+      description: 'Comptes : get_queryset et get_object bornent déjà chaque accès
+        au périmètre de branches.'
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserCreateRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/UserCreateRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/UserCreateRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserCreate'
+          description: ''
     get:
       operationId: api_v1_users_list
-      description: Writes an audit entry for every create/update/delete through the
-        API.
+      description: 'Comptes : get_queryset et get_object bornent déjà chaque accès
+        au périmètre de branches.'
       parameters:
       - name: ordering
         required: false
@@ -239,33 +278,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedUserList'
           description: ''
-    post:
-      operationId: api_v1_users_create
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/UserCreateRequest'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/UserCreateRequest'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/UserCreateRequest'
-        required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '201':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/UserCreate'
-          description: ''
   /api/v1/users/revoke-passwords/:
     post:
       operationId: api_v1_users_revoke_passwords_create
@@ -297,8 +309,8 @@ paths:
   /api/v1/users/{id}/:
     put:
       operationId: api_v1_users_update
-      description: Writes an audit entry for every create/update/delete through the
-        API.
+      description: 'Comptes : get_queryset et get_object bornent déjà chaque accès
+        au périmètre de branches.'
       parameters:
       - in: path
         name: id
@@ -327,31 +339,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/UserUpdate'
           description: ''
-    get:
-      operationId: api_v1_users_retrieve
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: string
-        required: true
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/User'
-          description: ''
     patch:
       operationId: api_v1_users_partial_update
-      description: Writes an audit entry for every create/update/delete through the
-        API.
+      description: 'Comptes : get_queryset et get_object bornent déjà chaque accès
+        au périmètre de branches.'
       parameters:
       - in: path
         name: id
@@ -382,8 +373,8 @@ paths:
           description: ''
     delete:
       operationId: api_v1_users_destroy
-      description: Writes an audit entry for every create/update/delete through the
-        API.
+      description: 'Comptes : get_queryset et get_object bornent déjà chaque accès
+        au périmètre de branches.'
       parameters:
       - in: path
         name: id
@@ -397,11 +388,32 @@ paths:
       responses:
         '204':
           description: No response body
+    get:
+      operationId: api_v1_users_retrieve
+      description: 'Comptes : get_queryset et get_object bornent déjà chaque accès
+        au périmètre de branches.'
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+          description: ''
   /api/v1/users/{id}/reset_password/:
     post:
       operationId: api_v1_users_reset_password_create
-      description: Writes an audit entry for every create/update/delete through the
-        API.
+      description: 'Comptes : get_queryset et get_object bornent déjà chaque accès
+        au périmètre de branches.'
       parameters:
       - in: path
         name: id
@@ -433,8 +445,8 @@ paths:
   /api/v1/users/{id}/restore/:
     post:
       operationId: api_v1_users_restore_create
-      description: Writes an audit entry for every create/update/delete through the
-        API.
+      description: 'Comptes : get_queryset et get_object bornent déjà chaque accès
+        au périmètre de branches.'
       parameters:
       - in: path
         name: id
@@ -466,8 +478,44 @@ paths:
   /api/v1/users/{id}/set-pin/:
     post:
       operationId: api_v1_users_set_pin_create
-      description: Writes an audit entry for every create/update/delete through the
-        API.
+      description: 'Comptes : get_queryset et get_object bornent déjà chaque accès
+        au périmètre de branches.'
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: string
+        required: true
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/UserRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/UserRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+          description: ''
+  /api/v1/users/{id}/unlock/:
+    post:
+      operationId: api_v1_users_unlock_create
+      description: |-
+        Déverrouille un compte bloqué par des essais répétés de mot de passe ou de PIN.
+
+        Sans cette porte de sortie, cinq codes PIN erronés (ou cinq mots de passe) laissaient un
+        caissier bloqué jusqu'à expiration du verrou, voire jusqu'à réinitialisation par le gérant.
       parameters:
       - in: path
         name: id
@@ -497,8 +545,37 @@ paths:
                 $ref: '#/components/schemas/User'
           description: ''
   /api/v1/roles/:
+    post:
+      operationId: api_v1_roles_create
+      description: 'Rôles : le queryset borne déjà lecture et écriture aux entreprises
+        autorisées.'
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RoleRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/RoleRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/RoleRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Role'
+          description: ''
     get:
       operationId: api_v1_roles_list
+      description: 'Rôles : le queryset borne déjà lecture et écriture aux entreprises
+        autorisées.'
       parameters:
       - in: query
         name: company
@@ -547,34 +624,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedRoleList'
           description: ''
-    post:
-      operationId: api_v1_roles_create
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/RoleRequest'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/RoleRequest'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/RoleRequest'
-        required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '201':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Role'
-          description: ''
   /api/v1/roles/sync-system/:
     post:
       operationId: api_v1_roles_sync_system_create
+      description: 'Rôles : le queryset borne déjà lecture et écriture aux entreprises
+        autorisées.'
       tags:
       - api
       requestBody:
@@ -601,6 +655,8 @@ paths:
   /api/v1/roles/{id}/:
     put:
       operationId: api_v1_roles_update
+      description: 'Rôles : le queryset borne déjà lecture et écriture aux entreprises
+        autorisées.'
       parameters:
       - in: path
         name: id
@@ -631,28 +687,10 @@ paths:
               schema:
                 $ref: '#/components/schemas/Role'
           description: ''
-    get:
-      operationId: api_v1_roles_retrieve
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) rôle.
-        required: true
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Role'
-          description: ''
     patch:
       operationId: api_v1_roles_partial_update
+      description: 'Rôles : le queryset borne déjà lecture et écriture aux entreprises
+        autorisées.'
       parameters:
       - in: path
         name: id
@@ -684,6 +722,8 @@ paths:
           description: ''
     delete:
       operationId: api_v1_roles_destroy
+      description: 'Rôles : le queryset borne déjà lecture et écriture aux entreprises
+        autorisées.'
       parameters:
       - in: path
         name: id
@@ -698,6 +738,28 @@ paths:
       responses:
         '204':
           description: No response body
+    get:
+      operationId: api_v1_roles_retrieve
+      description: 'Rôles : le queryset borne déjà lecture et écriture aux entreprises
+        autorisées.'
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) rôle.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Role'
+          description: ''
   /api/v1/login-logs/:
     get:
       operationId: api_v1_login_logs_list
@@ -758,6 +820,33 @@ paths:
                 $ref: '#/components/schemas/LoginLog'
           description: ''
   /api/v1/companies/:
+    post:
+      operationId: api_v1_companies_create
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CompanyRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/CompanyRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/CompanyRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Company'
+          description: ''
     get:
       operationId: api_v1_companies_list
       description: Writes an audit entry for every create/update/delete through the
@@ -836,33 +925,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedCompanyList'
           description: ''
-    post:
-      operationId: api_v1_companies_create
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CompanyRequest'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/CompanyRequest'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/CompanyRequest'
-        required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '201':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Company'
-          description: ''
   /api/v1/companies/export/:
     get:
       operationId: api_v1_companies_export_retrieve
@@ -905,28 +967,6 @@ paths:
             schema:
               $ref: '#/components/schemas/CompanyRequest'
         required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Company'
-          description: ''
-    get:
-      operationId: api_v1_companies_retrieve
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) entreprise.
-        required: true
-      tags:
-      - api
       security:
       - jwtAuth: []
       responses:
@@ -987,6 +1027,28 @@ paths:
       responses:
         '204':
           description: No response body
+    get:
+      operationId: api_v1_companies_retrieve
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) entreprise.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Company'
+          description: ''
   /api/v1/companies/{id}/activate/:
     post:
       operationId: api_v1_companies_activate_create
@@ -1058,6 +1120,33 @@ paths:
                 $ref: '#/components/schemas/Company'
           description: ''
   /api/v1/tax-templates/:
+    post:
+      operationId: api_v1_tax_templates_create
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TaxTemplateRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/TaxTemplateRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/TaxTemplateRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaxTemplate'
+          description: ''
     get:
       operationId: api_v1_tax_templates_list
       description: Writes an audit entry for every create/update/delete through the
@@ -1098,33 +1187,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedTaxTemplateList'
           description: ''
-    post:
-      operationId: api_v1_tax_templates_create
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/TaxTemplateRequest'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/TaxTemplateRequest'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/TaxTemplateRequest'
-        required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '201':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/TaxTemplate'
-          description: ''
   /api/v1/tax-templates/{id}/:
     put:
       operationId: api_v1_tax_templates_update
@@ -1152,29 +1214,6 @@ paths:
             schema:
               $ref: '#/components/schemas/TaxTemplateRequest'
         required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/TaxTemplate'
-          description: ''
-    get:
-      operationId: api_v1_tax_templates_retrieve
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) modèle de
-          TVA.
-        required: true
-      tags:
-      - api
       security:
       - jwtAuth: []
       responses:
@@ -1237,7 +1276,57 @@ paths:
       responses:
         '204':
           description: No response body
+    get:
+      operationId: api_v1_tax_templates_retrieve
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) modèle de
+          TVA.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TaxTemplate'
+          description: ''
   /api/v1/branches/:
+    post:
+      operationId: api_v1_branches_create
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BranchRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/BranchRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/BranchRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Branch'
+          description: ''
     get:
       operationId: api_v1_branches_list
       description: Writes an audit entry for every create/update/delete through the
@@ -1310,33 +1399,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedBranchList'
           description: ''
-    post:
-      operationId: api_v1_branches_create
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/BranchRequest'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/BranchRequest'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/BranchRequest'
-        required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '201':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Branch'
-          description: ''
   /api/v1/branches/export/:
     get:
       operationId: api_v1_branches_export_retrieve
@@ -1379,28 +1441,6 @@ paths:
             schema:
               $ref: '#/components/schemas/BranchRequest'
         required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Branch'
-          description: ''
-    get:
-      operationId: api_v1_branches_retrieve
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) branche.
-        required: true
-      tags:
-      - api
       security:
       - jwtAuth: []
       responses:
@@ -1461,6 +1501,28 @@ paths:
       responses:
         '204':
           description: No response body
+    get:
+      operationId: api_v1_branches_retrieve
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) branche.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Branch'
+          description: ''
   /api/v1/branches/{id}/activate/:
     post:
       operationId: api_v1_branches_activate_create
@@ -1606,6 +1668,33 @@ paths:
         '200':
           description: No response body
   /api/v1/categories/:
+    post:
+      operationId: api_v1_categories_create
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CategoryRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/CategoryRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/CategoryRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Category'
+          description: ''
     get:
       operationId: api_v1_categories_list
       description: Writes an audit entry for every create/update/delete through the
@@ -1670,33 +1759,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedCategoryList'
           description: ''
-    post:
-      operationId: api_v1_categories_create
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CategoryRequest'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/CategoryRequest'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/CategoryRequest'
-        required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '201':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Category'
-          description: ''
   /api/v1/categories/{id}/:
     put:
       operationId: api_v1_categories_update
@@ -1723,28 +1785,6 @@ paths:
             schema:
               $ref: '#/components/schemas/CategoryRequest'
         required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Category'
-          description: ''
-    get:
-      operationId: api_v1_categories_retrieve
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) catégorie.
-        required: true
-      tags:
-      - api
       security:
       - jwtAuth: []
       responses:
@@ -1805,7 +1845,56 @@ paths:
       responses:
         '204':
           description: No response body
+    get:
+      operationId: api_v1_categories_retrieve
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) catégorie.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Category'
+          description: ''
   /api/v1/product-attributes/:
+    post:
+      operationId: api_v1_product_attributes_create
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProductAttributeRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/ProductAttributeRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ProductAttributeRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductAttribute'
+          description: ''
     get:
       operationId: api_v1_product_attributes_list
       description: Writes an audit entry for every create/update/delete through the
@@ -1854,33 +1943,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedProductAttributeList'
           description: ''
-    post:
-      operationId: api_v1_product_attributes_create
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ProductAttributeRequest'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/ProductAttributeRequest'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/ProductAttributeRequest'
-        required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '201':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProductAttribute'
-          description: ''
   /api/v1/product-attributes/{id}/:
     put:
       operationId: api_v1_product_attributes_update
@@ -1908,29 +1970,6 @@ paths:
             schema:
               $ref: '#/components/schemas/ProductAttributeRequest'
         required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProductAttribute'
-          description: ''
-    get:
-      operationId: api_v1_product_attributes_retrieve
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) attribut
-          produit.
-        required: true
-      tags:
-      - api
       security:
       - jwtAuth: []
       responses:
@@ -1993,7 +2032,57 @@ paths:
       responses:
         '204':
           description: No response body
+    get:
+      operationId: api_v1_product_attributes_retrieve
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) attribut
+          produit.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductAttribute'
+          description: ''
   /api/v1/products/:
+    post:
+      operationId: api_v1_products_create
+      description: Provides the active branch to serializers so stock can be shown
+        inline.
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProductRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/ProductRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ProductRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Product'
+          description: ''
     get:
       operationId: api_v1_products_list
       description: Provides the active branch to serializers so stock can be shown
@@ -2004,19 +2093,31 @@ paths:
         schema:
           type: string
           enum:
+          - ampoule
           - bidon
+          - boite
           - botte
           - carton
+          - colis
+          - comprime
           - douzaine
+          - flacon
           - g
+          - gelule
+          - goutte
           - kg
           - l
           - m
           - ml
           - pack
           - pc
+          - plaquette
           - plateau
           - sac
+          - sachet
+          - seringue
+          - suppositoire
+          - tube
           - unit
         description: |-
           * `unit` - Unité
@@ -2033,6 +2134,18 @@ paths:
           * `botte` - Botte
           * `douzaine` - Douzaine
           * `plateau` - Plateau
+          * `boite` - Boîte
+          * `comprime` - Comprimé
+          * `gelule` - Gélule
+          * `plaquette` - Plaquette
+          * `ampoule` - Ampoule
+          * `flacon` - Flacon
+          * `sachet` - Sachet
+          * `tube` - Tube
+          * `suppositoire` - Suppositoire
+          * `goutte` - Goutte
+          * `seringue` - Seringue
+          * `colis` - Colis
       - in: query
         name: brand
         schema:
@@ -2055,6 +2168,14 @@ paths:
           type: boolean
       - in: query
         name: low_stock_branch
+        schema:
+          type: number
+      - in: query
+        name: margin_max
+        schema:
+          type: number
+      - in: query
+        name: margin_min
         schema:
           type: number
       - name: ordering
@@ -2136,10 +2257,17 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedProductList'
           description: ''
+  /api/v1/products/bulk-margin/:
     post:
-      operationId: api_v1_products_create
-      description: Provides the active branch to serializers so stock can be shown
-        inline.
+      operationId: api_v1_products_bulk_margin_create
+      description: |-
+        Applique une marge à une sélection de produits ou à un filtre (dont plage de marge actuelle).
+
+        Le prix de vente est recalculé sur le coût de référence (variante active par défaut, sinon fiche)
+        et sur celui de chaque variante active : ``mode=set`` fixe la marge (en % du coût), ``mode=add``
+        ajoute ou retire des points de marge. ``dry_run=True`` calcule l'aperçu sans rien écrire ;
+        l'écriture exige ``confirm_scope=True`` après cet aperçu. Les produits sans coût sont ignorés
+        et signalés dans ``skipped``.
       tags:
       - api
       requestBody:
@@ -2157,7 +2285,7 @@ paths:
       security:
       - jwtAuth: []
       responses:
-        '201':
+        '200':
           content:
             application/json:
               schema:
@@ -2235,28 +2363,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/Product'
           description: ''
-    get:
-      operationId: api_v1_products_retrieve
-      description: Provides the active branch to serializers so stock can be shown
-        inline.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) produit.
-        required: true
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Product'
-          description: ''
     patch:
       operationId: api_v1_products_partial_update
       description: Provides the active branch to serializers so stock can be shown
@@ -2308,11 +2414,10 @@ paths:
       responses:
         '204':
           description: No response body
-  /api/v1/products/{id}/documents/:
     get:
-      operationId: api_v1_products_documents_retrieve
-      description: 'Dossier documentaire du produit : liste des pièces ou ajout d''un
-        PDF / PNG / JPEG.'
+      operationId: api_v1_products_retrieve
+      description: Provides the active branch to serializers so stock can be shown
+        inline.
       parameters:
       - in: path
         name: id
@@ -2331,6 +2436,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Product'
           description: ''
+  /api/v1/products/{id}/documents/:
     post:
       operationId: api_v1_products_documents_create
       description: 'Dossier documentaire du produit : liste des pièces ou ajout d''un
@@ -2356,6 +2462,112 @@ paths:
             schema:
               $ref: '#/components/schemas/ProductRequest'
         required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Product'
+          description: ''
+    get:
+      operationId: api_v1_products_documents_retrieve
+      description: 'Dossier documentaire du produit : liste des pièces ou ajout d''un
+        PDF / PNG / JPEG.'
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) produit.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Product'
+          description: ''
+  /api/v1/products/{id}/equivalents/:
+    post:
+      operationId: api_v1_products_equivalents_create
+      description: |-
+        Fenêtre « produits en relation » : équivalents par DCI + associations de l'équipe.
+
+        GET liste les produits de remplacement proposables au comptoir. POST associe un produit
+        (``related``) et DELETE retire l'association ; les deux renvoient la liste actualisée.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) produit.
+        required: true
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProductRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/ProductRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ProductRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Product'
+          description: ''
+    delete:
+      operationId: api_v1_products_equivalents_destroy
+      description: |-
+        Fenêtre « produits en relation » : équivalents par DCI + associations de l'équipe.
+
+        GET liste les produits de remplacement proposables au comptoir. POST associe un produit
+        (``related``) et DELETE retire l'association ; les deux renvoient la liste actualisée.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) produit.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
+    get:
+      operationId: api_v1_products_equivalents_retrieve
+      description: |-
+        Fenêtre « produits en relation » : équivalents par DCI + associations de l'équipe.
+
+        GET liste les produits de remplacement proposables au comptoir. POST associe un produit
+        (``related``) et DELETE retire l'association ; les deux renvoient la liste actualisée.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) produit.
+        required: true
+      tags:
+      - api
       security:
       - jwtAuth: []
       responses:
@@ -2451,6 +2663,25 @@ paths:
                 $ref: '#/components/schemas/Product'
           description: ''
   /api/v1/product-documents/{id}/:
+    delete:
+      operationId: api_v1_product_documents_destroy
+      description: Téléchargement et suppression d'une pièce du dossier produit (jamais
+        rendue inline).
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) document
+          produit.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '204':
+          description: No response body
     get:
       operationId: api_v1_product_documents_retrieve
       description: Téléchargement et suppression d'une pièce du dossier produit (jamais
@@ -2474,25 +2705,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProductDocument'
           description: ''
-    delete:
-      operationId: api_v1_product_documents_destroy
-      description: Téléchargement et suppression d'une pièce du dossier produit (jamais
-        rendue inline).
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) document
-          produit.
-        required: true
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '204':
-          description: No response body
   /api/v1/product-documents/{id}/download/:
     get:
       operationId: api_v1_product_documents_download_retrieve
@@ -2518,6 +2730,33 @@ paths:
                 $ref: '#/components/schemas/ProductDocument'
           description: ''
   /api/v1/variants/:
+    post:
+      operationId: api_v1_variants_create
+      description: Provides the active branch to serializers so stock can be shown
+        inline.
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProductVariantRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/ProductVariantRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ProductVariantRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductVariant'
+          description: ''
     get:
       operationId: api_v1_variants_list
       description: Provides the active branch to serializers so stock can be shown
@@ -2594,33 +2833,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedProductVariantList'
           description: ''
-    post:
-      operationId: api_v1_variants_create
-      description: Provides the active branch to serializers so stock can be shown
-        inline.
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ProductVariantRequest'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/ProductVariantRequest'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/ProductVariantRequest'
-        required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '201':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProductVariant'
-          description: ''
   /api/v1/variants/export/:
     get:
       operationId: api_v1_variants_export_retrieve
@@ -2688,29 +2900,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProductVariant'
           description: ''
-    get:
-      operationId: api_v1_variants_retrieve
-      description: Provides the active branch to serializers so stock can be shown
-        inline.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) variante
-          de produit.
-        required: true
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ProductVariant'
-          description: ''
     patch:
       operationId: api_v1_variants_partial_update
       description: Provides the active branch to serializers so stock can be shown
@@ -2764,6 +2953,29 @@ paths:
       responses:
         '204':
           description: No response body
+    get:
+      operationId: api_v1_variants_retrieve
+      description: Provides the active branch to serializers so stock can be shown
+        inline.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) variante
+          de produit.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProductVariant'
+          description: ''
   /api/v1/stocks/:
     get:
       operationId: api_v1_stocks_list
@@ -3087,6 +3299,21 @@ paths:
                 $ref: '#/components/schemas/StockMovement'
           description: ''
   /api/v1/stock-snapshots/:
+    post:
+      operationId: api_v1_stock_snapshots_create
+      description: 'Monthly stock archives: freeze the current picture, then read
+        it back forever.'
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockSnapshot'
+          description: ''
     get:
       operationId: api_v1_stock_snapshots_list
       description: 'Monthly stock archives: freeze the current picture, then read
@@ -3147,21 +3374,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedStockSnapshotList'
           description: ''
-    post:
-      operationId: api_v1_stock_snapshots_create
-      description: 'Monthly stock archives: freeze the current picture, then read
-        it back forever.'
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '201':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/StockSnapshot'
-          description: ''
   /api/v1/stock-snapshots/{id}/:
     get:
       operationId: api_v1_stock_snapshots_retrieve
@@ -3187,6 +3399,21 @@ paths:
                 $ref: '#/components/schemas/StockSnapshot'
           description: ''
   /api/v1/stock-counts/:
+    post:
+      operationId: api_v1_stock_counts_create
+      description: 'Inventaire tournant mobile : comptage sans arrêt de la boutique,
+        validation différée.'
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockCountSession'
+          description: ''
     get:
       operationId: api_v1_stock_counts_list
       description: 'Inventaire tournant mobile : comptage sans arrêt de la boutique,
@@ -3242,21 +3469,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PaginatedStockCountSessionList'
-          description: ''
-    post:
-      operationId: api_v1_stock_counts_create
-      description: 'Inventaire tournant mobile : comptage sans arrêt de la boutique,
-        validation différée.'
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '201':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/StockCountSession'
           description: ''
   /api/v1/stock-counts/{id}/:
     get:
@@ -3390,6 +3602,32 @@ paths:
         '200':
           description: No response body
   /api/v1/transfers/:
+    post:
+      operationId: api_v1_transfers_create
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StockTransferRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/StockTransferRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/StockTransferRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockTransfer'
+          description: ''
     get:
       operationId: api_v1_transfers_list
       description: Writes an audit entry for every create/update/delete through the
@@ -3472,32 +3710,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedStockTransferList'
           description: ''
-    post:
-      operationId: api_v1_transfers_create
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/StockTransferRequest'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/StockTransferRequest'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/StockTransferRequest'
-      security:
-      - jwtAuth: []
-      responses:
-        '201':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/StockTransfer'
-          description: ''
   /api/v1/transfers/export/:
     get:
       operationId: api_v1_transfers_export_retrieve
@@ -3540,29 +3752,6 @@ paths:
           multipart/form-data:
             schema:
               $ref: '#/components/schemas/StockTransferRequest'
-      security:
-      - jwtAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/StockTransfer'
-          description: ''
-    get:
-      operationId: api_v1_transfers_retrieve
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) transfert
-          de stock.
-        required: true
-      tags:
-      - api
       security:
       - jwtAuth: []
       responses:
@@ -3625,6 +3814,29 @@ paths:
       responses:
         '204':
           description: No response body
+    get:
+      operationId: api_v1_transfers_retrieve
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) transfert
+          de stock.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StockTransfer'
+          description: ''
   /api/v1/transfers/{id}/cancel/:
     post:
       operationId: api_v1_transfers_cancel_create
@@ -3789,6 +4001,33 @@ paths:
         '200':
           description: No response body
   /api/v1/suppliers/:
+    post:
+      operationId: api_v1_suppliers_create
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SupplierRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/SupplierRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/SupplierRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Supplier'
+          description: ''
     get:
       operationId: api_v1_suppliers_list
       description: Writes an audit entry for every create/update/delete through the
@@ -3853,33 +4092,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedSupplierList'
           description: ''
-    post:
-      operationId: api_v1_suppliers_create
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/SupplierRequest'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/SupplierRequest'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/SupplierRequest'
-        required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '201':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Supplier'
-          description: ''
   /api/v1/suppliers/export/:
     get:
       operationId: api_v1_suppliers_export_retrieve
@@ -3922,28 +4134,6 @@ paths:
             schema:
               $ref: '#/components/schemas/SupplierRequest'
         required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Supplier'
-          description: ''
-    get:
-      operationId: api_v1_suppliers_retrieve
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) fournisseur.
-        required: true
-      tags:
-      - api
       security:
       - jwtAuth: []
       responses:
@@ -4004,7 +4194,60 @@ paths:
       responses:
         '204':
           description: No response body
+    get:
+      operationId: api_v1_suppliers_retrieve
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) fournisseur.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Supplier'
+          description: ''
   /api/v1/purchase-orders/:
+    post:
+      operationId: api_v1_purchase_orders_create
+      description: |-
+        Écran « Nouvelle entrée » : la marchandise est déjà payée et rangée, un seul aller-retour.
+
+        `receive=true` enchaîne la réception dans la même requête. La règle reste celle de l'action
+        receive : écrire dans le stock demande stock.adjust, un magasinier qui dresse un bon ne peut
+        pas, par le même geste, augmenter le stock.
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PurchaseOrderRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PurchaseOrderRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PurchaseOrderRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PurchaseOrder'
+          description: ''
     get:
       operationId: api_v1_purchase_orders_list
       description: Writes an audit entry for every create/update/delete through the
@@ -4091,37 +4334,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedPurchaseOrderList'
           description: ''
-    post:
-      operationId: api_v1_purchase_orders_create
-      description: |-
-        Écran « Nouvelle entrée » : la marchandise est déjà payée et rangée, un seul aller-retour.
-
-        `receive=true` enchaîne la réception dans la même requête. La règle reste celle de l'action
-        receive : écrire dans le stock demande stock.adjust, un magasinier qui dresse un bon ne peut
-        pas, par le même geste, augmenter le stock.
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/PurchaseOrderRequest'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/PurchaseOrderRequest'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/PurchaseOrderRequest'
-        required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '201':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/PurchaseOrder'
-          description: ''
   /api/v1/purchase-orders/export/:
     get:
       operationId: api_v1_purchase_orders_export_retrieve
@@ -4164,28 +4376,6 @@ paths:
             schema:
               $ref: '#/components/schemas/PurchaseOrderRequest'
         required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/PurchaseOrder'
-          description: ''
-    get:
-      operationId: api_v1_purchase_orders_retrieve
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) bon de commande.
-        required: true
-      tags:
-      - api
       security:
       - jwtAuth: []
       responses:
@@ -4246,6 +4436,28 @@ paths:
       responses:
         '204':
           description: No response body
+    get:
+      operationId: api_v1_purchase_orders_retrieve
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) bon de commande.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PurchaseOrder'
+          description: ''
   /api/v1/purchase-orders/{id}/document/:
     get:
       operationId: api_v1_purchase_orders_document_retrieve
@@ -4340,6 +4552,33 @@ paths:
                 $ref: '#/components/schemas/PurchaseOrder'
           description: ''
   /api/v1/cash-registers/:
+    post:
+      operationId: api_v1_cash_registers_create
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CashRegisterRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/CashRegisterRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/CashRegisterRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CashRegister'
+          description: ''
     get:
       operationId: api_v1_cash_registers_list
       description: Writes an audit entry for every create/update/delete through the
@@ -4400,33 +4639,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedCashRegisterList'
           description: ''
-    post:
-      operationId: api_v1_cash_registers_create
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CashRegisterRequest'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/CashRegisterRequest'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/CashRegisterRequest'
-        required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '201':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/CashRegister'
-          description: ''
   /api/v1/cash-registers/export/:
     get:
       operationId: api_v1_cash_registers_export_retrieve
@@ -4470,29 +4682,6 @@ paths:
             schema:
               $ref: '#/components/schemas/CashRegisterRequest'
         required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/CashRegister'
-          description: ''
-    get:
-      operationId: api_v1_cash_registers_retrieve
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) registre
-          de caisse.
-        required: true
-      tags:
-      - api
       security:
       - jwtAuth: []
       responses:
@@ -4555,6 +4744,29 @@ paths:
       responses:
         '204':
           description: No response body
+    get:
+      operationId: api_v1_cash_registers_retrieve
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) registre
+          de caisse.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CashRegister'
+          description: ''
   /api/v1/cash-sessions/:
     get:
       operationId: api_v1_cash_sessions_list
@@ -4876,6 +5088,33 @@ paths:
                 $ref: '#/components/schemas/CashMovement'
           description: ''
   /api/v1/expenses/:
+    post:
+      operationId: api_v1_expenses_create
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExpenseRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/ExpenseRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ExpenseRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Expense'
+          description: ''
     get:
       operationId: api_v1_expenses_list
       description: Writes an audit entry for every create/update/delete through the
@@ -4938,33 +5177,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedExpenseList'
           description: ''
-    post:
-      operationId: api_v1_expenses_create
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ExpenseRequest'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/ExpenseRequest'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/ExpenseRequest'
-        required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '201':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Expense'
-          description: ''
   /api/v1/expenses/export/:
     get:
       operationId: api_v1_expenses_export_retrieve
@@ -4981,18 +5193,27 @@ paths:
               schema:
                 $ref: '#/components/schemas/Expense'
           description: ''
-  /api/v1/expenses/{id}/:
-    put:
-      operationId: api_v1_expenses_update
+  /api/v1/expenses/receipt/:
+    get:
+      operationId: api_v1_expenses_receipt_retrieve
+      description: 'Justificatif privé : authentifié, contrôlé par permission et périmètre
+        de branche.'
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Expense'
+          description: ''
+  /api/v1/expenses/upload-receipt/:
+    post:
+      operationId: api_v1_expenses_upload_receipt_create
       description: Writes an audit entry for every create/update/delete through the
         API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) dépense.
-        required: true
       tags:
       - api
       requestBody:
@@ -5016,6 +5237,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/Expense'
           description: ''
+  /api/v1/expenses/{id}/:
     get:
       operationId: api_v1_expenses_retrieve
       description: Writes an audit entry for every create/update/delete through the
@@ -5038,57 +5260,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/Expense'
           description: ''
-    patch:
-      operationId: api_v1_expenses_partial_update
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) dépense.
-        required: true
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/PatchedExpenseRequest'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/PatchedExpenseRequest'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/PatchedExpenseRequest'
-      security:
-      - jwtAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Expense'
-          description: ''
-    delete:
-      operationId: api_v1_expenses_destroy
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) dépense.
-        required: true
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '204':
-          description: No response body
   /api/v1/customers/import-csv/:
     post:
       operationId: api_v1_customers_import_csv_create
@@ -5102,6 +5273,32 @@ paths:
         '200':
           description: No response body
   /api/v1/customers/:
+    post:
+      operationId: api_v1_customers_create
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CustomerRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/CustomerRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/CustomerRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Customer'
+          description: ''
     get:
       operationId: api_v1_customers_list
       description: Writes an audit entry for every create/update/delete through the
@@ -5188,32 +5385,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedCustomerList'
           description: ''
-    post:
-      operationId: api_v1_customers_create
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CustomerRequest'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/CustomerRequest'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/CustomerRequest'
-      security:
-      - jwtAuth: []
-      responses:
-        '201':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Customer'
-          description: ''
   /api/v1/customers/debtors/:
     get:
       operationId: api_v1_customers_debtors_retrieve
@@ -5279,28 +5450,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/Customer'
           description: ''
-    get:
-      operationId: api_v1_customers_retrieve
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) client.
-        required: true
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Customer'
-          description: ''
     patch:
       operationId: api_v1_customers_partial_update
       description: Writes an audit entry for every create/update/delete through the
@@ -5352,6 +5501,28 @@ paths:
       responses:
         '204':
           description: No response body
+    get:
+      operationId: api_v1_customers_retrieve
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) client.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Customer'
+          description: ''
   /api/v1/customers/{id}/credit/:
     post:
       operationId: api_v1_customers_credit_create
@@ -5670,6 +5841,33 @@ paths:
                 $ref: '#/components/schemas/LoyaltyEntry'
           description: ''
   /api/v1/sales/:
+    post:
+      operationId: api_v1_sales_create
+      description: The active branch comes from the header; a payload can never widen
+        the perimeter.
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaleCreateRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/SaleCreateRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/SaleCreateRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SaleCreate'
+          description: ''
     get:
       operationId: api_v1_sales_list
       description: The active branch comes from the header; a payload can never widen
@@ -5769,33 +5967,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PaginatedSaleList'
-          description: ''
-    post:
-      operationId: api_v1_sales_create
-      description: The active branch comes from the header; a payload can never widen
-        the perimeter.
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/SaleCreateRequest'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/SaleCreateRequest'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/SaleCreateRequest'
-        required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '201':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SaleCreate'
           description: ''
   /api/v1/sales/export/:
     get:
@@ -5906,6 +6077,37 @@ paths:
                 $ref: '#/components/schemas/Sale'
           description: ''
   /api/v1/promotions/:
+    post:
+      operationId: api_v1_promotions_create
+      description: |-
+        Promotions automatiques : gérées par le siège, lues par la caisse.
+
+        Les promotions vivent au niveau de l'entreprise : elles s'appliquent à toutes ses
+        branches. La caisse peut lire la liste active pour afficher l'avantage avant encaissement,
+        mais le serveur reste seul juge du calcul final dans ``create_sale``.
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PromotionRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PromotionRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PromotionRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Promotion'
+          description: ''
     get:
       operationId: api_v1_promotions_list
       description: |-
@@ -5949,37 +6151,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PaginatedPromotionList'
-          description: ''
-    post:
-      operationId: api_v1_promotions_create
-      description: |-
-        Promotions automatiques : gérées par le siège, lues par la caisse.
-
-        Les promotions vivent au niveau de l'entreprise : elles s'appliquent à toutes ses
-        branches. La caisse peut lire la liste active pour afficher l'avantage avant encaissement,
-        mais le serveur reste seul juge du calcul final dans ``create_sale``.
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/PromotionRequest'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/PromotionRequest'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/PromotionRequest'
-        required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '201':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Promotion'
           description: ''
   /api/v1/promotions/active/:
     get:
@@ -6027,32 +6198,6 @@ paths:
             schema:
               $ref: '#/components/schemas/PromotionRequest'
         required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Promotion'
-          description: ''
-    get:
-      operationId: api_v1_promotions_retrieve
-      description: |-
-        Promotions automatiques : gérées par le siège, lues par la caisse.
-
-        Les promotions vivent au niveau de l'entreprise : elles s'appliquent à toutes ses
-        branches. La caisse peut lire la liste active pour afficher l'avantage avant encaissement,
-        mais le serveur reste seul juge du calcul final dans ``create_sale``.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) promotion.
-        required: true
-      tags:
-      - api
       security:
       - jwtAuth: []
       responses:
@@ -6121,7 +6266,60 @@ paths:
       responses:
         '204':
           description: No response body
+    get:
+      operationId: api_v1_promotions_retrieve
+      description: |-
+        Promotions automatiques : gérées par le siège, lues par la caisse.
+
+        Les promotions vivent au niveau de l'entreprise : elles s'appliquent à toutes ses
+        branches. La caisse peut lire la liste active pour afficher l'avantage avant encaissement,
+        mais le serveur reste seul juge du calcul final dans ``create_sale``.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) promotion.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Promotion'
+          description: ''
   /api/v1/sales-returns/:
+    post:
+      operationId: api_v1_sales_returns_create
+      description: The active branch comes from the header; a payload can never widen
+        the perimeter.
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReturnCreateRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/ReturnCreateRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ReturnCreateRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReturnCreate'
+          description: ''
     get:
       operationId: api_v1_sales_returns_list
       description: The active branch comes from the header; a payload can never widen
@@ -6206,33 +6404,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedReturnList'
           description: ''
-    post:
-      operationId: api_v1_sales_returns_create
-      description: The active branch comes from the header; a payload can never widen
-        the perimeter.
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ReturnCreateRequest'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/ReturnCreateRequest'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/ReturnCreateRequest'
-        required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '201':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ReturnCreate'
-          description: ''
   /api/v1/sales-returns/{id}/:
     get:
       operationId: api_v1_sales_returns_retrieve
@@ -6280,6 +6451,32 @@ paths:
                 $ref: '#/components/schemas/Return'
           description: ''
   /api/v1/pending-baskets/:
+    post:
+      operationId: api_v1_pending_baskets_create
+      description: The active branch comes from the header; a payload can never widen
+        the perimeter.
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PendingBasketRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/PendingBasketRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/PendingBasketRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PendingBasket'
+          description: ''
     get:
       operationId: api_v1_pending_baskets_list
       description: The active branch comes from the header; a payload can never widen
@@ -6344,32 +6541,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedPendingBasketList'
           description: ''
-    post:
-      operationId: api_v1_pending_baskets_create
-      description: The active branch comes from the header; a payload can never widen
-        the perimeter.
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/PendingBasketRequest'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/PendingBasketRequest'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/PendingBasketRequest'
-      security:
-      - jwtAuth: []
-      responses:
-        '201':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/PendingBasket'
-          description: ''
   /api/v1/pending-baskets/{id}/:
     put:
       operationId: api_v1_pending_baskets_update
@@ -6396,29 +6567,6 @@ paths:
           multipart/form-data:
             schema:
               $ref: '#/components/schemas/PendingBasketRequest'
-      security:
-      - jwtAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/PendingBasket'
-          description: ''
-    get:
-      operationId: api_v1_pending_baskets_retrieve
-      description: The active branch comes from the header; a payload can never widen
-        the perimeter.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) panier en
-          attente.
-        required: true
-      tags:
-      - api
       security:
       - jwtAuth: []
       responses:
@@ -6481,6 +6629,29 @@ paths:
       responses:
         '204':
           description: No response body
+    get:
+      operationId: api_v1_pending_baskets_retrieve
+      description: The active branch comes from the header; a payload can never widen
+        the perimeter.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) panier en
+          attente.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PendingBasket'
+          description: ''
   /api/v1/pending-baskets/{id}/take/:
     post:
       operationId: api_v1_pending_baskets_take_create
@@ -6517,6 +6688,32 @@ paths:
                 $ref: '#/components/schemas/PendingBasket'
           description: ''
   /api/v1/proformas/:
+    post:
+      operationId: api_v1_proformas_create
+      description: 'Proformas du point de vente : création depuis le panier, impression,
+        conversion en facture.'
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProformaRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/ProformaRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ProformaRequest'
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Proforma'
+          description: ''
     get:
       operationId: api_v1_proformas_list
       description: 'Proformas du point de vente : création depuis le panier, impression,
@@ -6581,32 +6778,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedProformaList'
           description: ''
-    post:
-      operationId: api_v1_proformas_create
-      description: 'Proformas du point de vente : création depuis le panier, impression,
-        conversion en facture.'
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ProformaRequest'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/ProformaRequest'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/ProformaRequest'
-      security:
-      - jwtAuth: []
-      responses:
-        '201':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Proforma'
-          description: ''
   /api/v1/proformas/{id}/:
     put:
       operationId: api_v1_proformas_update
@@ -6632,28 +6803,6 @@ paths:
           multipart/form-data:
             schema:
               $ref: '#/components/schemas/ProformaRequest'
-      security:
-      - jwtAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Proforma'
-          description: ''
-    get:
-      operationId: api_v1_proformas_retrieve
-      description: 'Proformas du point de vente : création depuis le panier, impression,
-        conversion en facture.'
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) proforma.
-        required: true
-      tags:
-      - api
       security:
       - jwtAuth: []
       responses:
@@ -6714,6 +6863,28 @@ paths:
       responses:
         '204':
           description: No response body
+    get:
+      operationId: api_v1_proformas_retrieve
+      description: 'Proformas du point de vente : création depuis le panier, impression,
+        conversion en facture.'
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) proforma.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Proforma'
+          description: ''
   /api/v1/payments/:
     get:
       operationId: api_v1_payments_list
@@ -6893,6 +7064,9 @@ paths:
 
         Cas visés : mise à jour depuis l'ancienne marque (le dossier WebView2 change et le jeton
         local disparaît), cache du poste effacé, réinstallation sur la même machine.
+
+        Réservé aux appels provenant du poste lui-même (boucle locale) : un autre appareil du
+        réseau ne peut pas récupérer un jeton avec la seule empreinte.
       tags:
       - api
       security:
@@ -6951,6 +7125,18 @@ paths:
       operationId: api_v1_reports_mensuel_retrieve
       description: Compte de résultat, stock valorisé et alertes de marchandise sur
         la période demandée.
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          description: No response body
+  /api/v1/reports/journalier/:
+    get:
+      operationId: api_v1_reports_journalier_retrieve
+      description: 'Le tableau du gérant pour une journée : stock, ventes de la caisse,
+        reste, bénéfice, caissiers.'
       tags:
       - api
       security:
@@ -7072,10 +7258,37 @@ paths:
         '200':
           description: No response body
   /api/v1/currencies/:
+    post:
+      operationId: api_v1_currencies_create
+      description: 'Référentiel global des devises : hors périmètre entreprise, gardé
+        par RolePermission.'
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CurrencyRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/CurrencyRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/CurrencyRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Currency'
+          description: ''
     get:
       operationId: api_v1_currencies_list
-      description: Writes an audit entry for every create/update/delete through the
-        API.
+      description: 'Référentiel global des devises : hors périmètre entreprise, gardé
+        par RolePermission.'
       parameters:
       - name: ordering
         required: false
@@ -7112,38 +7325,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedCurrencyList'
           description: ''
-    post:
-      operationId: api_v1_currencies_create
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/CurrencyRequest'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/CurrencyRequest'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/CurrencyRequest'
-        required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '201':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Currency'
-          description: ''
   /api/v1/currencies/{id}/:
     put:
       operationId: api_v1_currencies_update
-      description: Writes an audit entry for every create/update/delete through the
-        API.
+      description: 'Référentiel global des devises : hors périmètre entreprise, gardé
+        par RolePermission.'
       parameters:
       - in: path
         name: id
@@ -7165,28 +7351,6 @@ paths:
             schema:
               $ref: '#/components/schemas/CurrencyRequest'
         required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Currency'
-          description: ''
-    get:
-      operationId: api_v1_currencies_retrieve
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) devise.
-        required: true
-      tags:
-      - api
       security:
       - jwtAuth: []
       responses:
@@ -7198,8 +7362,8 @@ paths:
           description: ''
     patch:
       operationId: api_v1_currencies_partial_update
-      description: Writes an audit entry for every create/update/delete through the
-        API.
+      description: 'Référentiel global des devises : hors périmètre entreprise, gardé
+        par RolePermission.'
       parameters:
       - in: path
         name: id
@@ -7231,8 +7395,8 @@ paths:
           description: ''
     delete:
       operationId: api_v1_currencies_destroy
-      description: Writes an audit entry for every create/update/delete through the
-        API.
+      description: 'Référentiel global des devises : hors périmètre entreprise, gardé
+        par RolePermission.'
       parameters:
       - in: path
         name: id
@@ -7247,7 +7411,56 @@ paths:
       responses:
         '204':
           description: No response body
+    get:
+      operationId: api_v1_currencies_retrieve
+      description: 'Référentiel global des devises : hors périmètre entreprise, gardé
+        par RolePermission.'
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) devise.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Currency'
+          description: ''
   /api/v1/exchange-rates/:
+    post:
+      operationId: api_v1_exchange_rates_create
+      description: Writes an audit entry for every create/update/delete through the
+        API.
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExchangeRateRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/ExchangeRateRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/ExchangeRateRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExchangeRate'
+          description: ''
     get:
       operationId: api_v1_exchange_rates_list
       description: Writes an audit entry for every create/update/delete through the
@@ -7287,33 +7500,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PaginatedExchangeRateList'
-          description: ''
-    post:
-      operationId: api_v1_exchange_rates_create
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/ExchangeRateRequest'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/ExchangeRateRequest'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/ExchangeRateRequest'
-        required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '201':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ExchangeRate'
           description: ''
   /api/v1/exchange-rates/current/:
     get:
@@ -7396,28 +7582,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/ExchangeRate'
           description: ''
-    get:
-      operationId: api_v1_exchange_rates_retrieve
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) taux de change.
-        required: true
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/ExchangeRate'
-          description: ''
     patch:
       operationId: api_v1_exchange_rates_partial_update
       description: Writes an audit entry for every create/update/delete through the
@@ -7469,11 +7633,60 @@ paths:
       responses:
         '204':
           description: No response body
-  /api/v1/system-settings/:
     get:
-      operationId: api_v1_system_settings_list
+      operationId: api_v1_exchange_rates_retrieve
       description: Writes an audit entry for every create/update/delete through the
         API.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) taux de change.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExchangeRate'
+          description: ''
+  /api/v1/system-settings/:
+    post:
+      operationId: api_v1_system_settings_create
+      description: 'Réglages : le queryset et le sérialiseur bornent lecture et écriture
+        au périmètre.'
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SystemSettingRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/SystemSettingRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/SystemSettingRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SystemSetting'
+          description: ''
+    get:
+      operationId: api_v1_system_settings_list
+      description: 'Réglages : le queryset et le sérialiseur bornent lecture et écriture
+        au périmètre.'
       parameters:
       - name: ordering
         required: false
@@ -7510,38 +7723,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/PaginatedSystemSettingList'
           description: ''
-    post:
-      operationId: api_v1_system_settings_create
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/SystemSettingRequest'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/SystemSettingRequest'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/SystemSettingRequest'
-        required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '201':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SystemSetting'
-          description: ''
   /api/v1/system-settings/{id}/:
     put:
       operationId: api_v1_system_settings_update
-      description: Writes an audit entry for every create/update/delete through the
-        API.
+      description: 'Réglages : le queryset et le sérialiseur bornent lecture et écriture
+        au périmètre.'
       parameters:
       - in: path
         name: id
@@ -7564,29 +7750,6 @@ paths:
             schema:
               $ref: '#/components/schemas/SystemSettingRequest'
         required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/SystemSetting'
-          description: ''
-    get:
-      operationId: api_v1_system_settings_retrieve
-      description: Writes an audit entry for every create/update/delete through the
-        API.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) paramètre
-          système.
-        required: true
-      tags:
-      - api
       security:
       - jwtAuth: []
       responses:
@@ -7598,8 +7761,8 @@ paths:
           description: ''
     patch:
       operationId: api_v1_system_settings_partial_update
-      description: Writes an audit entry for every create/update/delete through the
-        API.
+      description: 'Réglages : le queryset et le sérialiseur bornent lecture et écriture
+        au périmètre.'
       parameters:
       - in: path
         name: id
@@ -7632,8 +7795,8 @@ paths:
           description: ''
     delete:
       operationId: api_v1_system_settings_destroy
-      description: Writes an audit entry for every create/update/delete through the
-        API.
+      description: 'Réglages : le queryset et le sérialiseur bornent lecture et écriture
+        au périmètre.'
       parameters:
       - in: path
         name: id
@@ -7649,7 +7812,61 @@ paths:
       responses:
         '204':
           description: No response body
+    get:
+      operationId: api_v1_system_settings_retrieve
+      description: 'Réglages : le queryset et le sérialiseur bornent lecture et écriture
+        au périmètre.'
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) paramètre
+          système.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SystemSetting'
+          description: ''
   /api/v1/notifications/:
+    post:
+      operationId: api_v1_notifications_create
+      description: |-
+        Notifications internes : lecture par tout utilisateur, publication réservée au gérant.
+
+        Le périmètre est double : l'entreprise de l'utilisateur et la branche active. Une
+        notification sans branche est diffusée à toutes les branches ; une notification de branche
+        ne fuit jamais vers une autre branche. Chaque utilisateur marque ses propres lectures.
+      tags:
+      - api
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NotificationRequest'
+          application/x-www-form-urlencoded:
+            schema:
+              $ref: '#/components/schemas/NotificationRequest'
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/NotificationRequest'
+        required: true
+      security:
+      - jwtAuth: []
+      responses:
+        '201':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Notification'
+          description: ''
     get:
       operationId: api_v1_notifications_list
       description: |-
@@ -7693,37 +7910,6 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/PaginatedNotificationList'
-          description: ''
-    post:
-      operationId: api_v1_notifications_create
-      description: |-
-        Notifications internes : lecture par tout utilisateur, publication réservée au gérant.
-
-        Le périmètre est double : l'entreprise de l'utilisateur et la branche active. Une
-        notification sans branche est diffusée à toutes les branches ; une notification de branche
-        ne fuit jamais vers une autre branche. Chaque utilisateur marque ses propres lectures.
-      tags:
-      - api
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/NotificationRequest'
-          application/x-www-form-urlencoded:
-            schema:
-              $ref: '#/components/schemas/NotificationRequest'
-          multipart/form-data:
-            schema:
-              $ref: '#/components/schemas/NotificationRequest'
-        required: true
-      security:
-      - jwtAuth: []
-      responses:
-        '201':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Notification'
           description: ''
   /api/v1/notifications/read-all/:
     post:
@@ -7796,32 +7982,6 @@ paths:
               schema:
                 $ref: '#/components/schemas/Notification'
           description: ''
-    get:
-      operationId: api_v1_notifications_retrieve
-      description: |-
-        Notifications internes : lecture par tout utilisateur, publication réservée au gérant.
-
-        Le périmètre est double : l'entreprise de l'utilisateur et la branche active. Une
-        notification sans branche est diffusée à toutes les branches ; une notification de branche
-        ne fuit jamais vers une autre branche. Chaque utilisateur marque ses propres lectures.
-      parameters:
-      - in: path
-        name: id
-        schema:
-          type: integer
-        description: Un(une) valeur entière unique identifiant ce(cette) notification.
-        required: true
-      tags:
-      - api
-      security:
-      - jwtAuth: []
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Notification'
-          description: ''
     patch:
       operationId: api_v1_notifications_partial_update
       description: |-
@@ -7881,6 +8041,32 @@ paths:
       responses:
         '204':
           description: No response body
+    get:
+      operationId: api_v1_notifications_retrieve
+      description: |-
+        Notifications internes : lecture par tout utilisateur, publication réservée au gérant.
+
+        Le périmètre est double : l'entreprise de l'utilisateur et la branche active. Une
+        notification sans branche est diffusée à toutes les branches ; une notification de branche
+        ne fuit jamais vers une autre branche. Chaque utilisateur marque ses propres lectures.
+      parameters:
+      - in: path
+        name: id
+        schema:
+          type: integer
+        description: Un(une) valeur entière unique identifiant ce(cette) notification.
+        required: true
+      tags:
+      - api
+      security:
+      - jwtAuth: []
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Notification'
+          description: ''
   /api/v1/notifications/{id}/read/:
     post:
       operationId: api_v1_notifications_read_create
@@ -8395,6 +8581,18 @@ components:
       - botte
       - douzaine
       - plateau
+      - boite
+      - comprime
+      - gelule
+      - plaquette
+      - ampoule
+      - flacon
+      - sachet
+      - tube
+      - suppositoire
+      - goutte
+      - seringue
+      - colis
       type: string
       description: |-
         * `unit` - Unité
@@ -8411,6 +8609,18 @@ components:
         * `botte` - Botte
         * `douzaine` - Douzaine
         * `plateau` - Plateau
+        * `boite` - Boîte
+        * `comprime` - Comprimé
+        * `gelule` - Gélule
+        * `plaquette` - Plaquette
+        * `ampoule` - Ampoule
+        * `flacon` - Flacon
+        * `sachet` - Sachet
+        * `tube` - Tube
+        * `suppositoire` - Suppositoire
+        * `goutte` - Goutte
+        * `seringue` - Seringue
+        * `colis` - Colis
     BlankEnum:
       enum:
       - ''
@@ -9350,7 +9560,6 @@ components:
           type: string
           format: decimal
           pattern: ^-?\d{0,12}(?:\.\d{0,2})?$
-          description: Plafond de dette autorisé ; il est appliqué côté serveur.
         credit_balance:
           type: string
           format: decimal
@@ -9511,7 +9720,6 @@ components:
           type: string
           format: decimal
           pattern: ^-?\d{0,12}(?:\.\d{0,2})?$
-          description: Plafond de dette autorisé ; il est appliqué côté serveur.
         status:
           $ref: '#/components/schemas/StatusD90Enum'
     CustomerTypeEnum:
@@ -9623,7 +9831,6 @@ components:
           readOnly: true
         session:
           type: integer
-          readOnly: true
           nullable: true
         label:
           type: string
@@ -9642,12 +9849,8 @@ components:
         payment_method:
           $ref: '#/components/schemas/PaymentMethodEnum'
         receipt_url:
-          oneOf:
-          - type: string
-            format: uri
-            maxLength: 200
-          - type: string
-            maxLength: 0
+          type: string
+          maxLength: 500
         created_by:
           type: integer
           readOnly: true
@@ -9666,12 +9869,14 @@ components:
       - id
       - label
       - reason
-      - session
     ExpenseRequest:
       type: object
       properties:
         branch:
           type: integer
+        session:
+          type: integer
+          nullable: true
         label:
           type: string
           minLength: 1
@@ -9691,12 +9896,8 @@ components:
         payment_method:
           $ref: '#/components/schemas/PaymentMethodEnum'
         receipt_url:
-          oneOf:
-          - type: string
-            format: uri
-            maxLength: 200
-          - type: string
-            maxLength: 0
+          type: string
+          maxLength: 500
       required:
       - amount
       - branch
@@ -10031,6 +10232,9 @@ components:
           type: boolean
       required:
       - title
+    NullEnum:
+      enum:
+      - null
     OperatorEnum:
       enum:
       - orange
@@ -11160,7 +11364,6 @@ components:
           type: string
           format: decimal
           pattern: ^-?\d{0,12}(?:\.\d{0,2})?$
-          description: Plafond de dette autorisé ; il est appliqué côté serveur.
         status:
           $ref: '#/components/schemas/StatusD90Enum'
     PatchedExchangeRateRequest:
@@ -11179,36 +11382,6 @@ components:
           format: date
         is_active:
           type: boolean
-    PatchedExpenseRequest:
-      type: object
-      properties:
-        branch:
-          type: integer
-        label:
-          type: string
-          minLength: 1
-          maxLength: 128
-        category:
-          type: string
-          description: 'Ex: transport, fournitures, loyer.'
-          maxLength: 64
-        amount:
-          type: string
-          format: decimal
-          pattern: ^-?\d{0,12}(?:\.\d{0,2})?$
-        reason:
-          type: string
-          minLength: 1
-          maxLength: 255
-        payment_method:
-          $ref: '#/components/schemas/PaymentMethodEnum'
-        receipt_url:
-          oneOf:
-          - type: string
-            format: uri
-            maxLength: 200
-          - type: string
-            maxLength: 0
     PatchedNotificationRequest:
       type: object
       properties:
@@ -11348,7 +11521,6 @@ components:
           type: string
           format: decimal
           pattern: ^-?\d{0,9}(?:\.\d{0,3})?$
-          description: Seuil d'alerte de stock bas.
         cost_price:
           type: string
           format: decimal
@@ -11366,6 +11538,16 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ProductAttributeLinkRequest'
+        sku:
+          type: string
+          writeOnly: true
+          maxLength: 64
+        matrix_variants:
+          type: array
+          items:
+            type: object
+            additionalProperties: {}
+          writeOnly: true
     PatchedProductVariantRequest:
       type: object
       properties:
@@ -12079,7 +12261,6 @@ components:
           type: string
           format: decimal
           pattern: ^-?\d{0,9}(?:\.\d{0,3})?$
-          description: Seuil d'alerte de stock bas.
         cost_price:
           type: string
           format: decimal
@@ -12089,6 +12270,15 @@ components:
           format: decimal
           pattern: ^-?\d{0,10}(?:\.\d{0,2})?$
         default_price:
+          type: string
+          readOnly: true
+        reference_cost:
+          type: string
+          readOnly: true
+        reference_price:
+          type: string
+          readOnly: true
+        margin:
           type: string
           readOnly: true
         currency:
@@ -12126,10 +12316,13 @@ components:
       - document_count
       - documentation_status
       - id
+      - margin
       - name
+      - reference_cost
       - reference_id
       - reference_item
       - reference_page
+      - reference_price
       - reference_source
       - status
       - updated_at
@@ -12356,7 +12549,6 @@ components:
           type: string
           format: decimal
           pattern: ^-?\d{0,9}(?:\.\d{0,3})?$
-          description: Seuil d'alerte de stock bas.
         cost_price:
           type: string
           format: decimal
@@ -12374,6 +12566,16 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ProductAttributeLinkRequest'
+        sku:
+          type: string
+          writeOnly: true
+          maxLength: 64
+        matrix_variants:
+          type: array
+          items:
+            type: object
+            additionalProperties: {}
+          writeOnly: true
       required:
       - company
       - name
@@ -13207,9 +13409,10 @@ components:
           type: boolean
           default: false
         refund_method:
-          allOf:
+          nullable: true
+          oneOf:
           - $ref: '#/components/schemas/RefundMethodEnum'
-          default: cash
+          - $ref: '#/components/schemas/NullEnum'
         idempotency_key:
           type: string
           maxLength: 64
@@ -13237,9 +13440,10 @@ components:
           type: boolean
           default: false
         refund_method:
-          allOf:
+          nullable: true
+          oneOf:
           - $ref: '#/components/schemas/RefundMethodEnum'
-          default: cash
+          - $ref: '#/components/schemas/NullEnum'
         idempotency_key:
           type: string
           maxLength: 64

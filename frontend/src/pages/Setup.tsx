@@ -4,7 +4,7 @@ import { Brand } from '../components/Brand'
 import { Button, Field, Icon, Input, Select, icons } from '../components/ui'
 import { ApiError, api, apiFailure, checkServerIdentity, type ServerIdentity } from '../api/client'
 import { activate, isDesktop, licenseStore, machineFingerprint } from '../desktop/licensing'
-import { plural } from '../lib/format'
+import { parseDecimalInput, plural } from '../lib/format'
 
 type SetupResponse = {
   company: string
@@ -77,6 +77,21 @@ export default function Setup() {
   }
 
   async function submit() {
+    const devicesCanonical = parseDecimalInput(draft.devices.trim(), 0)
+    const devices = devicesCanonical === null ? Number.NaN : Number(devicesCanonical)
+    const monthsCanonical = parseDecimalInput(draft.months.trim(), 0)
+    const months = monthsCanonical === null ? Number.NaN : Number(monthsCanonical)
+    const invalid: Record<string, string> = {}
+    if (!Number.isInteger(devices) || devices < 1 || devices > 50) {
+      invalid.devices = 'Nombre entier entre 1 et 50 (sans virgule décimale).'
+    }
+    if (!Number.isInteger(months) || months < 1 || months > 60) {
+      invalid.months = 'Nombre entier entre 1 et 60 (sans virgule décimale).'
+    }
+    if (Object.keys(invalid).length > 0) {
+      setErrors(invalid)
+      return
+    }
     setBusy(true)
     setErrors({})
     try {
@@ -92,8 +107,8 @@ export default function Setup() {
           email: draft.email.trim(),
           password: draft.password,
           pin: draft.pin,
-          devices: Number(draft.devices),
-          months: Number(draft.months),
+          devices,
+          months,
         },
         { auth: false },
       )

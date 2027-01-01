@@ -1,4 +1,5 @@
-import { api, downloadFile, list, listPage, type Paged, type Query } from './client'
+import { api, downloadFile, fetchBlob, list, listPage, type Paged, type Query } from './client'
+import type { EntryFile, EntryFileLine } from '../lib/entryFile'
 import type {
   AuditEntry,
   Branch,
@@ -12,6 +13,7 @@ import type {
   CashSession,
   Customer,
   CustomerSummary,
+  DailyReport,
   DashboardSummary,
   EcommerceState,
   EquivalentsResponse,
@@ -34,6 +36,17 @@ import type {
   PosCatalogResponse,
   PosSelectResponse,
   PrintableDocument,
+  OnlineOrdersResponse,
+  PublicOrder,
+  PublicStorefront,
+  PublicStorefrontCatalog,
+  SiteLiaisonConfig,
+  SiteLiaisonSettingsInput,
+  SiteRequest,
+  SiteRequestStatus,
+  SiteRequestsResponse,
+  StaffOnlineOrder,
+  StorefrontSettingsInput,
   Promotion,
   PromotionInput,
   ReferenceCatalogReport,
@@ -94,6 +107,8 @@ export type PurchaseEntryInput = {
   notes?: string
   receive?: boolean
   entry_note?: string
+  transport_cost?: string
+  handling_cost?: string
   lines: {
     variant: number
     quantity: string
@@ -106,6 +121,15 @@ export type PurchaseEntryInput = {
     sale_price?: string
   }[]
 }
+export type PurchaseEntryImportResult = {
+  order: PurchaseOrder | null
+  import_duplicate: boolean
+  supplier_created: boolean
+  imported_skus: string[]
+  already_imported_skus: string[]
+  unknown_lines: EntryFileLine[]
+}
+
 export type PaymentInput = {
   method: 'cash' | 'card' | 'mobile_money' | 'bank' | 'credit'
   amount: string
@@ -255,7 +279,7 @@ export const products = {
   linkEquivalent: (id: number, related: number, password: string) =>
     api.post<EquivalentsResponse>(`/products/${id}/equivalents/`, { related, password }),
   unlinkEquivalent: (id: number, related: number, password: string) =>
-    api.del<EquivalentsResponse>(`/products/${id}/equivalents/`, { query: { related, password } }),
+    api.del<EquivalentsResponse>(`/products/${id}/equivalents/`, { body: { related, password } }),
   /** Marge en % du coût : `set` fixe la marge, `add` ajoute des points à la marge actuelle. */
   bulkMargin: (
     body: {
@@ -350,7 +374,10 @@ export const referenceCatalog = {
 export const stock = {
   list: (query: Query = {}) => list<Stock>('/stocks/', query),
   alerts: () => api.get<unknown>('/stocks/alerts/'),
-  valuation: () => api.get<{ cost_value: string; retail_value: string; total_units: string }>('/stocks/valuation/'),
+  valuation: (branch?: number) =>
+    api.get<{ cost_value: string; retail_value: string; total_units: string }>('/stocks/valuation/', {
+      query: branch !== undefined ? { branch } : {},
+    }),
   movements: (query: Query = {}) => list<StockMovement>('/stock-movements/', query),
   /** Lots par branche avec statut de péremption (expired / expiring / ok / no_expiry). */
   lots: (query: Query = {}) => list<Lot>('/lots/', query),
@@ -416,6 +443,23 @@ export const purchases = {
    * (pourcentage ou montant) et, si l'article périme, la date et le numéro de lot.
    */
   createOrder: (body: PurchaseEntryInput) => api.post<PurchaseOrder>('/purchase-orders/', body),
+  /** Annule une entrée déjà validée : sortie de stock inverse et frais liés retirés. */
+  cancelEntry: (id: number, reason: string) =>
+    api.post<PurchaseOrder>(`/purchase-orders/${id}/cancel-entry/`, { reason }),
+  /** Modifie une entrée déjà validée : annule l'ancienne et enregistre la version corrigée. */
+  modifyEntry: (id: number, body: PurchaseEntryInput) =>
+    api.post<PurchaseOrder>(`/purchase-orders/${id}/modify-entry/`, body),
+  /**
+   * Importe une fiche `.npentree` préparée sur un autre poste. `receive` vrai (compte autorisé à
+   * ajuster le stock) enregistre l'entrée et met le stock à jour ; sinon un bon reste en attente.
+   * Import partiel : `unknown_lines` liste les SKU à créer avant de relancer la même fiche.
+   */
+  importEntry: (file: EntryFile, options: { branch?: number; receive?: boolean } = {}) =>
+    api.post<PurchaseEntryImportResult>('/purchase-orders/import-entry/', {
+      payload: file,
+      ...(options.branch !== undefined ? { branch: options.branch } : {}),
+      receive: options.receive === true,
+    }),
   /** Le serveur refuse la modification d'une commande déjà réceptionnée (brouillon ou commandée seulement). */
   updateOrder: (id: number, body: Record<string, unknown>) => api.patch<PurchaseOrder>(`/purchase-orders/${id}/`, body),
   /** DELETE = annulation logique : la commande passe au statut « cancelled », jamais supprimée. */
@@ -458,6 +502,8 @@ export const cash = {
     form.append('file', file)
     return api.post<{ receipt_url: string; name: string; size: number }>('/expenses/upload-receipt/', form)
   },
+  /** Justificatif privé : téléchargé via l'API authentifiée, jamais par /media/ public. */
+  receiptBlob: (receiptUrl: string) => fetchBlob('/expenses/receipt/', { url: receiptUrl }),
 }
 
 export const customers = {
@@ -551,6 +597,9 @@ export const reports = {
       accept: format === 'pdf' ? 'application/pdf' : 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       query,
     }),
+  /** Rapport journalier du gérant : une journée, ou une plage « debut → fin », dans le fuseau du magasin. */
+  daily: (query: { date?: string; debut?: string; fin?: string; branche?: number } = {}) =>
+    api.get<DailyReport>('/reports/journalier/', { query }),
 }
 
 export const platform = {
@@ -587,6 +636,11 @@ export const platform = {
       rate: string | null
       effective_at: string | null
     }>('/exchange-rates/current/', { query: { from, to } }),
+  setDailyRate: (body: { from: string; to: string; rate: string; effective_at?: string }) =>
+    api.post<{ id: number; from: string; to: string; rate: string; effective_at: string }>(
+      '/exchange-rates/set-daily/',
+      body,
+    ),
   settings: (query: Query = {}) => list<Record<string, unknown>>('/system-settings/', query),
   posRules: () => api.get<PosRules>('/pos-rules/'),
   setDiscountCeiling: (body: { discount_max_percent_without_approval: string; branch?: number }) =>
@@ -624,8 +678,10 @@ export const platform = {
   }) => api.post<Role>('/roles/', body),
   updateRole: (
     id: number,
-    body: { name?: string; description?: string; permissions?: string[] },
+    body: { name?: string; description?: string; permissions?: string[]; password?: string },
   ) => api.patch<Role>(`/roles/${id}/`, body),
+  restoreRoleDefault: (id: number, password: string) =>
+    api.post<Role>(`/roles/${id}/restore-default/`, { password }),
   archiveRole: (id: number) => api.del(`/roles/${id}/`),
   setPin: (userId: number, pin: string) => api.post<{ status: string }>(`/users/${userId}/set-pin/`, { pin }),
 }
@@ -754,11 +810,59 @@ export const maintenance = {
   ecommerceAction: (
     body:
       | { action: 'configure'; enabled: boolean; url?: string; secret?: string; password: string }
+      | { action: 'reveal'; password: string }
       | { action: 'test' }
       | { action: 'flush' }
       | { action: 'retry-failed' }
       | { action: 'retry'; event_id: string },
   ) => api.post<EcommerceState>('/ecommerce/', body),
+}
+
+/** Commandes en ligne : API interne authentifiée (liste delta, actions, réglages de la vitrine). */
+export const onlineOrders = {
+  list: (query: Query = {}) => api.get<OnlineOrdersResponse>('/online-orders/', { query }),
+  get: (id: number) => api.get<StaffOnlineOrder>(`/online-orders/${id}/`),
+  confirm: (id: number, body: { version: number; lines?: { id: number; confirmed_quantity: string }[] }) =>
+    api.post<StaffOnlineOrder>(`/online-orders/${id}/confirm/`, body),
+  reject: (id: number, body: { version: number; reason: string }) =>
+    api.post<StaffOnlineOrder>(`/online-orders/${id}/reject/`, body),
+  ready: (id: number, body: { version: number }) =>
+    api.post<StaffOnlineOrder>(`/online-orders/${id}/ready/`, body),
+  delivery: (id: number, body: { version: number }) =>
+    api.post<StaffOnlineOrder>(`/online-orders/${id}/delivery/`, body),
+  complete: (id: number, body: { version: number; payment_reference?: string }) =>
+    api.post<StaffOnlineOrder>(`/online-orders/${id}/complete/`, body),
+  reopen: (id: number, body: { version: number }) =>
+    api.post<StaffOnlineOrder>(`/online-orders/${id}/reopen/`, body),
+  settings: () => api.get<PublicStorefront>('/online-orders/settings/'),
+  updateSettings: (body: StorefrontSettingsInput) =>
+    api.patch<PublicStorefront>('/online-orders/settings/', body),
+  prescriptionBlob: (url: string) => fetchBlob(url.replace(/^\/api\/v1(?=\/)/, '')),
+}
+
+/** Vitrine client publique : accessible au téléphone du client, sans compte ni jeton de licence. */
+export const siteRequests = {
+  list: () => api.get<SiteRequestsResponse>('/site-requests/'),
+  settings: () => api.get<SiteLiaisonConfig>('/site-requests/settings/'),
+  updateSettings: (body: SiteLiaisonSettingsInput) =>
+    api.patch<SiteLiaisonConfig & { message?: string }>('/site-requests/settings/', body),
+  reply: (id: string, body: { reply?: string; status?: SiteRequestStatus }) =>
+    api.post<{ ok: boolean; demande: SiteRequest }>(`/site-requests/${encodeURIComponent(id)}/reply/`, body),
+  prescriptionBlob: (id: string) => fetchBlob(`/site-requests/${encodeURIComponent(id)}/prescription/`),
+}
+
+export const publicStorefront = {
+  get: (slug: string) =>
+    api.get<PublicStorefront>(`/public/storefront/${encodeURIComponent(slug)}/`, { auth: false }),
+  catalog: (slug: string) =>
+    api.get<PublicStorefrontCatalog>(`/public/storefront/${encodeURIComponent(slug)}/catalog/`, { auth: false }),
+  createOrder: (slug: string, form: FormData) =>
+    api.post<PublicOrder>(`/public/storefront/${encodeURIComponent(slug)}/orders/`, form, { auth: false }),
+  order: (slug: string, token: string) =>
+    api.get<PublicOrder>(
+      `/public/storefront/${encodeURIComponent(slug)}/orders/${encodeURIComponent(token)}/`,
+      { auth: false },
+    ),
 }
 
 export { session }

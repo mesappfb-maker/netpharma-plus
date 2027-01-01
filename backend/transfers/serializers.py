@@ -6,9 +6,11 @@ from django.db import transaction
 from rest_framework import serializers
 
 from branches.models import Branch
+from core import permission_codes as pc
 from core.branch_scope import get_allowed_branch_ids
 from core.exceptions import BusinessRuleViolation
 from core.fields import LocalDecimalField
+from core.permissions import has_permission_code
 from core.sequences import next_formatted
 from products.models import ProductVariant
 from transfers.models import StockTransfer, StockTransferLine
@@ -99,6 +101,14 @@ class StockTransferSerializer(serializers.ModelSerializer):
 
     def get_estimated_value(self, obj):
         return str(obj.estimated_value)
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get("request")
+        if not has_permission_code(getattr(request, "user", None), pc.PRODUCT_COST):
+            # La valeur estimée d'un transfert est calculée sur le coût d'achat des variantes.
+            data["estimated_value"] = None
+        return data
 
     def get_total_items(self, obj):
         return len(obj.lines.all())

@@ -1,4 +1,4 @@
-"""Génère le catalogue de référence NetPharma+ 1.1.1 depuis le dictionnaire enrichi.
+"""Génère le catalogue de référence NetPharma+ 1.1.3 depuis le dictionnaire enrichi.
 
 Le catalogue livré est dédoublonné : deux lignes dont le nom normalisé est identique et dont
 dosage / forme / conditionnement sont compatibles (égaux ou l'un des deux vide) sont fusionnées.
@@ -29,8 +29,8 @@ DEFAULT_SOURCE = Path(
 )
 BUNDLE_PATH = ROOT / "backend" / "products" / "data" / "catalogue_reference.json.gz"
 DELIVERY_XLSX = (
-    ROOT / "livraison" / "NetPharmaPlus-1.1.1" / "catalogue-reference"
-    / "Catalogue-reference-NetPharmaPlus-1.1.1.xlsx"
+    ROOT / "livraison" / "NetPharmaPlus-1.1.3" / "catalogue-reference"
+    / "Catalogue-reference-NetPharmaPlus-1.1.3.xlsx"
 )
 
 NON_ALNUM = re.compile(r"[^A-Z0-9]+")
@@ -258,7 +258,7 @@ def build_catalog(source: dict) -> dict:
     category_counts = Counter(item["category"] for item in products)
     meta = {
         "title": "Catalogue de référence NetPharma+",
-        "version": "1.1.1",
+        "version": "1.1.3",
         "source_application": source.get("application") or "PharmaCaisse POS",
         "source_package": source.get("package") or "",
         "source_rows": len(raw_rows),
@@ -368,7 +368,7 @@ def write_xlsx(catalog: dict, path: Path) -> None:
     notes = workbook.create_sheet("Lisez-moi")
     meta = catalog["meta"]
     lines = [
-        ["Catalogue de référence NetPharma+ — version 1.1.1"],
+        ["Catalogue de référence NetPharma+ — version 1.1.3"],
         ["Source", meta["source_application"]],
         ["Lignes source", meta["source_rows"]],
         ["Références livrées (doublons fusionnés)", meta["total"]],

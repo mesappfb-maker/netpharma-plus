@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import {
   Badge,
   Button,
@@ -25,7 +25,9 @@ import { ApiError, apiFailure } from '../api/client'
 import { customers, sales } from '../api/resources'
 import type { CreditMovement, Customer, LoyaltyEntry, Sale, Status } from '../api/types'
 import { useAsync, useMutation } from '../api/useAsync'
-import { dateTimeLabel, money, moneyOf, num, parseDecimalInput, plural, qty } from '../lib/format'
+import { dateTimeLabel, num, parseDecimalInput, plural, qty } from '../lib/format'
+import { Money } from '../components/Money'
+import { useDisplayCurrency } from '../lib/displayCurrency'
 
 // Le statut arrive en anglais du serveur ; le gérant ne doit jamais lire « archived ».
 // La valeur brute reste en secours si le serveur un jour en envoie une autre.
@@ -100,8 +102,6 @@ const ACCRUAL_LABELS: Record<LoyaltyEntry['accrual'], string> = {
   redemption: 'Échange',
 }
 
-const decimal = (value: string) => num(value).toFixed(2)
-
 const CREDIT_COLUMNS: Column<CreditMovement>[] = [
   {
     key: 'direction',
@@ -121,7 +121,7 @@ const CREDIT_COLUMNS: Column<CreditMovement>[] = [
     cell: (m) => (
       <span className={cx('font-bold', num(m.amount) > 0 ? 'text-rose-600' : 'text-emerald-600')}>
         {num(m.amount) > 0 ? '+' : ''}
-        {moneyOf(m.amount)}
+        <Money value={m.amount} layout="inline" />
       </span>
     ),
   },
@@ -129,7 +129,7 @@ const CREDIT_COLUMNS: Column<CreditMovement>[] = [
     key: 'balance',
     label: 'Solde après',
     align: 'right',
-    cell: (m) => <span className="font-semibold text-slate-800 dark:text-slate-100">{moneyOf(m.balance_after)}</span>,
+    cell: (m) => <span className="font-semibold text-slate-800 dark:text-slate-100"><Money value={m.balance_after} layout="inline" /></span>,
   },
 ]
 
@@ -160,7 +160,7 @@ const LOYALTY_COLUMNS: Column<LoyaltyEntry>[] = [
     key: 'balance',
     label: 'Solde',
     align: 'right',
-    cell: (e) => <span className="font-semibold text-slate-800 dark:text-slate-100">{moneyOf(e.balance_after)}</span>,
+    cell: (e) => <span className="font-semibold text-slate-800 dark:text-slate-100"><Money value={e.balance_after} layout="inline" /></span>,
   },
 ]
 
@@ -184,14 +184,14 @@ const SALE_COLUMNS: Column<Sale>[] = [
       </Badge>
     ),
   },
-  { key: 'total', label: 'Total', align: 'right', cell: (s) => <span className="font-bold">{moneyOf(s.grand_total)}</span> },
+  { key: 'total', label: 'Total', align: 'right', cell: (s) => <span className="font-bold"><Money value={s.grand_total} layout="inline" /></span> },
   {
     key: 'due',
     label: 'Reste dû',
     align: 'right',
     cell: (s) =>
       num(s.balance_due) > 0 ? (
-        <span className="font-bold text-rose-600">{moneyOf(s.balance_due)}</span>
+        <span className="font-bold text-rose-600"><Money value={s.balance_due} layout="inline" /></span>
       ) : (
         <span className="text-xs text-slate-400">—</span>
       ),
@@ -200,6 +200,7 @@ const SALE_COLUMNS: Column<Sale>[] = [
 
 export default function Customers() {
   const { branch, can } = useApp()
+  const { mainText } = useDisplayCurrency()
   const [query, setQuery] = useState('')
   const [search, setSearch] = useState('')
   const [scope, setScope] = useState<Scope>('all')
@@ -348,7 +349,7 @@ export default function Customers() {
     let creditLimit = '0'
     if (mayCredit) {
       const rawLimit = form.credit_limit.trim()
-      const parsed = rawLimit === '' ? '0' : parseDecimalInput(rawLimit, 2, false)
+      const parsed = rawLimit === '' ? '0' : parseDecimalInput(rawLimit, 2)
       if (parsed === null) {
         errors.credit_limit = 'Plafond invalide : saisissez un montant positif ou nul avec au plus 2 décimales (ex. 50000 ou 50 000,50).'
       } else {
@@ -401,8 +402,11 @@ export default function Customers() {
     setMovement(kind)
   }
 
-  const creditAmount = num(credit.amount)
-  const creditInvalid = credit.mode === 'debt' ? !(creditAmount > 0) : creditAmount === 0
+  const parsedCredit = parseDecimalInput(credit.amount, 2, true)
+  const creditAmountInvalid = credit.amount.trim() !== '' && parsedCredit === null
+  const creditAmount = parsedCredit === null ? Number.NaN : Number(parsedCredit)
+  const creditInvalid =
+    parsedCredit === null || (credit.mode === 'debt' ? !(creditAmount > 0) : creditAmount === 0)
   const creditReasonMissing = credit.mode === 'adjust' && !credit.reason.trim()
 
   function submitCredit() {
@@ -411,14 +415,14 @@ export default function Customers() {
       title: credit.mode === 'debt' ? 'Nouvelle créance' : 'Ajustement du solde',
       message:
         credit.mode === 'debt'
-          ? `Une dette de ${money(creditAmount)} sera portée au solde de ${customer.name}. Le plafond est contrôlé par la caisse. Confirmer ?`
-          : `Le solde de ${customer.name} sera corrigé de ${money(creditAmount)} au motif « ${credit.reason.trim()} ». La caisse refuse tout solde négatif ou supérieur au plafond. Confirmer ?`,
+          ? `Une dette de ${mainText(creditAmount)} sera portée au solde de ${customer.name}. Le plafond est contrôlé par la caisse. Confirmer ?`
+          : `Le solde de ${customer.name} sera corrigé de ${mainText(creditAmount)} au motif « ${credit.reason.trim()} ». La caisse refuse tout solde négatif ou supérieur au plafond. Confirmer ?`,
       confirmLabel: 'Journaliser',
       danger: credit.mode === 'adjust',
       start: () =>
         creditMut.run({
           id: customer.id,
-          amount: decimal(credit.amount),
+          amount: parsedCredit ?? '0.00',
           mode: credit.mode,
           reason: credit.reason.trim(),
           key: crypto.randomUUID(),
@@ -428,21 +432,23 @@ export default function Customers() {
   }
 
   const debt = num(customer?.credit_balance)
-  const repayAmount = num(repay.amount)
-  const repayOver = repayAmount > debt
-  const repayInvalid = !(repayAmount > 0) || !repay.reason.trim() || repayOver
+  const parsedRepay = parseDecimalInput(repay.amount, 2)
+  const repayAmountInvalid = repay.amount.trim() !== '' && parsedRepay === null
+  const repayAmount = parsedRepay === null ? Number.NaN : Number(parsedRepay)
+  const repayOver = parsedRepay !== null && repayAmount > debt
+  const repayInvalid = parsedRepay === null || !(repayAmount > 0) || !repay.reason.trim() || repayOver
 
   function submitRepay() {
     if (customer === null || repayInvalid) return
     ask({
       title: 'Remboursement de créance',
-      message: `${money(repayAmount)} encaissés pour ${customer.name}, motif « ${repay.reason.trim()} ». Le solde après remboursement est recalculé automatiquement. Confirmer ?`,
+      message: `${mainText(repayAmount)} encaissés pour ${customer.name}, motif « ${repay.reason.trim()} ». Le solde après remboursement est recalculé automatiquement. Confirmer ?`,
       confirmLabel: 'Encaisser',
       danger: false,
       start: () =>
         repayMut.run({
           id: customer.id,
-          amount: decimal(repay.amount),
+          amount: parsedRepay ?? '0.00',
           reason: repay.reason.trim(),
           key: crypto.randomUUID(),
         }),
@@ -450,8 +456,10 @@ export default function Customers() {
     })
   }
 
-  const points = Number.parseInt(loyalty.points, 10)
-  const loyaltyInvalid = !Number.isInteger(points) || points === 0
+  const pointsCanonical = parseDecimalInput(loyalty.points.trim(), 0, true)
+  const points = pointsCanonical === null ? Number.NaN : Number(pointsCanonical)
+  const loyaltyInvalid =
+    pointsCanonical === null || !Number.isInteger(points) || points === 0 || Math.abs(points) > 2147483647
 
   function submitLoyalty() {
     if (customer === null || loyaltyInvalid) return
@@ -503,22 +511,22 @@ export default function Customers() {
       <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
         <Stat
           label="Clients enregistrés"
-          value={people.loading ? '…' : money(rows.length, { symbol: false })}
+          value={people.loading ? '…' : qty(rows.length)}
           caption={search || typeFilter !== 'all' || scope !== 'all' ? 'Selon la recherche et les filtres' : 'Entreprise entière'}
         />
         <Stat
           label="Encours des débiteurs"
-          value={debtors.loading ? '…' : money(totalDebt)}
+          value={debtors.loading ? '…' : <Money value={totalDebt} />}
           caption={`${debtorRows.length} client${debtorRows.length > 1 ? 's' : ''} à découvert`}
         />
         <Stat
           label="Plafonds accordés"
-          value={money(totalLimit)}
+          value={<Money value={totalLimit} />}
           caption="Somme des plafonds affichés"
         />
         <Stat
           label="Points fidélité"
-          value={money(totalPoints, { symbol: false })}
+          value={qty(totalPoints)}
           caption="Cumul des soldes affichés"
         />
       </div>
@@ -684,13 +692,13 @@ export default function Customers() {
                     </td>
                     <td className="border-l border-slate-100 px-2 py-1.5 text-right font-mono dark:border-white/5">
                       {balance > 0 ? (
-                        <span className="font-bold text-rose-600 dark:text-rose-400">{moneyOf(c.credit_balance)}</span>
+                        <span className="font-bold text-rose-600 dark:text-rose-400"><Money value={c.credit_balance} layout="inline" /></span>
                       ) : (
                         <span className="text-slate-400">—</span>
                       )}
                     </td>
                     <td className="border-l border-slate-100 px-2 py-1.5 text-right font-mono text-[11px] text-slate-600 dark:border-white/5 dark:text-slate-300">
-                      {limit > 0 ? moneyOf(c.credit_limit) : '—'}
+                      {limit > 0 ? <Money value={c.credit_limit} layout="inline" /> : '—'}
                     </td>
                     <td className="border-l border-slate-100 px-2 py-1.5 dark:border-white/5">
                       <div className="flex items-center justify-end gap-1.5">
@@ -796,7 +804,7 @@ export default function Customers() {
             <div className="grid gap-3 sm:grid-cols-4">
               <Info label="Téléphone" value={customer.phone || '—'} />
               <Info label="Code client" value={customer.code || '—'} />
-              <Info label="Créance en cours" value={moneyOf(customer.credit_balance)} />
+              <Info label="Créance en cours" value={<Money value={customer.credit_balance} layout="inline" />} />
               <Info label="Fidélité" value={`${qty(customer.loyalty_points)} pts`} />
             </div>
 
@@ -804,8 +812,8 @@ export default function Customers() {
               <p className="text-xs font-bold uppercase tracking-wide text-slate-400">Crédit client</p>
               <div className="mt-2">
                 <ProgressRow
-                  label={`${moneyOf(customer.credit_balance)} sur ${moneyOf(customer.credit_limit)}`}
-                  sub={`Disponible : ${moneyOf(availableCredit)}`}
+                  label={`${mainText(customer.credit_balance)} sur ${mainText(customer.credit_limit)}`}
+                  sub={`Disponible : ${mainText(availableCredit)}`}
                   value={num(customer.credit_balance)}
                   max={num(customer.credit_limit)}
                   tone={num(customer.credit_limit) > 0 && num(customer.credit_balance) / num(customer.credit_limit) >= 0.8 ? 'rose' : 'brand'}
@@ -821,10 +829,10 @@ export default function Customers() {
               <p className="mt-1 text-sm text-slate-600 dark:text-slate-300">
                 {stats === null
                   ? 'Aucune statistique disponible pour ce client.'
-                  : `${stats.sale_count} ticket${stats.sale_count > 1 ? 's' : ''} · ${moneyOf(stats.sale_total)} de chiffre d’affaires`}
+                  : `${stats.sale_count} ticket${stats.sale_count > 1 ? 's' : ''} · ${mainText(stats.sale_total)} de chiffre d’affaires`}
               </p>
               <p className="text-[11px] text-slate-500">
-                Total dépensé : {moneyOf(customer.total_spent)} · statut : {CUSTOMER_STATUS_LABELS[customer.status] ?? customer.status}
+                Total dépensé : {mainText(customer.total_spent)} · statut : {CUSTOMER_STATUS_LABELS[customer.status] ?? customer.status}
               </p>
             </div>
 
@@ -895,7 +903,15 @@ export default function Customers() {
             <Field
               label="Montant"
               required
-              error={creditInvalid ? (credit.mode === 'debt' ? 'Une dette doit être positive.' : 'Un ajustement doit être non nul.') : undefined}
+              error={
+                creditAmountInvalid
+                  ? 'Montant invalide (format Excel : 15000 ou 15,000.00).'
+                  : creditInvalid
+                    ? credit.mode === 'debt'
+                      ? 'Une dette doit être positive.'
+                      : 'Un ajustement doit être non nul.'
+                    : undefined
+              }
               hint={credit.mode === 'adjust' ? 'Valeur négative possible pour réduire la dette.' : 'Vérifié automatiquement contre le plafond du client.'}
             >
               <Input value={credit.amount} onChange={(e) => setCredit({ ...credit, amount: e.target.value })} inputMode="decimal" placeholder="Ex. 15000" />
@@ -932,17 +948,19 @@ export default function Customers() {
       >
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Dette en cours" hint="Solde calculé par la caisse, non modifiable ici.">
-            <Input value={moneyOf(customer?.credit_balance ?? '0')} readOnly />
+            <Input value={mainText(customer?.credit_balance ?? '0')} readOnly />
           </Field>
           <Field
             label="Montant reçu"
             required
             error={
-              repayOver
-                ? `Le remboursement ne peut pas dépasser la dette (${money(debt)}).`
-                : repay.amount !== '' && repayAmount <= 0
-                  ? 'Le montant doit être positif.'
-                  : undefined
+              repayAmountInvalid
+                ? 'Montant invalide (format Excel : 10000 ou 10,000.00).'
+                : repayOver
+                  ? `Le remboursement ne peut pas dépasser la dette (${mainText(debt)}).`
+                  : repay.amount !== '' && parsedRepay !== null && repayAmount <= 0
+                    ? 'Le montant doit être positif.'
+                    : undefined
             }
           >
             <Input value={repay.amount} onChange={(e) => setRepay({ ...repay, amount: e.target.value })} inputMode="decimal" placeholder="Ex. 10000" />
@@ -980,7 +998,7 @@ export default function Customers() {
           <Field
             label="Points (±)"
             required
-            error={loyaltyInvalid && loyalty.points !== '' ? 'Nombre entier non nul requis.' : undefined}
+            error={loyaltyInvalid && loyalty.points.trim() !== '' ? 'Nombre entier non nul requis (format Excel, sans décimale, ex. 120 ou -250).' : undefined}
             hint="Négatif pour un échange de points."
           >
             <Input value={loyalty.points} onChange={(e) => setLoyalty({ ...loyalty, points: e.target.value })} inputMode="numeric" placeholder="Ex. 120 ou -250" />
@@ -1181,7 +1199,7 @@ function SortHead({
   )
 }
 
-function Info({ label, value }: { label: string; value: string }) {
+function Info({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div className="rounded-xl border border-slate-200 px-3 py-2 dark:border-white/10">
       <p className="text-[11px] uppercase tracking-wide text-slate-400">{label}</p>

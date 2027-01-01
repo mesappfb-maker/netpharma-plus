@@ -8,6 +8,7 @@
  * affiché ici est une simulation du même calcul, pour que le gérant valide en connaissance de cause.
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
+import type { ChangeEvent } from 'react'
 import {
   Badge,
   Button,
@@ -32,8 +33,23 @@ import { ApiError, apiFailure } from '../api/client'
 import { products, purchases } from '../api/resources'
 import type { BranchBrief, ProductVariant, PurchaseOrder } from '../api/types'
 import type { PurchaseEntryInput } from '../api/resources'
+import {
+  ENTRY_FILE_MAX_BYTES,
+  downloadEntryFile,
+  entryFileName,
+  newEntryFileId,
+  parseEntryFile,
+  type EntryFile,
+  type EntryFileLine,
+} from '../lib/entryFile'
 import { useAsync, useMutation } from '../api/useAsync'
-import { CURRENCY, dateLabel, dateTimeLabel, money, moneyOf, monthYearLabel, num, parseDecimalInput, personLabel, plural, qtyOf } from '../lib/format'
+import { CURRENCY, dateLabel, dateTimeLabel, monthYearLabel, num, parseDecimalInput, parseFcInput, personLabel, plural, qtyOf } from '../lib/format'
+import { useDisplayCurrency } from '../lib/displayCurrency'
+import { Money } from '../components/Money'
+import { UsdPriceHelper } from '../components/UsdPriceHelper'
+import { PriceWarningModal } from '../components/PriceWarningModal'
+import { findPriceAnomalies, parseCdfInput } from '../lib/currencyDisplay'
+import type { PriceAnomaly } from '../lib/currencyDisplay'
 import { mediaUrl } from '../lib/media'
 import { defaultBaseUnit, unitsForProfile } from '../lib/units'
 
@@ -93,17 +109,32 @@ function articleOfLine(line: EntryLine): EntryArticle {
 /** Ce qui sert au calcul : les six nombres de la ligne, saisie ou déjà ajoutée. */
 type PriceInputs = Pick<EntryLine, 'quantity' | 'unit_cost' | 'discount_percent' | 'margin_type' | 'margin_value' | 'sale_price'>
 
+function fcNumber(raw: string): number {
+  const parsed = parseFcInput(raw)
+  return parsed !== null ? Number(parsed) : Number.NaN
+}
+
+function parsedNumberOrNaN(raw: string, decimals: number): number {
+  const parsed = parseDecimalInput(raw.trim(), decimals)
+  return parsed !== null ? Number(parsed) : Number.NaN
+}
+
 /** Les chiffres que le serveur recalcule à l'identique : coût réel, prix de vente, gain. */
 function landedCost(line: PriceInputs) {
-  const discount = clamp(num(line.discount_percent), 0, 100)
-  return round2(num(line.unit_cost) * (100 - discount) / 100)
+  const discount =
+    line.discount_percent.trim() === '' ? 0 : parsedNumberOrNaN(line.discount_percent, 2)
+  const discountValue = Number.isFinite(discount) ? clamp(discount, 0, 100) : Number.NaN
+  return round2((fcNumber(line.unit_cost) * (100 - discountValue)) / 100)
 }
 
 function salePriceOf(line: PriceInputs): number | null {
-  const forced = num(line.sale_price)
-  if (line.sale_price.trim() !== '' && forced > 0) return round2(forced)
-  const margin = num(line.margin_value)
-  if (margin <= 0) return null
+  if (line.sale_price.trim() !== '') {
+    const forced = fcNumber(line.sale_price)
+    if (!Number.isFinite(forced)) return null
+    if (forced > 0) return round2(forced)
+  }
+  const margin = parsedNumberOrNaN(line.margin_value, 2)
+  if (!(margin > 0)) return null
   const cost = landedCost(line)
   return round2(line.margin_type === 'percent' ? (cost * (100 + margin)) / 100 : cost + margin)
 }
@@ -111,11 +142,11 @@ function salePriceOf(line: PriceInputs): number | null {
 function benefitOf(line: PriceInputs) {
   const price = salePriceOf(line)
   if (price === null) return 0
-  return round2((price - landedCost(line)) * num(line.quantity))
+  return round2((price - landedCost(line)) * parsedNumberOrNaN(line.quantity, 3))
 }
 
 function lineTotalOf(line: PriceInputs) {
-  return round2(landedCost(line) * num(line.quantity))
+  return round2(landedCost(line) * parsedNumberOrNaN(line.quantity, 3))
 }
 
 function round2(value: number) {
@@ -190,6 +221,8 @@ type StoredDraft = {
   invoiceNumber: string
   invoiceDate: string
   note: string
+  transportCost: string
+  handlingCost: string
   query: string
   lines: EntryLine[]
   picked: EntryArticle | null
@@ -218,6 +251,8 @@ function readStoredDraft(): StoredDraft | null {
       invoiceNumber: typeof value.invoiceNumber === 'string' ? value.invoiceNumber : '',
       invoiceDate: typeof value.invoiceDate === 'string' ? value.invoiceDate : '',
       note: typeof value.note === 'string' ? value.note : '',
+      transportCost: typeof value.transportCost === 'string' ? value.transportCost : '',
+      handlingCost: typeof value.handlingCost === 'string' ? value.handlingCost : '',
       query: typeof value.query === 'string' ? value.query : '',
       lines,
       picked: value.picked != null && typeof value.picked.id === 'number' ? value.picked : null,
@@ -247,9 +282,11 @@ function clearStoredDraft() {
 
 export default function Entries() {
   const { user, branch, can } = useApp()
+  const { mainText } = useDisplayCurrency()
   const isPharmacy = branch?.business_type === 'pharmacy'
   const mayPurchase = can('purchase.manage')
   const mayReceive = can('stock.adjust')
+  const canCost = can('product.cost')
   const mayProducts = can('product.view')
   const mayCreateProduct = mayPurchase && can('product.manage')
   const mayReadOrders = can('report.view')
@@ -266,6 +303,9 @@ export default function Entries() {
   const [invoiceNumber, setInvoiceNumber] = useState(restored?.invoiceNumber ?? '')
   const [invoiceDate, setInvoiceDate] = useState(restored?.invoiceDate || isoToday())
   const [note, setNote] = useState(restored?.note ?? '')
+  const [transportCost, setTransportCost] = useState(restored?.transportCost ?? '')
+  const [handlingCost, setHandlingCost] = useState(restored?.handlingCost ?? '')
+  const [historyBranch, setHistoryBranch] = useState('all')
 
   const [query, setQuery] = useState(restored?.query ?? '')
   const [search, setSearch] = useState('')
@@ -276,7 +316,22 @@ export default function Entries() {
   const [editingVariant, setEditingVariant] = useState<number | null>(restored?.editingVariant ?? null)
   const [localError, setLocalError] = useState('')
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
-  const [done, setDone] = useState<{ reference: string; items: number; cost: string; benefit: string; received: boolean } | null>(null)
+  const [priceWarnings, setPriceWarnings] = useState<PriceAnomaly[] | null>(null)
+  const [pendingBody, setPendingBody] = useState<PurchaseEntryInput | null>(null)
+  const [warningVariant, setWarningVariant] = useState<number | null>(null)
+  const [done, setDone] = useState<{ reference: string; items: number; cost: string; benefit: string; received: boolean; duplicate?: boolean } | null>(null)
+  const [listNotice, setListNotice] = useState('')
+  const [revisingOrder, setRevisingOrder] = useState<PurchaseOrder | null>(null)
+  const [cancelTarget, setCancelTarget] = useState<PurchaseOrder | null>(null)
+  const [cancelReason, setCancelReason] = useState('')
+  const [cancelBusy, setCancelBusy] = useState(false)
+  const [cancelError, setCancelError] = useState('')
+  const [importPreview, setImportPreview] = useState<{ file: EntryFile; name: string } | null>(null)
+  const [importError, setImportError] = useState('')
+  const [importMissing, setImportMissing] = useState<EntryFileLine[]>([])
+  const [importNotice, setImportNotice] = useState('')
+  const [creatingMissingSku, setCreatingMissingSku] = useState<string | null>(null)
+  const importInputRef = useRef<HTMLInputElement>(null)
   const [productModal, setProductModal] = useState(false)
   const [newProduct, setNewProduct] = useState({
     name: '',
@@ -307,7 +362,13 @@ export default function Entries() {
   // Le brouillon reste sur le poste tant que l'entrée n'est pas enregistrée : sortir de la page
   // pour vérifier un prix ou ouvrir une fiche ne fait plus perdre la liste en cours.
   const draftHasContent =
-    lines.length > 0 || picked !== null || invoiceNumber.trim() !== '' || note.trim() !== '' || query.trim() !== ''
+    lines.length > 0 ||
+    picked !== null ||
+    invoiceNumber.trim() !== '' ||
+    note.trim() !== '' ||
+    transportCost.trim() !== '' ||
+    handlingCost.trim() !== '' ||
+    query.trim() !== ''
 
   useEffect(() => {
     if (!draftHasContent) {
@@ -321,13 +382,15 @@ export default function Entries() {
       invoiceNumber,
       invoiceDate,
       note,
+      transportCost,
+      handlingCost,
       query,
       lines,
       picked,
       draft,
       editingVariant,
     })
-  }, [draftHasContent, branchId, supplierId, invoiceNumber, invoiceDate, note, query, lines, picked, draft, editingVariant])
+  }, [draftHasContent, branchId, supplierId, invoiceNumber, invoiceDate, note, transportCost, handlingCost, query, lines, picked, draft, editingVariant])
 
   useEffect(() => {
     const timer = setTimeout(() => setSearch(query.trim()), 300)
@@ -363,10 +426,17 @@ export default function Entries() {
   )
   const ordersView = useAsync(
     async (signal) =>
-      (await purchases.ordersPage({ ordering: '-created_at', page_size: 50 }, { signal })).results.map(
-        normalizeOrder,
-      ),
-    [],
+      (
+        await purchases.ordersPage(
+          {
+            ordering: '-created_at',
+            page_size: 50,
+            ...(historyBranch !== 'all' ? { branch: Number(historyBranch) } : {}),
+          },
+          { signal },
+        )
+      ).results.map(normalizeOrder),
+    [historyBranch, mayReadOrders],
     mayReadOrders,
   )
   const categoriesView = useAsync(
@@ -387,6 +457,107 @@ export default function Entries() {
    * puis renvoie la commande fraîche avec son numéro d'entrée — c'est lui qui tient les totaux, pas
    * la simulation de l'écran.
    */
+  function resetEntryForm() {
+    setLines([])
+    setNote('')
+    setTransportCost('')
+    setHandlingCost('')
+    setInvoiceNumber('')
+    setPicked(null)
+    setSearch('')
+    setQuery('')
+    setDraft(emptyLine())
+    setEditingVariant(null)
+    setProductNotice('')
+    setLocalError('')
+    setRevisingOrder(null)
+    clearStoredDraft()
+  }
+
+  const revise = useMutation(async (body: PurchaseEntryInput) => {
+    if (!revisingOrder) return
+    try {
+      const order = normalizeOrder(await purchases.modifyEntry(revisingOrder.id, body))
+      const receipt = order.receipts[order.receipts.length - 1]
+      const oldRef = entryReceipt(revisingOrder)?.reference ?? revisingOrder.reference
+      const newRef = receipt?.reference ?? order.reference
+      setDone({
+        reference: newRef,
+        items: body.lines.length,
+        cost: order.cost_total ?? '0',
+        benefit: order.benefit_total ?? '0',
+        received: true,
+        duplicate: false,
+      })
+      setListNotice(`Entrée ${oldRef} modifiée : remplacée par la nouvelle entrée ${newRef}.`)
+      resetEntryForm()
+      ordersView.refetch()
+      window.scrollTo({ top: 0, behavior: 'smooth' })
+    } catch (cause) {
+      setFieldErrors(cause instanceof ApiError ? cause.fieldErrors : {})
+      throw cause
+    }
+  })
+
+  function startRevision(order: PurchaseOrder) {
+    setRevisingOrder(order)
+    setBranchId(order.branch)
+    setSupplierId(String(order.supplier))
+    setInvoiceNumber(order.supplier_invoice_number || '')
+    setInvoiceDate(order.invoice_date || order.order_date || isoToday())
+    setNote(order.notes || '')
+    setTransportCost(order.transport_cost && num(order.transport_cost) > 0 ? String(num(order.transport_cost)) : '')
+    setHandlingCost(order.handling_cost && num(order.handling_cost) > 0 ? String(num(order.handling_cost)) : '')
+    setQuery('')
+    setSearch('')
+    setPicked(null)
+    setDraft(emptyLine())
+    setEditingVariant(null)
+    setLines(
+      order.lines.map((line) => ({
+        variant: line.variant,
+        sku: line.variant_sku,
+        name: `${line.product_name}${line.variant_sku ? ` · ${line.variant_sku}` : ''}`,
+        product_name: line.product_name,
+        variant_name: '',
+        catalog_cost: num(line.unit_cost || 0),
+        image: line.image_url || '',
+        quantity: line.quantity,
+        unit_cost: line.unit_cost ?? '0',
+        discount_percent: line.discount_percent ?? '0',
+        margin_type: line.margin_type,
+        margin_value: line.margin_value ?? '',
+        sale_price: line.sale_price ?? '',
+        expiry_date: line.expiry_date ?? '',
+        lot_code: line.lot_code ?? '',
+      })),
+    )
+    setDone(null)
+    setLocalError('')
+    setFieldErrors({})
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+
+  async function confirmCancelEntry() {
+    if (!cancelTarget || cancelBusy) return
+    setCancelBusy(true)
+    setCancelError('')
+    try {
+      const cancelledRef = entryReceipt(cancelTarget)?.reference ?? cancelTarget.reference
+      await purchases.cancelEntry(cancelTarget.id, cancelReason.trim() || "Annulation de l'entrée")
+      if (revisingOrder?.id === cancelTarget.id) resetEntryForm()
+      setCancelTarget(null)
+      setCancelReason('')
+      setDone(null)
+      setListNotice(`Entrée ${cancelledRef} annulée : le stock et les frais liés ont été retirés.`)
+      ordersView.refetch()
+    } catch (cause) {
+      setCancelError(apiFailure(cause))
+    } finally {
+      setCancelBusy(false)
+    }
+  }
+
   const save = useMutation(async (body: PurchaseEntryInput) => {
     try {
       const order = normalizeOrder(await purchases.createOrder(body))
@@ -394,21 +565,13 @@ export default function Entries() {
       setDone({
         reference: receipt?.reference ?? order.reference,
         items: body.lines.length,
-        cost: order.cost_total,
-        benefit: order.benefit_total,
+        cost: order.cost_total ?? '0',
+        benefit: order.benefit_total ?? '0',
         received: mayReceive,
+        duplicate: false,
       })
-      setLines([])
-      setNote('')
-      setInvoiceNumber('')
-      setPicked(null)
-      setSearch('')
-      setQuery('')
-      setDraft(emptyLine())
-      setEditingVariant(null)
-      setProductNotice('')
-      setLocalError('')
-      clearStoredDraft()
+      setListNotice('')
+      resetEntryForm()
       ordersView.refetch()
     } catch (cause) {
       setFieldErrors(cause instanceof ApiError ? cause.fieldErrors : {})
@@ -416,9 +579,60 @@ export default function Entries() {
     }
   })
 
+  /**
+   * Import d'une fiche `.npentree` préparée sur un autre poste : le serveur rapproche les SKU,
+   * crée le fournisseur inconnu et, si le compte peut réceptionner, met le stock à jour.
+   * Import partiel : les lignes reconnues passent tout de suite ; les SKU inconnus sont listés
+   * dans `importMissing` pour que l'utilisateur crée les produits puis relance la fiche.
+   */
+  const importEntry = useMutation(async (input: { file: EntryFile; name: string }) => {
+    setImportError('')
+    try {
+      const result = await purchases.importEntry(input.file, {
+        branch: destination?.id,
+        receive: mayReceive,
+      })
+      setImportMissing(result.unknown_lines)
+      if (result.order) {
+        const order = normalizeOrder(result.order)
+        const receipt = order.receipts[order.receipts.length - 1]
+        setDone({
+          reference: receipt?.reference ?? order.reference,
+          items: order.lines.length,
+          cost: order.cost_total ?? '0',
+          benefit: order.benefit_total ?? '0',
+          received: Boolean(receipt),
+          duplicate: result.import_duplicate === true,
+        })
+        resetEntryForm()
+        ordersView.refetch()
+      }
+      if (result.unknown_lines.length === 0) {
+        setImportNotice('')
+        setImportPreview(null)
+      } else if (result.order && result.imported_skus.length > 0) {
+        const reference = result.order.receipts[0]?.reference ?? result.order.reference
+        const count = result.imported_skus.length
+        setImportNotice(
+          `${plural(count, 'article')} importé${count > 1 ? 's' : ''} dans ${reference}. ` +
+            'Créez les produits manquants ci-dessous pour importer le reste de la fiche.',
+        )
+      } else {
+        setImportNotice(
+          'Ces articles ne sont pas reconnus par le catalogue de cette machine. Créez-les pour pouvoir importer la fiche.',
+        )
+      }
+    } catch (cause) {
+      setImportError(apiFailure(cause))
+      throw cause
+    }
+  })
+
   const supplierRows = suppliersView.data ?? []
   const variantRows = variantsView.data ?? []
-  const receiptRows = (ordersView.data ?? []).filter((order) => order.receipts.length > 0)
+  const receiptRows = (ordersView.data ?? []).filter(
+    (order) => order.receipts.length > 0 && order.status !== 'cancelled',
+  )
   const searchingVariants = query.trim() !== '' && (query.trim() !== search || variantsView.loading)
 
   const totals = useMemo(
@@ -489,7 +703,7 @@ export default function Entries() {
       ['sale_price', newProduct.sale_price, 'Prix de vente'],
     ] as const) {
       const trimmed = value.trim()
-      const parsed = trimmed === '' ? null : parseDecimalInput(trimmed, 2, false)
+      const parsed = trimmed === '' ? null : parseDecimalInput(trimmed, 2)
       if (parsed === null) {
         errors[field] = `${label} : saisissez un montant positif ou nul (2 décimales max, ex. 740 ou 740,50).`
       } else {
@@ -571,19 +785,46 @@ export default function Entries() {
       setLocalError('Sélectionnez un article dans la liste des résultats.')
       return
     }
-    if (!(num(draft.quantity) > 0)) {
-      setLocalError('Indiquez la quantité reçue, strictement positive.')
+    const quantityCanonical = parseDecimalInput(draft.quantity.trim(), 3)
+    if (quantityCanonical === null || !(Number(quantityCanonical) > 0)) {
+      setLocalError('Indiquez la quantité reçue, strictement positive (3 décimales max, ex. 2 ou 0.500).')
       return
     }
-    if (draft.unit_cost.trim() === '' || num(draft.unit_cost) < 0) {
-      setLocalError('Le prix d’achat unitaire payé au fournisseur est requis.')
+    const unitCostCanonical = draft.unit_cost.trim() === '' ? null : parseFcInput(draft.unit_cost)
+    if (unitCostCanonical === null) {
+      setLocalError('Prix d’achat unitaire invalide : saisissez un montant en francs (ex. 13,800 ou 13800).')
       return
+    }
+    const discountCanonical =
+      draft.discount_percent.trim() === '' ? '' : parseDecimalInput(draft.discount_percent.trim(), 2)
+    if (discountCanonical === null || (discountCanonical !== '' && Number(discountCanonical) > 100)) {
+      setLocalError('Remise invalide : saisissez un pourcentage entre 0 et 100 (2 décimales max).')
+      return
+    }
+    const marginCanonical =
+      draft.margin_value.trim() === '' ? '' : parseDecimalInput(draft.margin_value.trim(), 2)
+    if (marginCanonical === null) {
+      setLocalError('Marge invalide : saisissez un montant positif ou nul (2 décimales max).')
+      return
+    }
+    const salePriceCanonical = draft.sale_price.trim() === '' ? '' : parseFcInput(draft.sale_price)
+    if (salePriceCanonical === null) {
+      setLocalError('Prix de vente forcé invalide : saisissez un montant en francs (ex. 25,000 ou 25000).')
+      return
+    }
+    const normalizedDraft = {
+      ...draft,
+      quantity: quantityCanonical,
+      unit_cost: unitCostCanonical,
+      discount_percent: discountCanonical,
+      margin_value: marginCanonical,
+      sale_price: salePriceCanonical,
     }
     setLocalError('')
     const existing = lines.some((item) => item.variant === picked.id)
     if (existing) {
       // Même article déjà dans la liste : la ligne existante est mise à jour sur place.
-      setLines((prev) => prev.map((item) => (item.variant === picked.id ? { ...item, ...draft } : item)))
+      setLines((prev) => prev.map((item) => (item.variant === picked.id ? { ...item, ...normalizedDraft } : item)))
     } else {
       setLines((prev) => [
         ...prev,
@@ -595,7 +836,7 @@ export default function Entries() {
           variant_name: picked.variant_name,
           catalog_cost: picked.cost,
           image: picked.image,
-          ...draft,
+          ...normalizedDraft,
         },
       ])
     }
@@ -611,10 +852,200 @@ export default function Entries() {
     if (editingVariant === variant) cancelEdit()
   }
 
+  /** Construit la fiche `.npentree` à partir de la saisie en cours (sans écrire dans le stock). */
+  function buildExportFile(): EntryFile | null {
+    setDone(null)
+    if (destination === null) {
+      setLocalError('Choisissez la branche qui reçoit la marchandise.')
+      return null
+    }
+    const supplier = supplierRows.find((item) => item.id === Number(supplierId))
+    if (supplier === undefined) {
+      setLocalError('Choisissez le fournisseur facturier avant d’exporter la fiche.')
+      return null
+    }
+    if (lines.length === 0) {
+      setLocalError('Ajoutez au moins un article à l’entrée.')
+      return null
+    }
+    const preparedLines = lines.map((line) => ({
+      line,
+      quantity: parseDecimalInput(line.quantity.trim(), 3),
+      unitCost: parseFcInput(line.unit_cost),
+      discount:
+        line.discount_percent.trim() === ''
+          ? ''
+          : parseDecimalInput(line.discount_percent.trim(), 2),
+      margin: line.margin_value.trim() === '' ? '' : parseDecimalInput(line.margin_value.trim(), 2),
+      salePrice: line.sale_price.trim() === '' ? '' : parseFcInput(line.sale_price),
+    }))
+    const invalidLine = preparedLines.find(
+      (entry) =>
+        entry.quantity === null ||
+        !(Number(entry.quantity) > 0) ||
+        entry.unitCost === null ||
+        entry.discount === null ||
+        (entry.discount !== '' && Number(entry.discount) > 100) ||
+        entry.margin === null ||
+        entry.salePrice === null,
+    )
+    if (invalidLine) {
+      setLocalError(
+        `Valeurs invalides sur « ${invalidLine.line.name} » : corrigez cette ligne avant d’exporter la fiche.`,
+      )
+      return null
+    }
+    setLocalError('')
+    return {
+      format: 'netpharma.entree',
+      version: 1,
+      file_id: newEntryFileId(),
+      exported_at: new Date().toISOString(),
+      app: 'NetPharma+',
+      source: {
+        company_name: destination.company_name ?? '',
+        branch_code: destination.code,
+        branch_name: destination.name,
+      },
+      entry: {
+        branch_code: destination.code,
+        branch_name: destination.name,
+        supplier: {
+          code: supplier.code,
+          name: supplier.name,
+          contact: supplier.contact ?? '',
+          phone: supplier.phone ?? '',
+          email: supplier.email ?? '',
+          address: supplier.address ?? '',
+        },
+        order_date: invoiceDate || null,
+        invoice_date: invoiceDate || null,
+        supplier_invoice_number: invoiceNumber.trim(),
+        notes: note.trim(),
+        lines: preparedLines.map(({ line, quantity, unitCost, discount, margin, salePrice }) => ({
+          sku: line.sku,
+          product_name: line.product_name,
+          variant_name: line.variant_name,
+          quantity: quantity ?? '0',
+          unit_cost: unitCost ?? '0',
+          ...(discount === '' ? {} : { discount_percent: discount ?? '0' }),
+          margin_type: line.margin_type,
+          ...(margin === '' ? {} : { margin_value: margin ?? '0' }),
+          ...(salePrice ? { sale_price: salePrice } : {}),
+          expiry_date: line.expiry_date || null,
+          ...(line.lot_code.trim() === '' ? {} : { lot_code: line.lot_code.trim() }),
+        })),
+      },
+    }
+  }
+
+  function exportEntry() {
+    const file = buildExportFile()
+    if (file === null) return
+    downloadEntryFile(file, entryFileName(file))
+  }
+
+  function closeImportModal() {
+    if (importEntry.pending || creatingMissingSku !== null) return
+    setImportPreview(null)
+    setImportError('')
+    setImportMissing([])
+    setImportNotice('')
+  }
+
+  async function onImportFilePicked(event: ChangeEvent<HTMLInputElement>) {
+    const input = event.currentTarget
+    const chosen = input.files?.[0]
+    input.value = ''
+    if (!chosen) return
+    setImportError('')
+    setImportMissing([])
+    setImportNotice('')
+    if (chosen.size > ENTRY_FILE_MAX_BYTES) {
+      setImportPreview(null)
+      setImportError('Fichier trop volumineux (2 Mo maximum).')
+      return
+    }
+    let text = ''
+    try {
+      text = await chosen.text()
+    } catch {
+      setImportPreview(null)
+      setImportError('Impossible de lire le fichier choisi.')
+      return
+    }
+    const parsed = parseEntryFile(text)
+    if (!parsed.ok) {
+      setImportPreview(null)
+      setImportError(parsed.error)
+      return
+    }
+    setImportPreview({ file: parsed.file, name: chosen.name })
+  }
+
+  /**
+   * Crée dans le catalogue le produit manquant d'une ligne inconnue (nom, SKU et prix repris de
+   * la fiche), puis relance l'import de la même fiche pour intégrer la ligne restante.
+   */
+  async function createMissingProduct(line: EntryFileLine) {
+    if (importPreview === null || destination === null) {
+      setImportError('Choisissez la branche qui reçoit la marchandise avant de créer le produit.')
+      return
+    }
+    setImportError('')
+    setCreatingMissingSku(line.sku)
+    try {
+      const unitCostRaw = fcNumber(line.unit_cost)
+      const unitCost = Number.isFinite(unitCostRaw) && unitCostRaw >= 0 ? unitCostRaw : 0
+      const discountRaw = line.discount_percent ? fcNumber(line.discount_percent) : 0
+      const discount = Number.isFinite(discountRaw) ? clamp(discountRaw, 0, 100) : 0
+      const landed = round2((unitCost * (100 - discount)) / 100)
+      const marginRaw = line.margin_value ? fcNumber(line.margin_value) : 0
+      const margin = Number.isFinite(marginRaw) && marginRaw > 0 ? marginRaw : 0
+      const forcedRaw = line.sale_price ? fcNumber(line.sale_price) : 0
+      let sale = Number.isFinite(forcedRaw) && forcedRaw > 0 ? forcedRaw : 0
+      if (sale <= 0 && margin > 0) {
+        sale = round2(line.margin_type === 'amount' ? landed + margin : (landed * (100 + margin)) / 100)
+      }
+      if (sale <= 0) sale = landed
+      const saved = await products.create({
+        company: destination.company,
+        name: (line.product_name || line.sku).slice(0, 160),
+        sku: line.sku,
+        category: null,
+        type: 'simple',
+        base_unit: defaultBaseUnit(isPharmacy),
+        track_stock: true,
+        cost_price: landed.toFixed(2),
+        sale_price: sale.toFixed(2),
+        min_stock: '0',
+      })
+      if (!saved?.variants?.length) {
+        throw new ApiError(400, 'product', 'Le produit a été créé sans variante active.')
+      }
+      await importEntry.runOrThrow({ file: importPreview.file, name: importPreview.name })
+    } catch (cause) {
+      setImportError(apiFailure(cause))
+    } finally {
+      setCreatingMissingSku(null)
+    }
+  }
+
   function submit() {
     setDone(null)
     if (destination === null) {
       setLocalError('Choisissez la branche qui reçoit la marchandise.')
+      return
+    }
+    const transport = transportCost.trim() === '' ? '' : parseFcInput(transportCost)
+    const handling = handlingCost.trim() === '' ? '' : parseFcInput(handlingCost)
+    if (
+      transport === null ||
+      (transport !== '' && Number(transport) < 0) ||
+      handling === null ||
+      (handling !== '' && Number(handling) < 0)
+    ) {
+      setLocalError('Frais de transport ou de manutention invalides : saisissez un montant positif au format Excel (ex. 5000).')
       return
     }
     const supplier = supplierRows.find((item) => item.id === Number(supplierId))
@@ -626,28 +1057,98 @@ export default function Entries() {
       setLocalError('Ajoutez au moins un article à l’entrée.')
       return
     }
+    const preparedLines = lines.map((line) => ({
+      line,
+      quantity: parseDecimalInput(line.quantity.trim(), 3),
+      unitCost: parseFcInput(line.unit_cost),
+      discount:
+        line.discount_percent.trim() === '' ? '' : parseDecimalInput(line.discount_percent.trim(), 2),
+      margin: line.margin_value.trim() === '' ? '' : parseDecimalInput(line.margin_value.trim(), 2),
+      salePrice: line.sale_price.trim() === '' ? '' : parseFcInput(line.sale_price),
+    }))
+    const invalidLine = preparedLines.find(
+      (entry) =>
+        entry.quantity === null ||
+        !(Number(entry.quantity) > 0) ||
+        entry.unitCost === null ||
+        entry.discount === null ||
+        (entry.discount !== '' && Number(entry.discount) > 100) ||
+        entry.margin === null ||
+        entry.salePrice === null,
+    )
+    if (invalidLine) {
+      setLocalError(`Valeurs invalides sur « ${invalidLine.line.name} » : corrigez cette ligne avant d’enregistrer.`)
+      return
+    }
     setLocalError('')
-    void save
-      .run({
-        branch: destination.id,
-        supplier: supplier.id,
-        order_date: invoiceDate || undefined,
-        invoice_date: invoiceDate || undefined,
-        supplier_invoice_number: invoiceNumber.trim(),
-        notes: note.trim(),
-        receive: mayReceive,
-        lines: lines.map((line) => ({
-          variant: line.variant,
-          quantity: line.quantity,
-          unit_cost: line.unit_cost,
-          ...(line.discount_percent.trim() === '' ? {} : { discount_percent: line.discount_percent }),
-          ...(line.expiry_date === '' ? {} : { expiry_date: line.expiry_date }),
-          ...(line.lot_code.trim() === '' ? {} : { lot_code: line.lot_code.trim() }),
-          margin_type: line.margin_type,
-          ...(line.margin_value.trim() === '' ? {} : { margin_value: line.margin_value }),
-          ...(line.sale_price.trim() === '' ? {} : { sale_price: line.sale_price }),
-        })),
+    const body: PurchaseEntryInput = {
+      branch: destination.id,
+      supplier: supplier.id,
+      order_date: invoiceDate || undefined,
+      invoice_date: invoiceDate || undefined,
+      supplier_invoice_number: invoiceNumber.trim(),
+      notes: note.trim(),
+      receive: mayReceive,
+      ...(transport === '' ? {} : { transport_cost: transport }),
+      ...(handling === '' ? {} : { handling_cost: handling }),
+      lines: preparedLines.map(({ line, quantity, unitCost, discount, margin, salePrice }) => ({
+        variant: line.variant,
+        quantity: quantity ?? '0',
+        unit_cost: unitCost ?? '0',
+        ...(discount === '' ? {} : { discount_percent: discount ?? '0' }),
+        ...(line.expiry_date === '' ? {} : { expiry_date: line.expiry_date }),
+        ...(line.lot_code.trim() === '' ? {} : { lot_code: line.lot_code.trim() }),
+        margin_type: line.margin_type,
+        ...(margin === '' ? {} : { margin_value: margin ?? '0' }),
+        ...(salePrice ? { sale_price: salePrice } : {}),
+      })),
+    }
+    const checks: { key: string; lineName: string; fieldLabel: string; valueCdf: number; referenceCdf: number }[] = []
+    for (const line of lines) {
+      checks.push({
+        key: `${line.variant}-cost`,
+        lineName: line.name,
+        fieldLabel: 'Prix d’achat unitaire',
+        valueCdf: parseCdfInput(line.unit_cost) ?? 0,
+        referenceCdf: line.catalog_cost,
       })
+      if (line.sale_price.trim() !== '') {
+        const calc = salePriceOf({ ...line, sale_price: '' })
+        const refSale = calc !== null && calc > 0 ? calc : line.catalog_cost
+        checks.push({
+          key: `${line.variant}-sale`,
+          lineName: line.name,
+          fieldLabel: 'Prix de vente forcé',
+          valueCdf: parseCdfInput(line.sale_price) ?? 0,
+          referenceCdf: refSale,
+        })
+      }
+    }
+    const anomalies = findPriceAnomalies(checks)
+    if (anomalies.length > 0) {
+      setPendingBody(body)
+      const firstKey = anomalies[0].key
+      const variantId = Number(firstKey.slice(0, firstKey.lastIndexOf('-')))
+      setWarningVariant(Number.isFinite(variantId) ? variantId : null)
+      setPriceWarnings(anomalies)
+      return
+    }
+    setPendingBody(null)
+    if (revisingOrder) void revise.run(body)
+    else void save.run(body)
+  }
+
+  if (!canCost) {
+    return (
+      <div className="space-y-5 p-5">
+        <Card title="Entrées de marchandise">
+          <Empty
+            title="Accès refusé"
+            hint="Les entrées de marchandise demandent la permission « product.cost » (prix d’achat, coûts et marges)."
+          />
+        </Card>
+      </div>
+    )
   }
 
   return (
@@ -659,20 +1160,60 @@ export default function Entries() {
             Réception d’une livraison fournisseur : le stock, les prix et la valeur du stock sont écrits à la validation.
           </p>
         </div>
-        {mayReceive || mayPurchase ? null : (
-          <Badge tone="amber">Lecture seule : votre compte ne peut pas enregistrer d’entrée.</Badge>
-        )}
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {mayPurchase && (
+            <>
+              <input
+                ref={importInputRef}
+                type="file"
+                accept=".npentree,application/json"
+                className="hidden"
+                aria-label="Choisir une fiche d’entrée à importer (.npentree)"
+                onChange={(event) => void onImportFilePicked(event)}
+              />
+              <Button
+                variant="outline"
+                onClick={() => {
+                  setImportError('')
+                  importInputRef.current?.click()
+                }}
+                icon={<Icon path={icons.upload} className="h-4 w-4" />}
+              >
+                Importer une fiche
+              </Button>
+            </>
+          )}
+          {mayReceive || mayPurchase ? null : (
+            <Badge tone="amber">Lecture seule : votre compte ne peut pas enregistrer d’entrée.</Badge>
+          )}
+        </div>
       </header>
+
+      {importError && importPreview === null && (
+        <p className="rounded-xl bg-rose-50 px-3 py-2 text-sm font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+          {importError}
+        </p>
+      )}
 
       {mayPurchase && destination !== null && (
         <Card
-          title="Nouvelle entrée"
-          subtitle="Facture fournisseur, articles reçus, marge choisie. La saisie est conservée jusqu’à l’enregistrement."
+          title={revisingOrder ? `Modifier l’entrée ${entryReceipt(revisingOrder)?.reference ?? revisingOrder.reference}` : 'Nouvelle entrée'}
+          subtitle={
+            revisingOrder
+              ? 'Corrigez la facture, les articles, quantités, prix ou frais. L’ancienne entrée sera annulée et remplacée par la version corrigée (stock ajusté).'
+              : 'Facture fournisseur, articles reçus, marge choisie. La saisie est conservée jusqu’à l’enregistrement.'
+          }
         >
           <div className="space-y-4 px-5 py-4">
-            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {revisingOrder && (
+              <p className="rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100">
+                Modification en cours de l’entrée {entryReceipt(revisingOrder)?.reference ?? revisingOrder.reference}.
+                Enregistrer la modification annule l’ancienne entrée et crée l’entrée corrigée.
+              </p>
+            )}
+            <div className="grid items-start gap-4 sm:grid-cols-2 xl:grid-cols-4">
               <Field label="Branche qui reçoit" required error={fieldErrors.branch} hint="La marchandise entre dans le stock de cette branche.">
-                <Select value={String(destination.id)} onChange={(e) => setBranchId(Number(e.target.value))} disabled={!mayPurchase}>
+                <Select value={String(destination.id)} onChange={(e) => setBranchId(Number(e.target.value))} disabled={!mayPurchase || revisingOrder !== null}>
                   {sources.map((item) => (
                     <option key={item.id} value={item.id}>
                       {item.name} · {item.code}
@@ -803,7 +1344,7 @@ export default function Entries() {
                                   </span>
                                 </span>
                                 {lineIndex >= 0 && <Badge tone="blue">ligne {lineIndex + 1}</Badge>}
-                                <span className="text-xs text-slate-500">{moneyOf(item.cost)}</span>
+                                <Money value={item.cost} className="text-xs" />
                               </button>
                             </li>
                           )
@@ -831,7 +1372,7 @@ export default function Entries() {
                 )}
 
                 {picked && (
-                  <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                  <div className="grid items-start gap-4 sm:grid-cols-2 xl:grid-cols-4">
                     <Field label="Quantité reçue" required>
                       <Input
                         ref={quantityRef}
@@ -841,7 +1382,19 @@ export default function Entries() {
                         inputMode="decimal"
                       />
                     </Field>
-                    <Field label="Prix d’achat unitaire" required hint={`Catalogue : ${moneyOf(picked.cost)}`}>
+                    <Field
+                      label="Prix d’achat unitaire"
+                      required
+                      hint={`Catalogue : ${mainText(picked.cost)}`}
+                      below={
+                        <UsdPriceHelper
+                          valueCdf={draft.unit_cost}
+                          fieldLabel="Prix d’achat unitaire"
+                          usdAriaLabel="Zone dollars : montant d’achat"
+                          onApplyCdf={(v) => setDraft({ ...draft, unit_cost: v })}
+                        />
+                      }
+                    >
                       <Input
                         value={draft.unit_cost}
                         onChange={(e) => setDraft({ ...draft, unit_cost: e.target.value })}
@@ -879,7 +1432,18 @@ export default function Entries() {
                       </div>
                     </Field>
 
-                    <Field label="Prix de vente forcé" hint="Vide = prix calculé. 740 FC + 35 % → 999 FC, arrondissez ici à 1 000.">
+                    <Field
+                      label="Prix de vente forcé"
+                      hint="Vide = prix calculé. 740 FC + 35 % → 999 FC, arrondissez ici à 1 000."
+                      below={
+                        <UsdPriceHelper
+                          valueCdf={draft.sale_price}
+                          fieldLabel="Prix de vente forcé"
+                          usdAriaLabel="Zone dollars : vente forcée"
+                          onApplyCdf={(v) => setDraft({ ...draft, sale_price: v })}
+                        />
+                      }
+                    >
                       <Input
                         value={draft.sale_price}
                         onChange={(e) => setDraft({ ...draft, sale_price: e.target.value })}
@@ -896,22 +1460,23 @@ export default function Entries() {
 
                     <div className="flex items-end gap-3">
                       <div className="text-xs leading-relaxed text-slate-500">
-                        <p>
-                          Coût réel : <strong className="text-slate-700 dark:text-slate-200">{money(landedCost(draft))}</strong>
-                        </p>
-                        <p>
-                          Prix de vente :{' '}
+                        <div className="flex flex-wrap items-baseline gap-1.5">
+                          <span>Coût réel :</span>
+                          <strong className="text-slate-700 dark:text-slate-200"><Money value={landedCost(draft)} /></strong>
+                        </div>
+                        <div className="flex flex-wrap items-baseline gap-1.5">
+                          <span>Prix de vente :</span>
                           <strong className="text-slate-700 dark:text-slate-200">
                             {(() => {
                               const price = salePriceOf(draft)
-                              return price === null ? '—' : money(price)
+                              return price === null ? '—' : <Money value={price} />
                             })()}
                           </strong>
-                        </p>
-                        <p>
-                          Gain prévisionnel :{' '}
-                          <strong className="text-emerald-600">{money(benefitOf(draft))}</strong>
-                        </p>
+                        </div>
+                        <div className="flex flex-wrap items-baseline gap-1.5">
+                          <span>Gain prévisionnel :</span>
+                          <strong className="text-emerald-600"><Money value={benefitOf(draft)} /></strong>
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -954,12 +1519,52 @@ export default function Entries() {
                   }
                 />
                 <div className="grid gap-3 sm:grid-cols-3">
-                  <Stat label="Marchandise payée" value={money(totals.cost)} />
-                  <Stat label="Gain prévisionnel" value={money(totals.benefit)} tone="green" />
+                  <Stat label="Marchandise payée" value={<Money value={totals.cost} />} />
+                  <Stat label="Gain prévisionnel" value={<Money value={totals.benefit} />} tone="green" />
                   <Stat label="Unités entrées" value={qtyOf(String(totals.units))} />
                 </div>
               </div>
             )}
+
+            <div className="rounded-2xl border border-slate-200 p-4 dark:border-white/10">
+              <div className="mb-3 flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <p className="text-sm font-semibold text-slate-700 dark:text-slate-200">Frais de transport et de manutention</p>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    Montants payés pour cette entrée : enregistrés automatiquement comme dépenses de la branche dans les rapports.
+                  </p>
+                </div>
+                <div className="text-right text-xs text-slate-500">
+                  Total frais
+                  <div className="text-base font-bold text-slate-800 dark:text-slate-100">
+                    <Money
+                      value={round2(
+                        (transportCost.trim() === '' ? 0 : Number(parseFcInput(transportCost) ?? 0)) +
+                          (handlingCost.trim() === '' ? 0 : Number(parseFcInput(handlingCost) ?? 0)),
+                      )}
+                    />
+                  </div>
+                </div>
+              </div>
+              <div className="grid items-start gap-4 sm:grid-cols-2 xl:grid-cols-4">
+                <Field label="Transport (FC)" hint="Ex. 5 000 FC payés au transporteur pour cette livraison.">
+                  <Input
+                    value={transportCost}
+                    onChange={(e) => setTransportCost(e.target.value)}
+                    placeholder="Ex. 5000"
+                    inputMode="decimal"
+                  />
+                </Field>
+                <Field label="Manutention (FC)" hint="Déchargement, porteurs, ex. 2 000 FC.">
+                  <Input
+                    value={handlingCost}
+                    onChange={(e) => setHandlingCost(e.target.value)}
+                    placeholder="Ex. 2000"
+                    inputMode="decimal"
+                  />
+                </Field>
+              </div>
+            </div>
 
             <Field label="Note de réception" hint="Ce qui ne va pas dans la livraison, ce qui reste dû.">
               <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="2 cartons abîmés refusés" />
@@ -967,30 +1572,58 @@ export default function Entries() {
 
             {done && (
               <p className="rounded-xl bg-emerald-50 px-3 py-2 text-sm font-semibold text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
-                {done.received ? 'Entrée' : 'Bon de commande'} {done.reference} enregistré : {plural(done.items, 'article')},{' '}
-                {moneyOf(done.cost)} de marchandise, {moneyOf(done.benefit)} de gain prévisionnel.{' '}
-                {done.received
-                  ? 'Le stock et les prix des fiches sont à jour.'
-                  : 'Le stock n’a pas encore été modifié : l’administrateur doit valider la réception.'}
+                {done.duplicate ? (
+                  <>Fiche déjà importée : aucune nouvelle entrée créée ({done.reference}).</>
+                ) : (
+                  <>
+                    {done.received ? 'Entrée' : 'Bon de commande'} {done.reference} enregistré : {plural(done.items, 'article')},{' '}
+                    {mainText(done.cost)} de marchandise, {mainText(done.benefit)} de gain prévisionnel.{' '}
+                    {done.received
+                      ? 'Le stock et les prix des fiches sont à jour.'
+                      : 'Le stock n’a pas encore été modifié : l’administrateur doit valider la réception.'}
+                  </>
+                )}
               </p>
             )}
-            {save.error && (
+            {(save.error || revise.error) && (
               <p className="shake whitespace-pre-line rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
-                {save.error}
+                {save.error || revise.error}
               </p>
             )}
 
             <div className="flex flex-wrap items-center gap-3">
               <Button
                 onClick={submit}
-                disabled={save.pending || lines.length === 0 || supplierId === ''}
+                disabled={save.pending || revise.pending || lines.length === 0 || supplierId === ''}
                 icon={<Icon path={icons.check} className="h-4 w-4" />}
               >
-                {save.pending ? 'Enregistrement…' : mayReceive ? 'Enregistrer l’entrée' : 'Enregistrer le bon de commande'}
+                {save.pending || revise.pending
+                  ? 'Enregistrement…'
+                  : revisingOrder
+                    ? 'Enregistrer la modification'
+                    : mayReceive
+                      ? 'Enregistrer l’entrée'
+                      : 'Enregistrer le bon de commande'}
               </Button>
+              {revisingOrder ? (
+                <Button variant="ghost" onClick={resetEntryForm} disabled={revise.pending}>
+                  Annuler la modification
+                </Button>
+              ) : (
+                <Button
+                  variant="outline"
+                  onClick={exportEntry}
+                  disabled={save.pending || importEntry.pending || lines.length === 0}
+                  icon={<Icon path={icons.download} className="h-4 w-4" />}
+                  title="Télécharger la fiche .npentree à envoyer à la machine qui validera l’entrée"
+                >
+                  Exporter la fiche (.npentree)
+                </Button>
+              )}
               {!mayReceive && (
                 <p className="text-xs text-amber-600">
                   Écrire dans le stock exige la permission « ajuster le stock » : votre compte peut préparer les bons, l’admin les valide.
+                  L’export permet aussi de préparer l’entrée sur un autre poste puis de l’importer ici.
                 </p>
               )}
             </div>
@@ -999,6 +1632,32 @@ export default function Entries() {
       )}
 
       <Card title="Entrées validées" subtitle="Les 50 dernières réceptions, pièces numérotées et immuables une fois enregistrées.">
+        <div className="flex flex-wrap items-center gap-3 border-b border-slate-100 px-5 py-3 dark:border-white/5">
+          <label className="flex items-center gap-2 text-xs font-semibold text-slate-600 dark:text-slate-300">
+            Branche
+            <Select
+              value={historyBranch}
+              onChange={(e) => setHistoryBranch(e.target.value)}
+              className="h-9 w-60 py-1.5 text-xs"
+              aria-label="Filtrer les entrées validées par branche"
+            >
+              <option value="all">Toutes mes branches</option>
+              {sources.map((item) => (
+                <option key={item.id} value={String(item.id)}>
+                  {item.name} — {item.code}
+                </option>
+              ))}
+            </Select>
+          </label>
+          <span className="text-[11px] text-slate-500">
+            {plural(receiptRows.length, 'entrée affichée', 'entrées affichées')} (50 dernières maximum)
+          </span>
+        </div>
+        {listNotice && (
+          <p role="status" className="border-b border-emerald-100 bg-emerald-50 px-5 py-2 text-xs font-semibold text-emerald-800 dark:border-emerald-500/20 dark:bg-emerald-500/10 dark:text-emerald-200">
+            {listNotice}
+          </p>
+        )}
         {ordersView.error ? (
           <ErrorState message={ordersView.error} onRetry={ordersView.refetch} />
         ) : ordersView.loading ? (
@@ -1006,7 +1665,19 @@ export default function Entries() {
         ) : receiptRows.length === 0 ? (
           <Empty title="Aucune entrée pour l’instant" hint="Les réceptions validées apparaissent ici avec leur numéro ENT." />
         ) : (
-          <Table rows={receiptRows} columns={historyColumns} rowKey={(row) => row.id} />
+          <Table
+          rows={receiptRows}
+          columns={historyColumnsFor({
+            canManage: mayReceive,
+            onEdit: startRevision,
+            onCancel: (order) => {
+              setCancelError('')
+              setCancelReason('')
+              setCancelTarget(order)
+            },
+          })}
+          rowKey={(row) => row.id}
+        />
         )}
       </Card>
 
@@ -1079,7 +1750,19 @@ export default function Entries() {
             </Select>
           </Field>
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Coût d’achat unitaire" required error={productErrors.cost_price}>
+            <Field
+              label="Coût d’achat unitaire"
+              required
+              error={productErrors.cost_price}
+              below={
+                <UsdPriceHelper
+                  valueCdf={newProduct.cost_price}
+                  fieldLabel="Coût d’achat unitaire"
+                  usdAriaLabel="Zone dollars : coût nouveau produit"
+                  onApplyCdf={(v) => editNewProduct({ cost_price: v }, 'cost_price')}
+                />
+              }
+            >
               <Input
                 value={newProduct.cost_price}
                 onChange={(e) => editNewProduct({ cost_price: e.target.value }, 'cost_price')}
@@ -1087,7 +1770,19 @@ export default function Entries() {
                 inputMode="decimal"
               />
             </Field>
-            <Field label="Prix de vente" required error={productErrors.sale_price}>
+            <Field
+              label="Prix de vente"
+              required
+              error={productErrors.sale_price}
+              below={
+                <UsdPriceHelper
+                  valueCdf={newProduct.sale_price}
+                  fieldLabel="Prix de vente"
+                  usdAriaLabel="Zone dollars : vente nouveau produit"
+                  onApplyCdf={(v) => editNewProduct({ sale_price: v }, 'sale_price')}
+                />
+              }
+            >
               <Input
                 value={newProduct.sale_price}
                 onChange={(e) => editNewProduct({ sale_price: e.target.value }, 'sale_price')}
@@ -1103,6 +1798,236 @@ export default function Entries() {
           )}
         </div>
       </Modal>
+
+      <Modal
+        open={importPreview !== null}
+        title="Importer une fiche d’entrée"
+        subtitle={
+          importPreview
+            ? `${importPreview.name} · ${plural(importPreview.file.entry.lines.length, 'article')}`
+            : undefined
+        }
+        onClose={closeImportModal}
+        footer={
+          importMissing.length > 0 ? (
+            <Button
+              variant="ghost"
+              onClick={closeImportModal}
+              disabled={importEntry.pending || creatingMissingSku !== null}
+            >
+              Fermer
+            </Button>
+          ) : (
+            <>
+              <Button
+                variant="ghost"
+                onClick={closeImportModal}
+                disabled={importEntry.pending || creatingMissingSku !== null}
+              >
+                Annuler
+              </Button>
+              <Button
+                onClick={() => {
+                  if (importPreview) void importEntry.run({ file: importPreview.file, name: importPreview.name })
+                }}
+                disabled={importPreview === null || importEntry.pending || creatingMissingSku !== null}
+                icon={<Icon path={icons.check} className="h-4 w-4" />}
+              >
+                {importEntry.pending ? 'Import en cours…' : 'Importer l’entrée'}
+              </Button>
+            </>
+          )
+        }
+      >
+        {importPreview && (
+          <div className="space-y-4 text-sm">
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="rounded-xl border border-slate-200 p-3 dark:border-white/10">
+                <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Fournisseur</p>
+                <p className="mt-1 font-semibold text-slate-800 dark:text-slate-100">
+                  {importPreview.file.entry.supplier.name}
+                </p>
+                <p className="text-xs text-slate-500">Code : {importPreview.file.entry.supplier.code}</p>
+              </div>
+              <div className="rounded-xl border border-slate-200 p-3 dark:border-white/10">
+                <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">Facture fournisseur</p>
+                <p className="mt-1 font-semibold text-slate-800 dark:text-slate-100">
+                  {importPreview.file.entry.supplier_invoice_number || 'Sans numéro'}
+                </p>
+                <p className="text-xs text-slate-500">
+                  {importPreview.file.entry.invoice_date
+                    ? dateLabel(importPreview.file.entry.invoice_date)
+                    : 'Sans date'}
+                  {importPreview.file.entry.branch_name ? ` · ${importPreview.file.entry.branch_name}` : ''}
+                </p>
+              </div>
+            </div>
+            {destination && (
+              <p className="text-xs text-slate-500">
+                Branche qui recevra l’entrée :{' '}
+                <strong className="text-slate-700 dark:text-slate-200">
+                  {destination.name} · {destination.code}
+                </strong>
+                {importPreview.file.entry.branch_code &&
+                importPreview.file.entry.branch_code !== destination.code
+                  ? ` (la fiche indique ${importPreview.file.entry.branch_name || importPreview.file.entry.branch_code})`
+                  : ''}
+              </p>
+            )}
+            {importPreview.file.entry.notes && (
+              <p className="text-xs text-slate-500">Note : {importPreview.file.entry.notes}</p>
+            )}
+            {importNotice && (
+              <p
+                className={`rounded-xl px-3 py-2 text-xs font-semibold leading-relaxed ${
+                  importMissing.length > 0
+                    ? 'bg-amber-50 text-amber-800 dark:bg-amber-500/15 dark:text-amber-300'
+                    : 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
+                }`}
+              >
+                {importNotice}
+              </p>
+            )}
+            <ul className="max-h-64 space-y-1 overflow-y-auto rounded-xl border border-slate-200 p-2 dark:border-white/10">
+              {importPreview.file.entry.lines.map((line) => (
+                <li
+                  key={line.sku}
+                  className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5 rounded-lg px-2 py-1.5 text-xs odd:bg-slate-50 dark:odd:bg-white/5"
+                >
+                  <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">{line.sku}</span>
+                  <span className="min-w-0 flex-1 truncate text-slate-600 dark:text-slate-300">
+                    {line.product_name || line.variant_name || 'Article'}
+                    {line.variant_name && line.product_name ? ` · ${line.variant_name}` : ''}
+                  </span>
+                  <span className="text-slate-500">× {qtyOf(line.quantity)}</span>
+                  <Money value={Number(line.unit_cost)} className="font-semibold" />
+                </li>
+              ))}
+            </ul>
+            {importMissing.length > 0 && (
+              <div className="space-y-3 rounded-xl border border-amber-200 bg-amber-50/60 p-3 dark:border-amber-500/30 dark:bg-amber-500/10">
+                <div>
+                  <p className="text-sm font-semibold text-amber-900 dark:text-amber-200">
+                    Produits à créer pour terminer l’import ({plural(importMissing.length, 'article')})
+                  </p>
+                  <p className="mt-0.5 text-xs leading-relaxed text-amber-800 dark:text-amber-300">
+                    Ces SKU n’existent pas encore dans le catalogue de cette machine. Créez chaque
+                    produit ci-dessous : l’import de la fiche reprendra automatiquement les lignes
+                    restantes, sans réimporter celles déjà enregistrées.
+                  </p>
+                </div>
+                <ul className="space-y-2">
+                  {importMissing.map((line) => (
+                    <li
+                      key={line.sku}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-200 bg-white p-2.5 text-xs dark:border-amber-500/30 dark:bg-slate-900"
+                    >
+                      <span className="min-w-0 flex-1">
+                        <span className="block font-mono font-semibold text-slate-700 dark:text-slate-200">
+                          {line.sku}
+                        </span>
+                        <span className="block truncate text-slate-600 dark:text-slate-300">
+                          {line.product_name || line.variant_name || 'Article'}
+                          {line.variant_name && line.product_name ? ` · ${line.variant_name}` : ''}
+                        </span>
+                        <span className="block text-[11px] text-slate-500">
+                          Quantité {qtyOf(line.quantity)} · coût {Number(line.unit_cost).toLocaleString('fr-FR')} FC
+                        </span>
+                      </span>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => void createMissingProduct(line)}
+                        disabled={creatingMissingSku !== null || importEntry.pending}
+                        icon={<Icon path={icons.plus} className="h-3.5 w-3.5" />}
+                      >
+                        {creatingMissingSku === line.sku ? 'Création…' : 'Créer ce produit'}
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {importMissing.length === 0 && (
+              <p className="rounded-xl bg-slate-50 px-3 py-2 text-xs leading-relaxed text-slate-600 dark:bg-white/5 dark:text-slate-300">
+                {mayReceive
+                  ? 'Les lignes reconnues seront enregistrées et le stock de la branche choisie sera mis à jour.'
+                  : 'Votre compte ne peut pas valider la réception : l’import créera un bon de commande en attente de validation par l’administrateur.'}{' '}
+                Les articles sont rapprochés par SKU dans le catalogue de cette installation ; un
+                fournisseur inconnu sera créé automatiquement. Si des SKU sont inconnus, seules les
+                lignes reconnues seront importées et la liste des produits à créer s’affichera ici.
+              </p>
+            )}
+            {importError && (
+              <p className="whitespace-pre-line rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+                {importError}
+              </p>
+            )}
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={cancelTarget !== null}
+        title="Annuler cette entrée"
+        width="max-w-lg"
+        onClose={() => {
+          if (!cancelBusy) setCancelTarget(null)
+        }}
+        footer={
+          <>
+            <Button variant="ghost" onClick={() => setCancelTarget(null)} disabled={cancelBusy}>
+              Non, garder
+            </Button>
+            <Button variant="danger" onClick={() => void confirmCancelEntry()} disabled={cancelBusy}>
+              {cancelBusy ? 'Annulation…' : 'Confirmer l’annulation'}
+            </Button>
+          </>
+        }
+      >
+        {cancelTarget && (
+          <div className="space-y-3">
+            <p className="text-sm text-slate-700 dark:text-slate-200">
+              L’entrée <strong>{entryReceipt(cancelTarget)?.reference ?? cancelTarget.reference}</strong> ({cancelTarget.branch_name}) sera annulée :
+              les quantités reçues seront sorties du stock de la branche et les frais de transport/manutention liés seront retirés.
+            </p>
+            <p className="rounded-xl bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 dark:bg-amber-500/15 dark:text-amber-200">
+              L’opération est irréversible et tracée dans le journal. Si une partie du stock a déjà été vendue, l’annulation sera refusée.
+            </p>
+            <Field label="Motif de l’annulation">
+              <Input
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                placeholder="Ex. mauvaise facture, retour fournisseur…"
+              />
+            </Field>
+            {cancelError && (
+              <p className="whitespace-pre-line rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
+                {cancelError}
+              </p>
+            )}
+          </div>
+        )}
+      </Modal>
+
+      <PriceWarningModal
+        anomalies={priceWarnings}
+        pending={save.pending || revise.pending}
+        onFix={() => {
+          setPriceWarnings(null)
+          setPendingBody(null)
+          const target = warningVariant !== null ? lines.find((line) => line.variant === warningVariant) ?? null : null
+          if (target !== null) startEdit(target)
+        }}
+        onConfirm={() => {
+          const body = pendingBody
+          setPriceWarnings(null)
+          setPendingBody(null)
+          if (body === null) return
+          if (revisingOrder) void revise.run(body)
+          else void save.run(body)
+        }}
+      />
     </div>
   )
 }
@@ -1149,9 +2074,11 @@ function columnsFor({
       align: 'right',
       cell: (line) => (
         <div>
-          <p>{moneyOf(line.unit_cost)}</p>
+          <Money value={line.unit_cost} />
           {num(line.discount_percent) > 0 && (
-            <p className="text-[10px] text-emerald-600">net {money(landedCost(line))} (−{num(line.discount_percent)} %)</p>
+            <p className="mt-0.5 text-[10px] text-emerald-600">
+              net <Money value={landedCost(line)} layout="inline" /> (−{num(line.discount_percent)} %)
+            </p>
           )}
         </div>
       ),
@@ -1177,15 +2104,15 @@ function columnsFor({
       align: 'right',
       cell: (line) => {
         const price = salePriceOf(line)
-        return price === null ? <span className="text-slate-400">inchangé</span> : <span className="font-semibold">{money(price)}</span>
+        return price === null ? <span className="text-slate-400">inchangé</span> : <span className="font-semibold"><Money value={price} /></span>
       },
     },
-    { key: 'total', label: 'Total payé', align: 'right', cell: (line) => money(lineTotalOf(line)) },
+    { key: 'total', label: 'Total payé', align: 'right', cell: (line) => <Money value={lineTotalOf(line)} /> },
     {
       key: 'benefit',
       label: 'Gain',
       align: 'right',
-      cell: (line) => <span className={cx('font-semibold', benefitOf(line) > 0 ? 'text-emerald-600' : 'text-slate-400')}>{money(benefitOf(line))}</span>,
+      cell: (line) => <span className={cx('font-semibold', benefitOf(line) > 0 ? 'text-emerald-600' : 'text-slate-400')}><Money value={benefitOf(line)} /></span>,
     },
     {
       key: 'actions',
@@ -1221,53 +2148,93 @@ function columnsFor({
   ]
 }
 
-const historyColumns: Column<PurchaseOrder>[] = [
-  {
-    key: 'reference',
-    label: 'Entrée',
-    cell: (order) => {
-      const receipt = entryReceipt(order)
-      const author = entryAuthor(order)
-      return (
-        <div>
-          <p className="font-semibold text-slate-800 dark:text-slate-100">{receipt?.reference ?? order.reference}</p>
-          <p className="text-[10px] text-slate-500">
-            {receipt ? dateTimeLabel(receipt.received_at) : dateLabel(order.order_date)} ·{' '}
-            {receipt ? personLabel(receipt.received_by, receipt.received_by_role_slugs) || 'compte supprimé' : 'pas encore reçue'}
-          </p>
-          {author === '' ? null : <p className="text-[10px] text-slate-400">saisi par {author}</p>}
-        </div>
-      )
+function historyColumnsFor({
+  canManage,
+  onEdit,
+  onCancel,
+}: {
+  canManage: boolean
+  onEdit: (order: PurchaseOrder) => void
+  onCancel: (order: PurchaseOrder) => void
+}): Column<PurchaseOrder>[] {
+  return [
+    {
+      key: 'reference',
+      label: 'Entrée',
+      cell: (order) => {
+        const receipt = entryReceipt(order)
+        const author = entryAuthor(order)
+        return (
+          <div>
+            <p className="font-semibold text-slate-800 dark:text-slate-100">{receipt?.reference ?? order.reference}</p>
+            <p className="text-[10px] text-slate-500">
+              {receipt ? dateTimeLabel(receipt.received_at) : dateLabel(order.order_date)} ·{' '}
+              {receipt ? personLabel(receipt.received_by, receipt.received_by_role_slugs) || 'compte supprimé' : 'pas encore reçue'}
+            </p>
+            {author === '' ? null : <p className="text-[10px] text-slate-400">saisi par {author}</p>}
+          </div>
+        )
+      },
     },
-  },
-  {
-    key: 'supplier',
-    label: 'Fournisseur',
-    cell: (order) => (
-      <div>
-        <p>{order.supplier_name}</p>
-        <p className="text-[10px] text-slate-500">
-          {order.supplier_invoice_number === '' ? 'sans n° de facture' : `facture ${order.supplier_invoice_number}`}
-          {order.invoice_date ? ` · ${dateLabel(order.invoice_date)}` : ''}
-        </p>
-      </div>
-    ),
-  },
-  { key: 'branch', label: 'Branche', cell: (order) => order.branch_name },
-  { key: 'items', label: 'Articles', align: 'right', cell: (order) => String(order.lines.length) },
-  { key: 'cost', label: 'Marchandise', align: 'right', cell: (order) => moneyOf(order.cost_total) },
-  {
-    key: 'benefit',
-    label: 'Gain prévisionnel',
-    align: 'right',
-    cell: (order) => <span className="font-semibold text-emerald-600">{moneyOf(order.benefit_total)}</span>,
-  },
-  {
-    key: 'status',
-    label: 'Statut',
-    align: 'right',
-    cell: (order) => (
-      <Badge tone={order.status === 'received' ? 'green' : 'amber'}>{order.status_label}</Badge>
-    ),
-  },
-]
+    {
+      key: 'supplier',
+      label: 'Fournisseur',
+      cell: (order) => (
+        <div>
+          <p>{order.supplier_name}</p>
+          <p className="text-[10px] text-slate-500">
+            {order.supplier_invoice_number === '' ? 'sans n° de facture' : `facture ${order.supplier_invoice_number}`}
+            {order.invoice_date ? ` · ${dateLabel(order.invoice_date)}` : ''}
+          </p>
+        </div>
+      ),
+    },
+    { key: 'branch', label: 'Branche', cell: (order) => order.branch_name },
+    { key: 'items', label: 'Articles', align: 'right', cell: (order) => String(order.lines.length) },
+    { key: 'cost', label: 'Marchandise', align: 'right', cell: (order) => <Money value={order.cost_total} /> },
+    {
+      key: 'fees',
+      label: 'Frais',
+      align: 'right',
+      cell: (order) => {
+        const fees = num(order.transport_cost || 0) + num(order.handling_cost || 0)
+        return fees > 0 ? <Money value={fees} /> : <span className="text-slate-400">—</span>
+      },
+    },
+    {
+      key: 'benefit',
+      label: 'Gain prévisionnel',
+      align: 'right',
+      cell: (order) => <span className="font-semibold text-emerald-600"><Money value={order.benefit_total} /></span>,
+    },
+    {
+      key: 'status',
+      label: 'Statut',
+      align: 'right',
+      cell: (order) => (
+        <Badge tone={order.status === 'received' ? 'green' : order.status === 'cancelled' ? 'red' : 'amber'}>
+          {order.status_label}
+        </Badge>
+      ),
+    },
+    {
+      key: 'actions',
+      label: 'Actions',
+      align: 'right',
+      cell: (order) => {
+        if (order.status === 'cancelled') return <span className="text-[11px] text-slate-400">Annulée</span>
+        if (!canManage || order.receipts.length === 0) return <span className="text-[11px] text-slate-400">—</span>
+        return (
+          <div className="flex justify-end gap-1">
+            <Button size="sm" variant="outline" onClick={() => onEdit(order)}>
+              Modifier
+            </Button>
+            <Button size="sm" variant="ghost" onClick={() => onCancel(order)}>
+              Annuler
+            </Button>
+          </div>
+        )
+      },
+    },
+  ]
+}

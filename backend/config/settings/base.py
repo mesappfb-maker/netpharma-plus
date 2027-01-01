@@ -196,6 +196,9 @@ REST_FRAMEWORK = {
         "sync": env("THROTTLE_SYNC", default="120/min"),
         "licensing": env("THROTTLE_LICENSING", default="10/min"),
         "verification": env("THROTTLE_VERIFICATION", default="60/min"),
+        "public_catalog": env("THROTTLE_PUBLIC_CATALOG", default="120/min"),
+        "public_orders": env("THROTTLE_PUBLIC_ORDERS", default="20/min"),
+        "public_tracking": env("THROTTLE_PUBLIC_TRACKING", default="60/min"),
     },
 }
 
@@ -221,7 +224,7 @@ SIMPLE_JWT = {
 SPECTACULAR_SETTINGS = {
     "TITLE": "NetPharma+ API",
     "DESCRIPTION": "API de gestion commerciale multi-boutique, multi-branche et omnicanale.",
-    "VERSION": "1.1.2",
+    "VERSION": "1.1.3.1",
     "SERVE_INCLUDE_SCHEMA": False,
     "COMPONENT_SPLIT_REQUEST": True,
     "SORT_OPERATIONS": False,

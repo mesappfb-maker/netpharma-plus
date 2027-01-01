@@ -34,16 +34,19 @@ CARACTERES_INTERDITS = re.compile(r"[^0-9A-Za-z._-]+")
 
 
 def montant(value):
-    """Même écriture que l'interface : milliers séparés par un point, devise en suffixe, pas de décimales."""
-    return f"{Decimal(value or 0):,.0f}".replace(",", ".") + " FC"
+    """Même écriture que l'interface : milliers séparés par une virgule, devise en suffixe, pas de décimales."""
+    return f"{Decimal(value or 0):,.0f} FC"
 
 
 def quantite(value):
-    return f"{Decimal(value or 0).normalize():f}".replace(".", ",")
+    """Quantité au format Excel : virgule de milliers, point décimal, zéros inutiles retirés."""
+    texte = f"{Decimal(value or 0):,.3f}".rstrip("0").rstrip(".")
+    return texte or "0"
 
 
 def pourcentage(value):
-    return f"{Decimal(value or 0).normalize():f}".replace(".", ",")
+    """Pourcentage au format Excel : point décimal, jamais de virgule décimale."""
+    return f"{Decimal(value or 0).normalize():f}"
 
 
 class Command(BaseCommand):

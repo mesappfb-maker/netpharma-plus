@@ -18,7 +18,7 @@ import { ApiError } from '../api/client'
 import { stockCounts } from '../api/resources'
 import type { StockCountLine } from '../api/types'
 import { useAsync } from '../api/useAsync'
-import { dateTimeLabel, num, plural, qty } from '../lib/format'
+import { dateTimeLabel, num, parseDecimalInput, plural, qty } from '../lib/format'
 
 const STATUS_TONE: Record<string, 'amber' | 'green' | 'slate'> = {
   draft: 'amber',
@@ -106,13 +106,13 @@ export default function StockCounts() {
 
   async function addLine() {
     if (!session) return
-    const raw = counted.replace(',', '.').trim()
     if (!code.trim()) {
       setError('Scannez ou saisissez un code-barres ou un SKU.')
       return
     }
-    if (!raw || Number.isNaN(Number(raw)) || Number(raw) < 0) {
-      setError('Indiquez une quantité comptée valide (0 ou plus).')
+    const canonical = parseDecimalInput(counted.trim(), 3)
+    if (canonical === null || Number(canonical) < 0) {
+      setError('Quantité comptée invalide : format Excel, 3 décimales max, ex. 12 ou 0.500.')
       return
     }
     setBusy(true)
@@ -121,7 +121,7 @@ export default function StockCounts() {
     try {
       const line = await stockCounts.addLine(session.id, {
         barcode: code.trim(),
-        counted_quantity: raw,
+        counted_quantity: canonical,
       })
       setCode('')
       setCounted('1')

@@ -6,12 +6,17 @@ from licensing.models import License
 
 
 class ActivateSerializer(serializers.Serializer):
-    key = serializers.CharField(max_length=64, trim_whitespace=True)
+    key = serializers.CharField(max_length=2048, trim_whitespace=True)
     fingerprint = serializers.CharField(max_length=128, min_length=8, trim_whitespace=True)
     device_name = serializers.CharField(max_length=120, required=False, allow_blank=True, default="")
 
     def validate_key(self, value):
-        return value.upper()
+        cleaned = value.strip()
+        # Les clés signées NPHA1.… sont sensibles à la casse (base64url) ; les anciennes clés
+        # NPHA-XXXX-… sont normalisées en majuscules.
+        if cleaned.startswith("NPHA1."):
+            return cleaned
+        return cleaned.upper()
 
 
 class HeartbeatSerializer(serializers.Serializer):
@@ -42,5 +47,6 @@ class LicenseSerializer(serializers.ModelSerializer):
         model = License
         fields = [
             "id", "key", "company", "company_name", "label", "max_devices", "seats_used",
-            "expires_at", "notes", "status", "created_at",
+            "expires_at", "notes", "status", "created_at", "license_uid", "plan_type", "machine_code",
         ]
+        read_only_fields = ["license_uid", "plan_type", "machine_code"]

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import type { ChangeEvent } from 'react'
+import type { ChangeEvent, ReactNode } from 'react'
 import {
   Badge,
   Button,
@@ -28,7 +28,8 @@ import { auth, products } from '../api/resources'
 import { ApiError, apiFailure, type Query } from '../api/client'
 import { useAsync, useMutation } from '../api/useAsync'
 import type { BulkMarginResult, Category, EquivalentItem, Product, ProductVariant } from '../api/types'
-import { moneyOf, num, parseDecimalInput, plural, qtyOf } from '../lib/format'
+import { num, parseDecimalInput, plural, qtyOf } from '../lib/format'
+import { Money } from '../components/Money'
 import { mediaUrl } from '../lib/media'
 import { PRODUCT_TYPES, defaultBaseUnit, typeLabel, unitLabel, unitsForProfile } from '../lib/units'
 
@@ -52,9 +53,19 @@ function verificationTone(value: string): 'green' | 'amber' | 'slate' {
   return 'slate'
 }
 
+/** Nettoie une saisie de prix : chiffres et séparateurs uniquement, jamais de lettre ni de symbole. */
+function sanitizePriceText(raw: string): string {
+  return raw.replace(/[^0-9., \u00a0\u202f'’]/g, '').slice(0, 24)
+}
+
+function excelNumber(value: string | number | null, maxFractionDigits = 2): string {
+  if (value === null || value === '') return '—'
+  return num(value).toLocaleString('en-US', { maximumFractionDigits: maxFractionDigits })
+}
+
 function marginLabel(value: string | null): string {
   if (value === null || value === '') return '—'
-  return `${value.replace('.', ',')} %`
+  return `${excelNumber(value)} %`
 }
 
 export default function Products() {
@@ -62,6 +73,8 @@ export default function Products() {
   const isPharmacy = branch?.business_type === 'pharmacy'
   const canManage = can('product.manage')
   const canPrice = can('product.price')
+  // Sans `product.cost`, ni coût ni marge ne s'affichent (et le filtre marge n'est pas envoyé).
+  const canCost = can('product.cost')
   const canImport = can('product.import')
 
   const [query, setQuery] = useState('')
@@ -108,12 +121,23 @@ export default function Products() {
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      setMarginMinQuery(marginMin.trim().replace(',', '.'))
-      setMarginMaxQuery(marginMax.trim().replace(',', '.'))
+      if (!canCost) {
+        setMarginMinQuery('')
+        setMarginMaxQuery('')
+        return
+      }
+      const minParsed = marginMin.trim() === '' ? '' : parseDecimalInput(marginMin.trim(), 2, true)
+      const maxParsed = marginMax.trim() === '' ? '' : parseDecimalInput(marginMax.trim(), 2, true)
+      const invalid =
+        minParsed === null ||
+        maxParsed === null ||
+        (minParsed !== '' && maxParsed !== '' && Number(minParsed) > Number(maxParsed))
+      setMarginMinQuery(invalid ? '' : (minParsed ?? ''))
+      setMarginMaxQuery(invalid ? '' : (maxParsed ?? ''))
       setPage(1)
     }, 350)
     return () => clearTimeout(timer)
-  }, [marginMin, marginMax])
+  }, [marginMin, marginMax, canCost])
 
   // Un filtre change la portée d'une action en lot : l'ancienne sélection n'a plus de sens.
   useEffect(() => {
@@ -132,15 +156,15 @@ export default function Products() {
         category: cat === 'all' ? undefined : Number(cat),
         base_unit: unit === 'all' ? undefined : unit,
         status: status === 'all' ? undefined : status,
-        margin_min: marginMinQuery || undefined,
-        margin_max: marginMaxQuery || undefined,
+        margin_min: canCost && marginMinQuery ? marginMinQuery : undefined,
+        margin_max: canCost && marginMaxQuery ? marginMaxQuery : undefined,
         ordering: `${asc ? '' : '-'}${sort}`,
         low_stock_branch: level === 'low' ? branch?.id : undefined,
         out_of_stock_branch: level === 'out' ? branch?.id : undefined,
         page,
         page_size: PER_PAGE,
       }),
-    [search, cat, unit, status, marginMinQuery, marginMaxQuery, sort, asc, level, branch?.id, page],
+    [search, cat, unit, status, marginMinQuery, marginMaxQuery, sort, asc, level, branch?.id, page, canCost],
     active,
   )
 
@@ -154,22 +178,42 @@ export default function Products() {
     await products.update(input.id, { name: input.name })
     view.refetch()
   })
-  const [priceEdit, setPriceEdit] = useState<{ id: number; value: string } | null>(null)
-  const priceSave = useMutation(async (input: { id: number; price: string }) => {
-    await products.update(input.id, { sale_price: input.price })
+  const [priceEdit, setPriceEdit] = useState<{
+    id: number
+    field: 'sale_price' | 'cost_price'
+    value: string
+  } | null>(null)
+  const priceSave = useMutation(async (input: { id: number; field: 'sale_price' | 'cost_price'; price: string }) => {
+    await products.update(input.id, input.field === 'sale_price' ? { sale_price: input.price } : { cost_price: input.price })
     view.refetch()
   })
 
   const [priceLocalError, setPriceLocalError] = useState('')
+  function changePriceInput(fromRow: boolean, raw: string, next: { id: number; field: 'sale_price' | 'cost_price' }) {
+    const clean = sanitizePriceText(raw)
+    if (fromRow) setPriceEdit({ ...next, value: clean })
+    if (clean !== raw) {
+      setPriceLocalError(
+        `Saisie refusée : chiffres uniquement (ex. ${next.field === 'sale_price' ? '5200 ou 5,200.50' : '2000 ou 2,000.50'}).`,
+      )
+    } else if (fromRow) {
+      setPriceLocalError('')
+    }
+    return clean
+  }
   async function commitPrice() {
     if (!priceEdit || priceSave.pending) return
-    const parsed = parseDecimalInput(priceEdit.value.trim(), 2, false)
+    const parsed = parseDecimalInput(priceEdit.value.trim(), 2)
     if (parsed === null) {
-      setPriceLocalError('Prix de vente invalide : saisissez un montant comme 5200 ou 52,50.')
+      setPriceLocalError(
+        priceEdit.field === 'sale_price'
+          ? 'Prix de vente invalide : saisissez un montant au format Excel (ex. 5200 ou 5,200.50).'
+          : 'Prix d’achat invalide : saisissez un montant au format Excel (ex. 2000 ou 2,000.50).',
+      )
       return
     }
     setPriceLocalError('')
-    if (await priceSave.run({ id: priceEdit.id, price: parsed })) {
+    if (await priceSave.run({ id: priceEdit.id, field: priceEdit.field, price: parsed })) {
       setPriceEdit(null)
     }
   }
@@ -332,6 +376,14 @@ export default function Products() {
     )
   }
 
+  const marginMinParsed = canCost && marginMin.trim() !== '' ? parseDecimalInput(marginMin.trim(), 2, true) : ''
+  const marginMaxParsed = canCost && marginMax.trim() !== '' ? parseDecimalInput(marginMax.trim(), 2, true) : ''
+  const marginFilterInvalid =
+    canCost &&
+    (marginMinParsed === null ||
+      marginMaxParsed === null ||
+      (marginMinParsed !== '' && marginMaxParsed !== '' && Number(marginMinParsed) > Number(marginMaxParsed)))
+
   return (
     <div className="flex h-full min-h-0 flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
@@ -365,7 +417,7 @@ export default function Products() {
           </Button>
         </div>
         <div className="ml-auto flex items-center gap-2">
-          {canManage && canPrice && (
+          {canManage && canPrice && canCost && (
             <Button
               variant="outline"
               onClick={() => setMarginOpen(true)}
@@ -422,9 +474,15 @@ export default function Products() {
             <option value="out">Rupture ({branch.code})</option>
           </Select>
         </div>
+        {canCost && (
         <div
-          className="flex items-center gap-1.5 rounded-xl border border-slate-300 bg-white px-2.5 py-1 dark:border-white/15 dark:bg-slate-900"
-          title="Filtrer sur la marge actuelle (% du coût). Mettez la même valeur au min et au max pour viser une marge exacte, ex. 35 et 35."
+          className={cx(
+            'flex items-center gap-1.5 rounded-xl border bg-white px-2.5 py-1 dark:bg-slate-900',
+            marginFilterInvalid
+              ? 'border-rose-500 dark:border-rose-400'
+              : 'border-slate-300 dark:border-white/15',
+          )}
+          title="Filtrer sur la marge actuelle (% du coût), format Excel (ex. 35 ou 35.5). Mettez la même valeur au min et au max pour viser une marge exacte, ex. 35 et 35."
         >
           <span className="whitespace-nowrap text-xs font-semibold text-slate-600 dark:text-slate-300">Marge %</span>
           <Input
@@ -459,7 +517,10 @@ export default function Products() {
               ×
             </button>
           )}
-          {canManage && canPrice && (marginMinQuery || marginMaxQuery) && (
+          {marginFilterInvalid && (
+            <span className="text-[10px] font-semibold text-rose-600 dark:text-rose-300">Plage invalide</span>
+          )}
+          {canManage && canPrice && !marginFilterInvalid && (marginMinQuery || marginMaxQuery) && (
             <Button
               size="sm"
               variant="outline"
@@ -471,6 +532,7 @@ export default function Products() {
             </Button>
           )}
         </div>
+        )}
       </div>
 
       {scanError && (
@@ -490,7 +552,7 @@ export default function Products() {
         >
           <div className="grid gap-3 px-5 py-4 sm:grid-cols-4">
             <Info label="Code-barres" value={scanResult.barcode || '—'} />
-            <Info label="Prix de vente" value={moneyOf(scanResult.price)} />
+            <Info label="Prix de vente" value={<Money value={scanResult.price} />} />
             <Info label={`Stock ${branch.code}`} value={scanResult.stock === null ? '—' : qtyOf(scanResult.stock)} />
             <Info label="Stock total" value={qtyOf(scanResult.total_stock)} />
           </div>
@@ -579,6 +641,14 @@ export default function Products() {
                 Nom non enregistré : {renameSave.error}
               </p>
             )}
+            {priceLocalError && (
+              <p
+                role="alert"
+                className="shrink-0 border-b border-rose-100 bg-rose-50 px-4 py-2 text-xs font-semibold text-rose-700 dark:border-rose-500/20 dark:bg-rose-500/10 dark:text-rose-300"
+              >
+                {priceLocalError}
+              </p>
+            )}
             <div className="min-h-0 flex-1 overflow-auto border-t border-slate-200 bg-white dark:border-white/10 dark:bg-slate-900">
               <table className="w-full min-w-[980px] border-collapse text-left text-xs">
                 <thead>
@@ -597,8 +667,12 @@ export default function Products() {
                     <th scope="col" className={TH}>Unité de base</th>
                     {head('variant_count', 'Variantes', 'text-right')}
                     {head('sale_price', 'Prix de vente', 'text-right')}
-                    <th scope="col" className={cx(TH, 'text-right')} title="Coût de la variante active par défaut">Coût</th>
-                    <th scope="col" className={cx(TH, 'text-right')} title="Marge actuelle calculée sur le coût et le prix de vente en caisse">Marge</th>
+                    {canCost && (
+                      <th scope="col" className={cx(TH, 'text-right')} title="Prix d’achat de la variante active par défaut">Prix d’achat</th>
+                    )}
+                    {canCost && (
+                      <th scope="col" className={cx(TH, 'text-right')} title="Marge actuelle calculée sur le coût et le prix de vente en caisse">Marge</th>
+                    )}
                     <th scope="col" className={cx(TH, 'text-right')}>Stock variante ({branch.code})</th>
                     <th scope="col" className={cx(TH, 'text-right')}>Actions</th>
                   </tr>
@@ -696,35 +770,35 @@ export default function Products() {
                         <Badge tone="slate">{p.variant_count}</Badge>
                       </td>
                       <td className="whitespace-nowrap border-l border-slate-100 px-2 py-1 text-right font-mono font-semibold tabular-nums text-slate-800 dark:border-white/5 dark:text-slate-100">
-                        {priceEdit?.id === p.id ? (
+                        {priceEdit?.id === p.id && priceEdit.field === 'sale_price' ? (
                           <div className="flex items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>
                             <Input
                               autoFocus
                               aria-label={`Prix de vente de ${p.name}`}
                               value={priceEdit.value}
                               disabled={priceSave.pending}
-                              onChange={(e) => setPriceEdit({ id: p.id, value: e.target.value })}
+                              onChange={(e) => changePriceInput(true, e.target.value, { id: p.id, field: 'sale_price' })}
                               onFocus={(e) => e.currentTarget.select()}
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter') { e.preventDefault(); void commitPrice() }
-                                else if (e.key === 'Escape') { e.preventDefault(); setPriceEdit(null) }
+                                else if (e.key === 'Escape') { e.preventDefault(); setPriceEdit(null); setPriceLocalError('') }
                               }}
                               className="h-7 w-24 min-w-0 rounded-md! px-2! py-0! text-right text-xs font-semibold"
                               inputMode="decimal"
                               data-enter-ignore
                             />
                             <IconBtn title="Enregistrer le prix de vente (Entrée)" icon={icons.check} onClick={() => void commitPrice()} />
-                            <IconBtn title="Annuler (Échap)" icon={icons.minus} onClick={() => setPriceEdit(null)} />
+                            <IconBtn title="Annuler (Échap)" icon={icons.minus} onClick={() => { setPriceEdit(null); setPriceLocalError('') }} />
                           </div>
                         ) : (
                           <div className="flex items-center justify-end gap-1">
-                            <span>{moneyOf(p.reference_price)}</span>
+                            <Money value={p.reference_price} />
                             {canPrice && (
                               <button
                                 type="button"
                                 title="Modifier le prix de vente"
                                 aria-label={`Modifier le prix de vente de ${p.name}`}
-                                onClick={(e) => { e.stopPropagation(); priceSave.reset(); setPriceEdit({ id: p.id, value: String(num(p.reference_price)).replace('.', ',') }) }}
+                                onClick={(e) => { e.stopPropagation(); priceSave.reset(); setPriceLocalError(''); setPriceEdit({ id: p.id, field: 'sale_price', value: String(num(p.reference_price)) }) }}
                                 className="rounded px-1 text-teal-700 hover:bg-teal-50 dark:text-teal-300 dark:hover:bg-white/10"
                               >
                                 ✎
@@ -733,18 +807,61 @@ export default function Products() {
                           </div>
                         )}
                       </td>
-                      <td className="whitespace-nowrap border-l border-slate-100 px-2 py-1 text-right font-mono tabular-nums text-slate-600 dark:border-white/5 dark:text-slate-300">{p.reference_cost !== null ? moneyOf(p.reference_cost) : '—'}</td>
-                      <td className="whitespace-nowrap border-l border-slate-100 px-2 py-1 text-right font-mono font-semibold tabular-nums dark:border-white/5">
-                        {p.margin !== null ? (
-                          <span
-                            className={num(p.margin) < 0 ? 'text-rose-600 dark:text-rose-400' : num(p.margin) === 0 ? 'text-slate-500' : 'text-teal-700 dark:text-teal-300'}
-                          >
-                            {marginLabel(p.margin)}
-                          </span>
-                        ) : (
-                          <span className="font-normal text-slate-400" title="Marge indisponible (coût absent ou non autorisé)">—</span>
-                        )}
-                      </td>
+                      {canCost && (
+                        <td className="whitespace-nowrap border-l border-slate-100 px-2 py-1 text-right font-mono tabular-nums text-slate-600 dark:border-white/5 dark:text-slate-300">
+                          {priceEdit?.id === p.id && priceEdit.field === 'cost_price' ? (
+                            <div className="flex items-center justify-end gap-1" onClick={(e) => e.stopPropagation()}>
+                              <Input
+                                autoFocus
+                                aria-label={`Prix d’achat de ${p.name}`}
+                                value={priceEdit.value}
+                                disabled={priceSave.pending}
+                                onChange={(e) => changePriceInput(true, e.target.value, { id: p.id, field: 'cost_price' })}
+                                onFocus={(e) => e.currentTarget.select()}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') { e.preventDefault(); void commitPrice() }
+                                  else if (e.key === 'Escape') { e.preventDefault(); setPriceEdit(null); setPriceLocalError('') }
+                                }}
+                                className="h-7 w-24 min-w-0 rounded-md! px-2! py-0! text-right text-xs font-semibold"
+                                inputMode="decimal"
+                                data-enter-ignore
+                              />
+                              <IconBtn title="Enregistrer le prix d’achat (Entrée)" icon={icons.check} onClick={() => void commitPrice()} />
+                              <IconBtn title="Annuler (Échap)" icon={icons.minus} onClick={() => { setPriceEdit(null); setPriceLocalError('') }} />
+                            </div>
+                          ) : p.reference_cost !== null ? (
+                            <div className="flex items-center justify-end gap-1">
+                              <Money value={p.reference_cost} />
+                              {canPrice && (
+                                <button
+                                  type="button"
+                                  title="Modifier le prix d’achat"
+                                  aria-label={`Modifier le prix d’achat de ${p.name}`}
+                                  onClick={(e) => { e.stopPropagation(); priceSave.reset(); setPriceLocalError(''); setPriceEdit({ id: p.id, field: 'cost_price', value: String(num(p.reference_cost)) }) }}
+                                  className="rounded px-1 text-teal-700 hover:bg-teal-50 dark:text-teal-300 dark:hover:bg-white/10"
+                                >
+                                  ✎
+                                </button>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
+                        </td>
+                      )}
+                      {canCost && (
+                        <td className="whitespace-nowrap border-l border-slate-100 px-2 py-1 text-right font-mono font-semibold tabular-nums dark:border-white/5">
+                          {p.margin !== null ? (
+                            <span
+                              className={num(p.margin) < 0 ? 'text-rose-600 dark:text-rose-400' : num(p.margin) === 0 ? 'text-slate-500' : 'text-teal-700 dark:text-teal-300'}
+                            >
+                              {marginLabel(p.margin)}
+                            </span>
+                          ) : (
+                            <span className="font-normal text-slate-400" title="Marge indisponible (coût absent ou non autorisé)">—</span>
+                          )}
+                        </td>
+                      )}
                       <td className="border-l border-slate-100 px-2 py-1 dark:border-white/5">
                         <div className="flex flex-wrap justify-end gap-1">
                           {p.variants.slice(0, 3).map((v) => (
@@ -775,7 +892,7 @@ export default function Products() {
                 Page {current} sur {pages} · {plural(total, 'référence')}
                 {view.error && ` · ${view.error}`}
                 {unitSave.error && ` · Unité non enregistrée : ${unitSave.error}`}
-                {priceSave.error && ` · Prix de vente non enregistré : ${priceSave.error}`}
+                {priceSave.error && ` · Prix non enregistré : ${priceSave.error}`}
                 {priceLocalError && ` · ${priceLocalError}`}
               </span>
               <div className="flex items-center gap-1">
@@ -798,6 +915,7 @@ export default function Products() {
         <ProductForm
           key={formFor.product?.id ?? 'create'}
           product={formFor.product}
+          canCost={canCost}
           company={branch.company}
           categories={categories.data ?? []}
           onClose={() => setFormFor(null)}
@@ -907,8 +1025,10 @@ export default function Products() {
             <>
             <div className="grid gap-3 sm:grid-cols-4">
               <Info label="Catégorie" value={detailRow.category_name || 'Non classée'} />
-              <Info label="Prix de vente" value={moneyOf(detailRow.reference_price)} />
-              <Info label="Coût d’achat" value={detailRow.reference_cost !== null ? moneyOf(detailRow.reference_cost) : '—'} />
+              <Info label="Prix de vente" value={<Money value={detailRow.reference_price} />} />
+              {canCost && (
+                <Info label="Coût d’achat" value={detailRow.reference_cost !== null ? <Money value={detailRow.reference_cost} /> : '—'} />
+              )}
               <Info label="Seuil d’alerte" value={qtyOf(detailRow.min_stock)} />
             </div>
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
@@ -987,6 +1107,7 @@ export default function Products() {
               branchCode={branch.code}
               toneFor={stockBadge}
               canManage={canManage}
+              showCost={canCost}
               onEdit={(variant) => setVariantForm({ product: detailRow, variant })}
               onArchive={(variant) => setVariantArchive({ product: detailRow, variant })}
             />
@@ -1005,6 +1126,7 @@ export default function Products() {
           key={variantForm.variant?.id ?? 'new'}
           product={variantForm.product}
           variant={variantForm.variant}
+          canCost={canCost}
           onClose={() => setVariantForm(null)}
           onSaved={() => {
             setVariantForm(null)
@@ -1126,6 +1248,7 @@ function VariantTable({
   branchCode,
   toneFor,
   canManage,
+  showCost,
   onEdit,
   onArchive,
 }: {
@@ -1133,6 +1256,7 @@ function VariantTable({
   branchCode: string
   toneFor: (variant: ProductVariant) => 'slate' | 'green' | 'amber' | 'red'
   canManage: boolean
+  showCost: boolean
   onEdit: (variant: ProductVariant) => void
   onArchive: (variant: ProductVariant) => void
 }) {
@@ -1157,8 +1281,8 @@ function VariantTable({
         </span>
       ),
     },
-    { key: 'price', label: 'Prix de vente', align: 'right', cell: (v) => moneyOf(v.price) },
-    { key: 'cost', label: 'Coût', align: 'right', cell: (v) => moneyOf(v.cost) },
+    { key: 'price', label: 'Prix de vente', align: 'right', cell: (v) => <Money value={v.price} /> },
+    ...(showCost ? [{ key: 'cost', label: 'Coût', align: 'right' as const, cell: (v: ProductVariant) => <Money value={v.cost} /> }] : []),
     { key: 'min', label: 'Min.', align: 'right', cell: (v) => qtyOf(v.min_stock) },
     {
       key: 'stock',
@@ -1255,12 +1379,14 @@ function buildMatrixVariants(input: {
 
 function ProductForm({
   product,
+  canCost,
   company,
   categories,
   onClose,
   onSaved,
 }: {
   product: Product | null
+  canCost: boolean
   company: number
   categories: Category[]
   onClose: () => void
@@ -1269,6 +1395,7 @@ function ProductForm({
   const { branch, can } = useApp()
   const isPharmacy = branch?.business_type === 'pharmacy'
   const canPrice = can('product.price')
+  const canEditCost = canPrice && canCost
   const [name, setName] = useState(product?.name ?? '')
   const [brand, setBrand] = useState(product?.brand ?? '')
   const [dci, setDci] = useState(product?.dci ?? '')
@@ -1417,10 +1544,10 @@ function ProductForm({
 
     let minStockValue = '0'
     if (minStock.trim() !== '') {
-      const parsed = parseDecimalInput(minStock.trim(), 3, false)
+      const parsed = parseDecimalInput(minStock.trim(), 3)
       if (parsed === null) {
         errors.min_stock =
-          'Stock minimum invalide : saisissez une quantité positive ou nulle avec au plus 3 décimales (ex. 0 ou 12,5).'
+          'Stock minimum invalide : saisissez une quantité positive ou nulle avec au plus 3 décimales (format Excel, ex. 0 ou 12.5).'
       } else {
         minStockValue = parsed
       }
@@ -1432,20 +1559,18 @@ function ProductForm({
       if (salePrice.trim() === '') {
         errors.sale_price = 'Prix de vente requis.'
       } else {
-        salePriceValue = parseDecimalInput(salePrice.trim(), 2, false)
+        salePriceValue = parseDecimalInput(salePrice.trim(), 2)
         if (salePriceValue === null) {
           errors.sale_price =
-            'Prix de vente invalide : saisissez un montant positif ou nul avec au plus 2 décimales (ex. 1 500 ou 1500,50).'
+            'Prix de vente invalide : saisissez un montant positif ou nul avec au plus 2 décimales (format Excel, ex. 1,500 ou 1500.50).'
         }
       }
-      if (costPrice.trim() === '') {
-        if (!product) errors.cost_price = 'Coût d’achat requis pour la valorisation du stock.'
-      } else {
-        costPriceValue = parseDecimalInput(costPrice.trim(), 2, false)
-        if (costPriceValue === null) {
-          errors.cost_price =
-            'Coût d’achat invalide : saisissez un montant positif ou nul avec au plus 2 décimales (ex. 1 000 ou 1000,50).'
-        }
+    }
+    if (canEditCost && costPrice.trim() !== '') {
+      costPriceValue = parseDecimalInput(costPrice.trim(), 2)
+      if (costPriceValue === null) {
+        errors.cost_price =
+          'Coût d’achat invalide : saisissez un montant positif ou nul avec au plus 2 décimales (format Excel, ex. 1,000 ou 1000.50).'
       }
     }
 
@@ -1503,10 +1628,8 @@ function ProductForm({
       track_stock: trackStock,
       min_stock: minStockValue,
     }
-    if (canPrice) {
-      if (salePriceValue !== null) body.sale_price = salePriceValue
-      if (costPriceValue !== null) body.cost_price = costPriceValue
-    }
+    if (canPrice && salePriceValue !== null) body.sale_price = salePriceValue
+    if (canEditCost && costPriceValue !== null) body.cost_price = costPriceValue
     if (product) {
       // En modification la matrice n'est jamais envoyée ; `sku` seulement si l'utilisateur l'a modifié.
       if (baseSku !== '' && baseSku !== initialSku.trim().toUpperCase()) body.sku = baseSku
@@ -1608,25 +1731,44 @@ function ProductForm({
               <Input
                 value={salePrice}
                 disabled={!canPrice}
-                onChange={(e) => { setSalePrice(e.target.value); clearLocalErrors('sale_price') }}
+                onChange={(e) => {
+                  const raw = e.target.value
+                  const clean = sanitizePriceText(raw)
+                  setSalePrice(clean)
+                  if (clean !== raw) {
+                    setLocalErrors((prev) => ({ ...prev, sale_price: 'Saisie refusée : chiffres uniquement.' }))
+                  } else {
+                    clearLocalErrors('sale_price')
+                  }
+                }}
                 inputMode="decimal"
                 placeholder="0"
               />
             </Field>
-            <Field
-              label="Coût d’achat"
-              required={canPrice}
-              error={localErrors.cost_price}
-              hint={canPrice ? undefined : 'Réservé aux profils autorisés à modifier les prix'}
-            >
-              <Input
-                value={costPrice}
-                disabled={!canPrice}
-                onChange={(e) => { setCostPrice(e.target.value); clearLocalErrors('cost_price') }}
-                inputMode="decimal"
-                placeholder="0"
-              />
-            </Field>
+            {canCost && (
+              <Field
+                label="Coût d’achat"
+                error={localErrors.cost_price}
+                hint={canPrice ? undefined : 'Réservé aux profils autorisés à modifier les prix'}
+              >
+                <Input
+                  value={costPrice}
+                  disabled={!canEditCost}
+                  onChange={(e) => {
+                    const raw = e.target.value
+                    const clean = sanitizePriceText(raw)
+                    setCostPrice(clean)
+                    if (clean !== raw) {
+                      setLocalErrors((prev) => ({ ...prev, cost_price: 'Saisie refusée : chiffres uniquement.' }))
+                    } else {
+                      clearLocalErrors('cost_price')
+                    }
+                  }}
+                  inputMode="decimal"
+                  placeholder="0"
+                />
+              </Field>
+            )}
           </div>
 
           <Field
@@ -2122,11 +2264,13 @@ function ProductRelations({ productId, canManage = true }: { productId: number; 
 function VariantForm({
   product,
   variant,
+  canCost,
   onClose,
   onSaved,
 }: {
   product: Product
   variant: ProductVariant | null
+  canCost: boolean
   onClose: () => void
   onSaved: () => void
 }) {
@@ -2134,7 +2278,7 @@ function VariantForm({
   const [sku, setSku] = useState(variant?.sku ?? '')
   const [barcode, setBarcode] = useState(variant?.barcode ?? '')
   const [price, setPrice] = useState(variant?.price ?? product.sale_price ?? '')
-  const [cost, setCost] = useState(variant?.cost ?? product.cost_price ?? '')
+  const [cost, setCost] = useState(canCost ? (variant?.cost ?? product.cost_price ?? '') : '')
   const [minStock, setMinStock] = useState(variant?.min_stock ?? product.min_stock ?? '')
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [summary, setSummary] = useState('')
@@ -2167,19 +2311,19 @@ function VariantForm({
     let costValue: string | null = null
     let minStockValue: string | null = null
     if (price.trim() !== '') {
-      priceValue = parseDecimalInput(price.trim(), 2, false)
+      priceValue = parseDecimalInput(price.trim(), 2)
       if (priceValue === null) {
-        errors.price = 'Prix invalide : saisissez un montant positif ou nul avec au plus 2 décimales (ex. 1 000 ou 1000,50).'
+        errors.price = 'Prix invalide : saisissez un montant positif ou nul avec au plus 2 décimales (format Excel, ex. 1,000 ou 1000.50).'
       }
     }
-    if (cost.trim() !== '') {
-      costValue = parseDecimalInput(cost.trim(), 2, false)
+    if (canCost && cost.trim() !== '') {
+      costValue = parseDecimalInput(cost.trim(), 2)
       if (costValue === null) {
-        errors.cost = 'Coût invalide : saisissez un montant positif ou nul avec au plus 2 décimales (ex. 500 ou 500,50).'
+        errors.cost = 'Coût invalide : saisissez un montant positif ou nul avec au plus 2 décimales (format Excel, ex. 500 ou 500.50).'
       }
     }
     if (minStock.trim() !== '') {
-      minStockValue = parseDecimalInput(minStock.trim(), 3, false)
+      minStockValue = parseDecimalInput(minStock.trim(), 3)
       if (minStockValue === null) {
         errors.min_stock = 'Stock minimum invalide : saisissez une quantité positive ou nulle avec au plus 3 décimales.'
       }
@@ -2193,7 +2337,7 @@ function VariantForm({
       name: name.trim(),
       sku: sku.trim().toUpperCase(),
       ...(priceValue !== null ? { price: priceValue } : {}),
-      ...(costValue !== null ? { cost: costValue } : {}),
+      ...(canCost && costValue !== null ? { cost: costValue } : {}),
       ...(minStockValue !== null ? { min_stock: minStockValue } : {}),
       ...(trimmedBarcode ? { barcode: trimmedBarcode } : {}),
     }
@@ -2235,11 +2379,25 @@ function VariantForm({
           <Input value={minStock} onChange={(e) => { setMinStock(e.target.value); clearFieldErrors('min_stock') }} inputMode="decimal" />
         </Field>
         <Field label="Prix de vente" error={fieldErrors.price || fieldErrors.sale_price}>
-          <Input value={price} onChange={(e) => { setPrice(e.target.value); clearFieldErrors('price', 'sale_price') }} inputMode="decimal" />
+          <Input value={price} onChange={(e) => {
+            const raw = e.target.value
+            const clean = sanitizePriceText(raw)
+            setPrice(clean)
+            if (clean !== raw) setFieldErrors((prev) => ({ ...prev, price: 'Saisie refusée : chiffres uniquement.' }))
+            else clearFieldErrors('price', 'sale_price')
+          }} inputMode="decimal" />
         </Field>
-        <Field label="Coût" error={fieldErrors.cost || fieldErrors.cost_price}>
-          <Input value={cost} onChange={(e) => { setCost(e.target.value); clearFieldErrors('cost', 'cost_price') }} inputMode="decimal" />
-        </Field>
+        {canCost && (
+          <Field label="Prix d’achat" error={fieldErrors.cost || fieldErrors.cost_price}>
+            <Input value={cost} onChange={(e) => {
+              const raw = e.target.value
+              const clean = sanitizePriceText(raw)
+              setCost(clean)
+              if (clean !== raw) setFieldErrors((prev) => ({ ...prev, cost: 'Saisie refusée : chiffres uniquement.' }))
+              else clearFieldErrors('cost', 'cost_price')
+            }} inputMode="decimal" />
+          </Field>
+        )}
         {summary && (
           <p className="shake whitespace-pre-line rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 sm:col-span-2 dark:bg-rose-500/15 dark:text-rose-300">
             {summary}
@@ -2296,17 +2454,17 @@ function BulkMarginModal({
   const seqRef = useRef(0)
 
   const selectionCount = ids?.length ?? 0
-  const minClean = marginMin.trim().replace(',', '.')
-  const maxClean = marginMax.trim().replace(',', '.')
-  const minNum = minClean === '' ? null : Number(minClean)
-  const maxNum = maxClean === '' ? null : Number(maxClean)
+  const minClean = marginMin.trim() === '' ? '' : parseDecimalInput(marginMin.trim(), 2, true)
+  const maxClean = marginMax.trim() === '' ? '' : parseDecimalInput(marginMax.trim(), 2, true)
+  const minNum = minClean === null || minClean === '' ? null : Number(minClean)
+  const maxNum = maxClean === null || maxClean === '' ? null : Number(maxClean)
   const rangeInvalid =
-    (minNum !== null && !Number.isFinite(minNum)) ||
-    (maxNum !== null && !Number.isFinite(maxNum)) ||
+    minClean === null ||
+    maxClean === null ||
     (minNum !== null && maxNum !== null && minNum > maxNum)
 
-  const rawValue = value.trim().replace(',', '.')
-  const valueNumber = rawValue === '' ? NaN : Number(rawValue)
+  const rawValue = value.trim() === '' ? '' : parseDecimalInput(value.trim(), 2, true)
+  const valueNumber = rawValue === null || rawValue === '' ? Number.NaN : Number(rawValue)
   const valueValid =
     Number.isFinite(valueNumber) &&
     (mode === 'set' ? valueNumber >= 0 && valueNumber <= 10000 : valueNumber !== 0 && Math.abs(valueNumber) <= 10000)
@@ -2319,7 +2477,7 @@ function BulkMarginModal({
   const previewBody = useMemo(
     () => ({
       mode,
-      value: rawValue,
+      value: rawValue ?? '',
       dry_run: true,
       ...(targetMode === 'selection' && ids ? { ids } : {}),
     }),
@@ -2446,7 +2604,7 @@ function BulkMarginModal({
               <p className="mt-1 text-xs text-teal-800 dark:text-teal-200">
                 {result.mode === 'set'
                   ? `Marge fixée à ${marginLabel(result.value)} du coût.`
-                  : `Marge ajustée de ${Number(result.value) > 0 ? '+' : ''}${String(result.value).replace('.', ',')} points.`}
+                  : `Marge ajustée de ${Number(result.value) > 0 ? '+' : ''}${excelNumber(result.value)} points.`}
               </p>
             </div>
             <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
@@ -2617,9 +2775,6 @@ function BulkMarginModal({
               >
                 <div className="relative">
                   <Input
-                    type="number"
-                    min={mode === 'set' ? 0 : undefined}
-                    step="0.5"
                     inputMode="decimal"
                     data-enter-ignore
                     autoFocus
@@ -2640,7 +2795,7 @@ function BulkMarginModal({
                 </div>
                 {value.trim() !== '' && !valueValid && (
                   <span className="mt-1 block text-xs font-medium text-rose-600 dark:text-rose-400">
-                    {mode === 'set' ? 'Indiquez une marge entre 0 et 10 000 %.' : 'Indiquez un nombre de points non nul (ex. 10 ou -5).'}
+                    {mode === 'set' ? 'Indiquez une marge entre 0 et 10,000 % (format Excel, ex. 40 ou 12.5).' : 'Indiquez un nombre de points non nul (format Excel, ex. 10 ou -5).'}
                   </span>
                 )}
               </Field>
@@ -2695,16 +2850,16 @@ function BulkMarginModal({
                                   {item.name}
                                 </td>
                                 <td className="whitespace-nowrap px-2 py-1 text-right font-mono tabular-nums text-slate-500">
-                                  {item.cost !== null ? moneyOf(item.cost) : '—'}
+                                  {item.cost !== null ? <Money value={item.cost} /> : '—'}
                                 </td>
                                 <td className="whitespace-nowrap px-2 py-1 text-right font-mono tabular-nums text-slate-600 dark:text-slate-300">
                                   {marginLabel(item.old_margin)}
                                 </td>
                                 <td className="whitespace-nowrap px-2 py-1 text-right font-mono tabular-nums text-slate-500 line-through decoration-slate-300">
-                                  {moneyOf(item.old_price)}
+                                  <Money value={item.old_price} />
                                 </td>
                                 <td className="whitespace-nowrap px-2 py-1 text-right font-mono font-semibold tabular-nums text-teal-800 dark:text-teal-200">
-                                  {moneyOf(item.new_price)}
+                                  <Money value={item.new_price} />
                                 </td>
                                 <td className="whitespace-nowrap px-2.5 py-1 text-right font-mono font-semibold tabular-nums text-teal-700 dark:text-teal-300">
                                   {marginLabel(item.new_margin)}
@@ -2786,7 +2941,7 @@ function IconBtn({ icon, title, onClick, danger }: { icon: string; title: string
   )
 }
 
-function Info({ label, value }: { label: string; value: string }) {
+function Info({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div className="rounded-xl bg-slate-50 px-3 py-2 dark:bg-white/5">
       <p className="text-[11px] uppercase tracking-wide text-slate-400">{label}</p>

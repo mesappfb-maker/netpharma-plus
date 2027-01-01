@@ -6,6 +6,8 @@ import { AlertsBell } from './AlertsBell'
 import { PasswordModal } from './PasswordModal'
 import { ListZoom } from './ListZoom'
 import { ScreenGuard } from './ScreenGuard'
+import { CurrencySwitcher } from './CurrencySwitcher'
+import { DisplayCurrencyProvider } from '../lib/displayCurrency'
 import { useAlerts } from '../lib/useAlerts'
 import { auth } from '../api/resources'
 import {
@@ -22,6 +24,7 @@ import {
 import { outbox, type QueuedRequest } from '../api/offline'
 import { session, type BranchBrief, type SessionUser } from '../api/session'
 import { roleLabels, setCurrency } from '../lib/format'
+import { useOnlineOrdersStore, useOnlineOrdersSync } from '../lib/onlineOrdersStore'
 import { installEnterNavigation } from '../lib/enterNavigation'
 import { mediaUrl } from '../lib/media'
 import { purgeApiCache } from '../pwa'
@@ -52,7 +55,15 @@ export const useApp = () => {
   return ctx
 }
 
-type NavItem = { to: string; label: string; icon: string; codes: string[] }
+/**
+ * Une entrée de menu est visible si l'une des permissions de `codes` est accordée (OU) ET si
+ * toutes celles de `allCodes` le sont aussi (ET) — nécessaire pour les rapports financiers qui
+ * exigent à la fois `report.financial` et `product.cost`.
+ */
+type NavItem = { to: string; label: string; icon: string; codes: string[]; allCodes?: string[] }
+
+const canSeeNav = (can: (...codes: string[]) => boolean, item: NavItem) =>
+  can(...item.codes) && (item.allCodes ?? []).every((code) => can(code))
 
 /**
  * Deux entrées restent directes — le tableau de bord et la caisse — puis tout le reste est rangé
@@ -71,6 +82,7 @@ const GROUPS: { label: string; icon: string; items: NavItem[] }[] = [
     icon: icons.receipt,
     items: [
       { to: '/app/ventes', label: 'Ventes & retours', icon: icons.receipt, codes: ['sale.view'] },
+      { to: '/app/commandes-en-ligne', label: 'Commandes en ligne', icon: icons.phone, codes: ['sale.view'] },
       { to: '/app/promotions', label: 'Promotions', icon: icons.promo, codes: ['promotion.manage'] },
       { to: '/app/clients', label: 'Clients & crédit', icon: icons.users, codes: ['customer.view'] },
     ],
@@ -108,7 +120,8 @@ const GROUPS: { label: string; icon: string; items: NavItem[] }[] = [
     icon: icons.report,
     items: [
       { to: '/app/rapports', label: 'Rapports', icon: icons.report, codes: ['report.view'] },
-      { to: '/app/rapport-mensuel', label: 'Rapport mensuel', icon: icons.list, codes: ['report.view'] },
+      { to: '/app/rapport-journalier', label: 'Rapport journalier', icon: icons.list, codes: ['report.financial'], allCodes: ['product.cost'] },
+      { to: '/app/rapport-mensuel', label: 'Rapport mensuel', icon: icons.list, codes: ['report.financial'], allCodes: ['product.cost'] },
       { to: '/app/parametres', label: 'Paramètres', icon: icons.settings, codes: ['settings.manage'] },
     ],
   },
@@ -228,11 +241,18 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }),
     [user, branch, theme, net, server, pendingSync],
   )
-  return <Ctx.Provider value={value}>{children}</Ctx.Provider>
+  return (
+    <Ctx.Provider value={value}>
+      <DisplayCurrencyProvider>{children}</DisplayCurrencyProvider>
+    </Ctx.Provider>
+  )
 }
 
 /** Une ligne de menu : le badge de la file d'attente reste accroché à Paramètres. */
 function NavRow({ item, quarantined, child }: { item: NavItem; quarantined: number; child?: boolean }) {
+  const { orders: onlineOrders } = useOnlineOrdersStore()
+  const newOnlineOrders =
+    item.to === '/app/commandes-en-ligne' ? onlineOrders.filter((order) => order.status === 'nouvelle').length : 0
   return (
     <NavLink
       to={item.to}
@@ -251,6 +271,9 @@ function NavRow({ item, quarantined, child }: { item: NavItem; quarantined: numb
       {item.label}
       {item.to === '/app/parametres' && quarantined > 0 && (
         <span className="ml-auto bg-rose-500 px-1.5 py-0.5 text-[10px] font-bold text-white">{quarantined}</span>
+      )}
+      {newOnlineOrders > 0 && (
+        <span className="ml-auto bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-white">{newOnlineOrders}</span>
       )}
     </NavLink>
   )
@@ -304,7 +327,7 @@ function NavGroup({
 function Sidebar() {
   const { branch, can, quarantined } = useApp()
   const location = useLocation()
-  const groups = GROUPS.map((group) => ({ ...group, items: group.items.filter((n) => can(...n.codes)) })).filter(
+  const groups = GROUPS.map((group) => ({ ...group, items: group.items.filter((n) => canSeeNav(can, n)) })).filter(
     (group) => group.items.length > 0,
   )
   // La section de l'écran affiché suit la navigation ; une seule section ouverte à la fois, sinon
@@ -328,7 +351,7 @@ function Sidebar() {
       </div>
 
       <nav className="flex-1 space-y-1 overflow-y-auto">
-        {DIRECT.filter((n) => can(...n.codes)).map((item) => (
+        {DIRECT.filter((n) => canSeeNav(can, n)).map((item) => (
           <NavRow key={item.to} item={item} quarantined={quarantined} />
         ))}
         {groups.map((group) => (
@@ -368,6 +391,9 @@ function Topbar({
   onShowShortcuts: () => void
 }) {
   const { branch, setBranch, user, theme, toggleTheme, net, server, pendingSync, quarantined, can, logout } = useApp()
+  // Synchronise les commandes en ligne pour toute l'application : badge du menu, cloche et
+  // sonnerie fonctionnent même quand l'écran Commandes en ligne n'est pas ouvert.
+  useOnlineOrdersSync(branch?.id ?? null, can('sale.view'))
   const navigate = useNavigate()
   const location = useLocation()
   const [accountOpen, setAccountOpen] = useState(false)
@@ -405,6 +431,8 @@ function Topbar({
           {HEADER_DATE_LABEL}
         </p>
       </div>
+
+      <CurrencySwitcher canManageRate={can('settings.manage')} />
 
       <div className="relative min-w-0">
         <button
@@ -532,7 +560,7 @@ export function MobileNav() {
       aria-label="Navigation principale"
       className="flex gap-1 overflow-x-auto border-b border-slate-200 bg-white px-2 py-2 [scrollbar-width:none] sm:px-3 lg:hidden dark:border-white/10 dark:bg-slate-950/70 [&::-webkit-scrollbar]:hidden"
     >
-      {NAV.filter((n) => can(...n.codes)).map((n) => (
+      {NAV.filter((n) => canSeeNav(can, n)).map((n) => (
         <NavLink
           key={n.to}
           to={n.to}
@@ -817,7 +845,7 @@ export function AppShell() {
         const item = NAV.find((entry) => entry.to === route)
         if (!item) return
         event.preventDefault()
-        if (session.can(...item.codes)) navigate(item.to)
+        if (canSeeNav((...codes) => session.can(...codes), item)) navigate(item.to)
       }
     }
     window.addEventListener('keydown', onKeyDown)

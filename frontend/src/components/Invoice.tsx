@@ -385,9 +385,11 @@ function InvoiceTicket({ payload, width }: { payload: InvoicePayload; width: str
       {payload.verify_qr && (
         <div className="mt-2 border-t border-dashed border-slate-400 pt-2 text-center">
           <img src={payload.verify_qr} alt="QR de vérification du ticket" className="mx-auto h-28 w-28" />
-          <p className="mt-0.5 text-[9px] font-semibold text-slate-700">Scanner pour vérifier l’authenticité</p>
-          {payload.verify_url && (
-            <p className="break-all text-[8px] text-slate-500">{payload.verify_url}</p>
+          <p className="mt-0.5 text-[9px] font-semibold text-slate-700">
+            Scanner pour vérifier l’authenticité{payload.company_website ? ' et visiter notre site' : ''}
+          </p>
+          {payload.company_website && (
+            <p className="break-all text-[8px] text-slate-500">{payload.company_website}</p>
           )}
         </div>
       )}
@@ -395,8 +397,7 @@ function InvoiceTicket({ payload, width }: { payload: InvoicePayload; width: str
       <div className="mt-2 border-t border-dashed border-slate-400 pt-1 text-center text-[10px]">
         <p>{payload.receipt_footer || 'Merci de votre visite.'}</p>
         <p className="mt-0.5">Montants en {symbol}</p>
-        <p className="mt-1 text-[9px] text-slate-500">NetPharma+ · Assistance +243 999 071 754</p>
-      </div>
+              </div>
     </div>
   )
 }

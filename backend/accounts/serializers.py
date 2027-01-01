@@ -77,10 +77,11 @@ class RoleSerializer(serializers.ModelSerializer):
             raise serializers.ValidationError(f"Codes de permission inconnus: {', '.join(unknown)}.")
         cleaned = sorted(set(value))
         instance = self.instance
-        # Le socle d'un rôle système (vente, caisse du jour, etc.) est incompressible : on refuse
-        # toute réécriture de ses permissions plutôt que de laisser croire à une modification.
-        if instance is not None and instance.is_system:
-            raise serializers.ValidationError("Les permissions d'un rôle système ne sont pas modifiables.")
+        # Un rôle système (hors super_admin verrouillé côté vue) peut être ajusté par le
+        # propriétaire ou le gérant après confirmation de son mot de passe ; le socle minimal
+        # est de toute façon réécrit par Role.save() via role_permissions().
+        if instance is not None and instance.slug == "super_admin":
+            raise serializers.ValidationError("Le rôle super-administrateur garde tous les droits.")
         request = self.context.get("request")
         actor = getattr(request, "user", None)
         if actor is not None and actor.is_authenticated and not actor.is_super_admin:
@@ -149,8 +150,8 @@ class RoleSerializer(serializers.ModelSerializer):
         return value
 
     def update(self, instance, validated_data):
-        if instance.is_system and "permissions" in validated_data:
-            raise serializers.ValidationError({"permissions": "Les permissions d'un rôle système ne sont pas modifiables."})
+        if instance.slug == "super_admin" and "permissions" in validated_data:
+            raise serializers.ValidationError({"permissions": "Le rôle super-administrateur garde tous les droits."})
         return super().update(instance, validated_data)
 
     def to_representation(self, instance):

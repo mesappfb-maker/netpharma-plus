@@ -21,7 +21,8 @@ import { ApiError } from '../api/client'
 import { products as productsApi, purchases } from '../api/resources'
 import type { Product, ProductVariant, PurchaseOrderDocument as OrderDoc, RequisitionItem, Supplier } from '../api/types'
 import { useAsync } from '../api/useAsync'
-import { dateTimeLabel, money, moneyOf, qtyOf } from '../lib/format'
+import { dateTimeLabel, parseDecimalInput, qtyOf } from '../lib/format'
+import { Money } from '../components/Money'
 
 type Period = 'day' | 'week' | 'month' | 'custom'
 
@@ -54,6 +55,7 @@ export default function Requisition() {
   const navigate = useNavigate()
   const mayRead = can('purchase.manage') || can('report.view')
   const mayWrite = can('purchase.manage')
+  const canCost = can('product.cost')
 
   const [period, setPeriod] = useState<Period>('week')
   const [dateFrom, setDateFrom] = useState(() => isoDaysAgo(6))
@@ -100,8 +102,13 @@ export default function Requisition() {
   const suppliers = suppliersView.data ?? []
 
   const customReady = period !== 'custom' || (dateFrom !== '' && dateTo !== '' && dateTo >= dateFrom)
-  const horizonNumber = Number(horizon)
-  const horizonValid = Number.isInteger(horizonNumber) && horizonNumber >= 1 && horizonNumber <= 120
+  const horizonCanonical = horizon.trim() === '' ? null : parseDecimalInput(horizon.trim(), 0)
+  const horizonNumber = horizonCanonical === null ? Number.NaN : Number(horizonCanonical)
+  const horizonValid =
+    horizonCanonical !== null &&
+    Number.isInteger(horizonNumber) &&
+    horizonNumber >= 1 &&
+    horizonNumber <= 120
 
   const view = useAsync(
     () =>
@@ -168,15 +175,28 @@ export default function Requisition() {
     setSelectionTouched(true)
   }
 
+  const parsedQuantityOf = (item: RequisitionItem) => {
+    const raw = effectiveQty(item)
+    const canonical = parseDecimalInput(raw.trim(), 3)
+    return canonical === null ? null : Number(canonical)
+  }
   const selectedRows = useMemo(
     () =>
       rows
         .filter((row) => isSelected(row))
-        .map((row) => ({ item: row, quantity: Number(effectiveQty(row)) }))
-        .filter((row) => Number.isFinite(row.quantity) && row.quantity > 0),
+        .map((row) => {
+          const canonical = parseDecimalInput(effectiveQty(row).trim(), 3)
+          return { item: row, canonical, quantity: canonical === null ? Number.NaN : Number(canonical) }
+        })
+        .filter((row) => row.canonical !== null && Number.isFinite(row.quantity) && row.quantity > 0),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [rows, selection, selectionTouched, qtyEdits],
   )
+  const invalidSelected = rows.filter((row) => {
+    if (!isSelected(row)) return false
+    const quantity = parsedQuantityOf(row)
+    return quantity === null || !Number.isFinite(quantity) || quantity <= 0
+  })
   const selectedUnits = selectedRows.reduce((sum, row) => sum + row.quantity, 0)
   const selectedCost = selectedRows.reduce((sum, row) => sum + row.quantity * Number(row.item.unit_cost), 0)
 
@@ -228,7 +248,17 @@ export default function Requisition() {
   }
 
   async function generate() {
-    if (!branch || !mayWrite || selectedRows.length === 0 || !orderSupplier || busyRef.current) return
+    if (!branch || !mayWrite || !canCost || selectedRows.length === 0 || !orderSupplier || busyRef.current) return
+    if (invalidSelected.length > 0) {
+      setActionError(
+        `Quantité invalide pour ${invalidSelected[0].sku} : format Excel, 3 décimales max, valeur strictement positive (ex. 2 ou 0.500).`,
+      )
+      return
+    }
+    if (selectedRows.some((row) => row.item.unit_cost === null)) {
+      setActionError('Prix d’achat indisponible pour une ligne sélectionnée : rechargez la réquisition avant de générer le bon.')
+      return
+    }
     busyRef.current = true
     setBusy(true)
     setActionError('')
@@ -241,8 +271,8 @@ export default function Requisition() {
         notes: notes.trim() || undefined,
         lines: selectedRows.map((row) => ({
           variant: row.item.variant,
-          quantity: String(row.quantity),
-          unit_cost: row.item.unit_cost,
+          quantity: row.canonical ?? '0',
+          unit_cost: row.item.unit_cost ?? '0',
         })),
       })
       const ordered = await purchases.markOrdered(order.id)
@@ -347,9 +377,8 @@ export default function Requisition() {
           <label className="ml-auto flex items-center gap-1.5 text-[11px] font-semibold text-slate-600 dark:text-slate-300">
             Couvrir
             <Input
-              type="number"
-              min={1}
-              max={120}
+              type="text"
+              inputMode="numeric"
               value={horizon}
               onChange={(e) => setHorizon(e.target.value)}
               className={cx('h-8 w-16 px-2 py-1 text-xs', !horizonValid && 'border-rose-500')}
@@ -415,12 +444,19 @@ export default function Requisition() {
           L’horizon de couverture doit être un nombre entier entre 1 et 120 jours.
         </p>
       )}
+      {invalidSelected.length > 0 && (
+        <p className="border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">
+          Quantité invalide pour {invalidSelected[0].sku} : format Excel, 3 décimales max, valeur strictement positive (ex. 2 ou 0.500).
+        </p>
+      )}
 
       <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
         <Stat label="Articles vendus sur la période" value={view.loading ? '…' : (totals?.items ?? 0)} tone="blue" caption={view.data ? `${view.data.days} jour${view.data.days > 1 ? 's' : ''} analysé${view.data.days > 1 ? 's' : ''}` : undefined} />
         <Stat label="Articles à commander" value={view.loading ? '…' : (totals?.to_order ?? 0)} tone="amber" />
         <Stat label="Unités suggérées" value={view.loading ? '…' : qtyOf(totals?.suggested_units ?? '0')} tone="green" />
-        <Stat label="Coût d’achat estimé" value={view.loading ? '…' : moneyOf(totals?.estimated_cost ?? '0')} tone="violet" />
+        {canCost && (
+          <Stat label="Coût d’achat estimé" value={view.loading ? '…' : <Money value={totals?.estimated_cost ?? '0'} />} tone="violet" />
+        )}
       </div>
 
       {notice && (
@@ -455,7 +491,7 @@ export default function Requisition() {
                     className="h-3.5 w-3.5 accent-teal-700"
                   />
                 </th>
-                {['Code', 'Produit', 'Vendu', 'Moy. / jour', 'Stock', 'Couverture', 'À commander', 'Prix achat', 'Total estimé'].map(
+                {['Code', 'Produit', 'Vendu', 'Moy. / jour', 'Stock', 'Couverture', 'À commander', ...(canCost ? ['Prix achat', 'Total estimé'] : [])].map(
                   (label) => (
                     <th
                       key={label}
@@ -471,7 +507,9 @@ export default function Requisition() {
               {rows.map((item) => {
                 const selected = isSelected(item)
                 const quantity = effectiveQty(item)
-                const lineTotal = (Number.isFinite(Number(quantity)) ? Number(quantity) : 0) * Number(item.unit_cost)
+                const parsedQuantity = parsedQuantityOf(item)
+                const lineTotal = (parsedQuantity ?? 0) * Number(item.unit_cost)
+                const quantityInvalid = selected && quantity.trim() !== '' && (parsedQuantity === null || parsedQuantity <= 0)
                 const isManual = manualIds.has(item.variant)
                 return (
                   <tr
@@ -555,20 +593,29 @@ export default function Requisition() {
                     </td>
                     <td className="border-l border-slate-100 px-2 py-1 text-right dark:border-white/5" onClick={(e) => e.stopPropagation()}>
                       <input
-                        type="number"
-                        min={0}
-                        step={1}
+                        type="text"
+                        inputMode="decimal"
                         value={quantity}
                         onChange={(e) => setQtyEdits({ ...qtyEdits, [item.variant]: e.target.value })}
-                        className="h-7 w-16 border border-slate-300 bg-white px-1.5 text-right font-mono text-xs text-slate-800 focus:border-teal-700 focus:outline-none dark:border-white/15 dark:bg-slate-950 dark:text-slate-100"
+                        title={quantityInvalid ? 'Quantité invalide (format Excel, 3 décimales max)' : undefined}
+                        className={cx(
+                          'h-7 w-16 border bg-white px-1.5 text-right font-mono text-xs text-slate-800 focus:border-teal-700 focus:outline-none dark:bg-slate-950 dark:text-slate-100',
+                          quantityInvalid
+                            ? 'border-rose-500 dark:border-rose-400'
+                            : 'border-slate-300 dark:border-white/15',
+                        )}
                       />
                     </td>
-                    <td className="border-l border-slate-100 px-2 py-1 text-right font-mono text-slate-600 dark:border-white/5 dark:text-slate-300">
-                      {moneyOf(item.unit_cost)}
-                    </td>
-                    <td className="border-l border-slate-100 px-2 py-1 text-right font-mono font-semibold text-slate-800 dark:border-white/5 dark:text-slate-100">
-                      {money(lineTotal)}
-                    </td>
+                    {canCost && (
+                      <td className="border-l border-slate-100 px-2 py-1 text-right font-mono text-slate-600 dark:border-white/5 dark:text-slate-300">
+                        <Money value={item.unit_cost} layout="inline" />
+                      </td>
+                    )}
+                    {canCost && (
+                      <td className="border-l border-slate-100 px-2 py-1 text-right font-mono font-semibold text-slate-800 dark:border-white/5 dark:text-slate-100">
+                        <Money value={lineTotal} layout="inline" />
+                      </td>
+                    )}
                   </tr>
                 )
               })}
@@ -586,7 +633,13 @@ export default function Requisition() {
         </p>
       )}
 
-      {rows.length > 0 && mayWrite && (
+      {rows.length > 0 && mayWrite && !canCost && (
+        <p className="border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-200">
+          La génération d’un bon de commande exige la permission « product.cost » (prix d’achat et coûts).
+        </p>
+      )}
+
+      {rows.length > 0 && mayWrite && canCost && (
         <div className="sticky bottom-0 z-20 -mx-1 border-t border-slate-300 bg-paper/95 px-3 py-2 shadow-[0_-2px_8px_rgba(15,23,42,0.06)] backdrop-blur dark:border-white/10 dark:bg-slate-950/95">
           <div className="flex flex-wrap items-end gap-2">
             <div className="w-72">
@@ -606,7 +659,7 @@ export default function Requisition() {
               <p className="text-slate-500">
                 {selectedRows.length} ligne{selectedRows.length > 1 ? 's' : ''} · {qtyOf(selectedUnits)} u
               </p>
-              <p className="font-mono font-bold text-slate-900 dark:text-slate-50">{money(selectedCost)}</p>
+              <p className="font-mono font-bold text-slate-900 dark:text-slate-50"><Money value={selectedCost} layout="inline" /></p>
             </div>
             <Button
               size="sm"
@@ -641,6 +694,7 @@ export default function Requisition() {
       <AddProductModal
         open={addOpen}
         existing={new Set(rows.map((row) => row.variant))}
+        canCost={canCost}
         onClose={() => setAddOpen(false)}
         onPick={addManualRow}
       />
@@ -786,11 +840,13 @@ function SupplierPicker({
 function AddProductModal({
   open,
   existing,
+  canCost,
   onClose,
   onPick,
 }: {
   open: boolean
   existing: Set<number>
+  canCost: boolean
   onClose: () => void
   onPick: (variant: ProductVariant, product: Product, quantity: number) => void
 }) {
@@ -838,12 +894,12 @@ function AddProductModal({
       setError('Choisissez d’abord un produit dans la liste.')
       return
     }
-    const value = Number(quantity)
-    if (!Number.isFinite(value) || value <= 0) {
-      setError('Saisissez une quantité supérieure à zéro.')
+    const canonical = parseDecimalInput(quantity.trim(), 3)
+    if (canonical === null || !(Number(canonical) > 0)) {
+      setError('Quantité invalide : nombre strictement positif, format Excel, 3 décimales max (ex. 2 ou 0.500).')
       return
     }
-    onPick(picked.variant, picked.product, value)
+    onPick(picked.variant, picked.product, Number(canonical))
   }
 
   const pickedLabel =
@@ -894,9 +950,8 @@ function AddProductModal({
           <div>
             <label className="mb-0.5 block text-[10px] font-semibold uppercase tracking-wide text-slate-500">Quantité</label>
             <Input
-              type="number"
-              min={1}
-              step={1}
+              type="text"
+              inputMode="decimal"
               value={quantity}
               onChange={(event) => {
                 setQuantity(event.target.value)
@@ -929,7 +984,7 @@ function AddProductModal({
                   <th className="border-b border-teal-950/40 px-2 py-1.5">Produit</th>
                   <th className="border-b border-l border-teal-950/40 px-2 py-1.5">SKU</th>
                   <th className="border-b border-l border-teal-950/40 px-2 py-1.5 text-right">Stock</th>
-                  <th className="border-b border-l border-teal-950/40 px-2 py-1.5 text-right">Prix achat</th>
+                  {canCost && <th className="border-b border-l border-teal-950/40 px-2 py-1.5 text-right">Prix achat</th>}
                 </tr>
               </thead>
               <tbody>
@@ -953,7 +1008,11 @@ function AddProductModal({
                       </td>
                       <td className="border-l border-slate-100 px-2 py-1 font-mono text-[11px] text-slate-500 dark:border-white/5">{variant.sku}</td>
                       <td className="border-l border-slate-100 px-2 py-1 text-right font-mono dark:border-white/5">{variant.stock === null ? '—' : qtyOf(variant.stock)}</td>
-                      <td className="border-l border-slate-100 px-2 py-1 text-right font-mono dark:border-white/5">{moneyOf(variant.cost)}</td>
+                      {canCost && (
+                        <td className="border-l border-slate-100 px-2 py-1 text-right font-mono dark:border-white/5">
+                          <Money value={variant.cost} layout="inline" />
+                        </td>
+                      )}
                     </tr>
                   )
                 })}

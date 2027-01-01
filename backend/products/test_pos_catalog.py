@@ -78,6 +78,7 @@ def test_le_catalogue_pos_exclut_les_produits_et_variantes_inactifs(
     login, manager, branch, company, category, vat, currency
 ):
     _active, active_variant = _make_product(company, category, vat, currency, name="Actif")
+    initial_stock(branch, active_variant, Decimal("5"), created_by=manager)
     archived, _ = _make_product(company, category, vat, currency, name="Archivé")
     archived.archive()
     hidden, hidden_variant = _make_product(company, category, vat, currency, name="Variante retirée")
@@ -130,3 +131,36 @@ def test_le_catalogue_pos_garde_un_nombre_de_requetes_constant(
 def test_le_catalogue_pos_exige_la_connexion_et_la_permission_produit(branch, variant):
     anonymous = APIClient()
     assert anonymous.get("/api/v1/products/pos/").status_code == 401
+
+
+def test_le_catalogue_pos_retire_les_ruptures_cote_serveur_et_garde_le_reste(
+    login, manager, cashier, branch, company, category, vat, currency
+):
+    _rupture, rupture_variant = _make_product(company, category, vat, currency, name="Rupture")
+    _derniere, derniere_variant = _make_product(company, category, vat, currency, name="Dernière unité")
+    initial_stock(branch, derniere_variant, Decimal("1"), created_by=manager)
+    _fraction, fraction_variant = _make_product(company, category, vat, currency, name="Fraction")
+    initial_stock(branch, fraction_variant, Decimal("0.500"), created_by=manager)
+    _service, service_variant = _make_product(
+        company, category, vat, currency, name="Sans suivi", track_stock=False
+    )
+
+    for connected in (login(manager, branch), login(cashier, branch)):
+        response = connected.get("/api/v1/products/pos/")
+        assert response.status_code == 200, response.content
+        ids = {row["id"] for row in response.data["results"]}
+        assert ids == {derniere_variant.id, fraction_variant.id, service_variant.id}
+        assert rupture_variant.id not in ids
+
+
+def test_le_catalogue_pos_masque_les_ruptures_meme_pour_un_compte_super_admin(
+    login, super_admin, branch, company, category, vat, currency
+):
+    _rupture, rupture_variant = _make_product(company, category, vat, currency, name="Rupture")
+    _derniere, derniere_variant = _make_product(company, category, vat, currency, name="Dernière unité")
+    initial_stock(branch, derniere_variant, Decimal("1"), created_by=super_admin)
+    response = login(super_admin, branch).get("/api/v1/products/pos/")
+    assert response.status_code == 200, response.content
+    ids = {row["id"] for row in response.data["results"]}
+    assert rupture_variant.id not in ids
+    assert derniere_variant.id in ids

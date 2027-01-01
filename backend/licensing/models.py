@@ -24,12 +24,23 @@ def generate_license_key():
 
 
 class License(ArchivableModel, TimeStampedModel):
-    key = models.CharField(max_length=64, unique=True, default=generate_license_key)
+    class PlanType(models.TextChoices):
+        LIFETIME = "lifetime", "À vie"
+        TRIAL = "trial", "Essai"
+        SUBSCRIPTION = "subscription", "Abonnement"
+
+    key = models.CharField(max_length=1024, unique=True, default=generate_license_key)
     company = models.ForeignKey("companies.Company", on_delete=models.PROTECT, related_name="licenses")
     label = models.CharField(max_length=120, blank=True, help_text="Formule vendue, ex : « Standard annuelle ».")
     max_devices = models.PositiveIntegerField(default=1, help_text="Nombre de caisses pouvant être activées.")
     expires_at = models.DateTimeField(help_text="Fin de la période payée.")
     notes = models.TextField(blank=True)
+    # Licence signée Ed25519 (format NPHA1.…) : identifiant de la licence chez l'éditeur, type,
+    # code machine et clé complète conservée pour audit. Vide pour les licences historiques.
+    license_uid = models.CharField(max_length=64, blank=True, db_index=True)
+    plan_type = models.CharField(max_length=16, choices=PlanType.choices, blank=True)
+    machine_code = models.CharField(max_length=32, blank=True)
+    signed_key = models.TextField(blank=True)
 
     class Meta:
         verbose_name = "licence"

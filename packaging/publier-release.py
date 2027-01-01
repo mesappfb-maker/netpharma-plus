@@ -257,8 +257,8 @@ def main() -> None:
         )
 
     version = (args.version or product_version()).strip().lstrip("v")
-    if not re.fullmatch(r"\d+\.\d+\.\d+", version):
-        die(f"Version invalide : {version!r} (format attendu : 1.2.3).")
+    if not re.fullmatch(r"\d+\.\d+\.\d+(?:\.\d+)?", version):
+        die(f"Version invalide : {version!r} (format attendu : 1.2.3 ou 1.2.3.1).")
 
     folder = ROOT / "livraison" / f"NetPharmaPlus-{version}"
     installer = Path(args.installer) if args.installer else folder / f"NetPharmaPlus-Setup-{version}.exe"
@@ -266,6 +266,12 @@ def main() -> None:
         die(
             f"Installeur introuvable : {installer}\n"
             "Lancez d'abord : powershell -ExecutionPolicy Bypass -File packaging\\construire-installeur.ps1"
+        )
+    expected_name = f"NetPharmaPlus-Setup-{version}.exe"
+    if installer.name != expected_name:
+        die(
+            f"Le nom de l'installeur ({installer.name}) ne correspond pas à la version publiée "
+            f"({expected_name})."
         )
 
     notes = args.notes.strip()
@@ -300,11 +306,12 @@ def main() -> None:
     manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     sha_file = folder / "INSTALLEUR-SHA256.txt"
-    if not sha_file.exists():
-        sha_file.write_text(
-            f"{installer.name}  -  {round(size / (1024 * 1024), 1)} Mo\nSHA-256 : {digest}\n",
-            encoding="utf-8",
-        )
+    # Toujours réécrire le sidecar : une reconstruction du même numéro de version ne doit pas
+    # publier l'ancienne empreinte à côté du nouvel installeur.
+    sha_file.write_text(
+        f"{installer.name}  -  {round(size / (1024 * 1024), 1)} Mo\nSHA-256 : {digest}\n",
+        encoding="utf-8",
+    )
 
     tag = f"v{version}"
     title = f"v{version}"

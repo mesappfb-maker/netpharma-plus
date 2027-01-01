@@ -124,6 +124,12 @@ def test_le_preflight_cors_accepte_l_en_tete_de_licence(api):
     assert "x-license-token" in response["Access-Control-Allow-Headers"].lower()
 
 
+def test_la_verification_publique_d_un_ticket_reste_joignable_sans_jeton(api):
+    """Le téléphone qui scanne le QR n'a pas la licence du poste : la page doit répondre."""
+    response = api.get("/api/v1/sales/verify/00000000000000000000000000000000/")
+    assert response.status_code == 404
+
+
 def test_le_verrou_se_desactive_par_reglage(settings, login, manager):
     settings.LICENSE_GATE_ENABLED = False
     client = login(manager)

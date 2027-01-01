@@ -11,6 +11,7 @@ from decimal import Decimal, InvalidOperation
 from django.db import transaction
 
 from core.csv_io import EXTRA_KEY, ROW_KEY, check_required_columns, table_reader
+from core.fields import normalize_decimal_text
 from products.models import UNIT_CHOICES, Category, Product, ProductVariant
 from products.presentations import abbreviate_form
 from products.services import ensure_default_variant, unique_sku
@@ -138,8 +139,10 @@ def _to_decimal(value, field, row_number, errors):
     if value in (None, ""):
         return Decimal("0")
     try:
-        return Decimal(str(value).replace(" ", "").replace(",", "."))
-    except InvalidOperation:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return Decimal(str(value))
+        return Decimal(normalize_decimal_text(str(value)))
+    except (InvalidOperation, ValueError):
         errors.append({"row": row_number, "field": field, "message": "Valeur numérique invalide."})
         return None
 

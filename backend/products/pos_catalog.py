@@ -33,11 +33,13 @@ _POS_FIELDS = (
 )
 
 
-def build_pos_rows(queryset, *, branch, can_quantity):
+def build_pos_rows(queryset, *, branch, can_quantity, hide_out_of_stock=False):
     """Transforme des variantes (déjà cadrées entreprise) en lignes d'encaissement.
 
     Le stock lu est celui de la branche active ; sans droit sur les quantités il reste masqué
-    tandis que la disponibilité (rupture / en stock / non suivi) demeure visible.
+    tandis que la disponibilité (rupture / en stock / non suivi) demeure visible. Avec
+    ``hide_out_of_stock=True`` (catalogue de caisse), les produits à stock suivi à zéro ou négatif
+    sont retirés côté serveur ; services, produits sans suivi et quantités positives restent là.
     """
     if branch is not None:
         stock_quantity = Coalesce(
@@ -60,6 +62,8 @@ def build_pos_rows(queryset, *, branch, can_quantity):
         tracked = bool(row["product__track_stock"])
         quantity = row["stock_qty"]
         stock_state = "untracked" if not tracked else ("in" if quantity is not None and quantity > 0 else "out")
+        if hide_out_of_stock and tracked and (quantity is None or quantity <= 0):
+            continue
         min_stock = row["min_stock"]
         if not min_stock and row["product__min_stock"] is not None:
             min_stock = row["product__min_stock"]

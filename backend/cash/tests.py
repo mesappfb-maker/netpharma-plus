@@ -415,3 +415,28 @@ def test_cloture_a_l_aveugle_accepte_un_ecart_sans_en_reveler_le_montant(
     entry = AuditLog.objects.filter(action="cash_close", object_id=str(session_id)).latest("created_at")
     assert entry.changes["difference"] == "1700.00"
     assert entry.user_id == cashier.id
+
+
+def test_ouverture_directe_cree_le_tiroir_manquant(login, cashier, branch):
+    """Une branche sans tiroir ne bloque pas la caisse : l'ouverture directe en crée un."""
+    client = login(cashier, branch)
+    assert not CashRegister.objects.filter(branch=branch).exists()
+    opened = client.post("/api/v1/cash-sessions/open/", {"branch": branch.id}, format="json")
+    assert opened.status_code == 201, opened.data
+    register = CashRegister.objects.get(branch=branch)
+    assert register.name == "Caisse 1"
+    assert register.opening_float == Decimal("0")
+    current = client.get("/api/v1/cash-sessions/current/").data
+    assert current["session"]["id"] == opened.data["id"]
+    assert current["session"]["register"] == register.id
+
+
+def test_ouverture_directe_cree_un_tiroir_si_tous_sont_occupes(login, manager, cashier, register, branch):
+    """Tous les tiroirs déjà ouverts : le caissier obtient aussitôt un tiroir libre à son nom."""
+    open_session(register, manager, register.opening_float)
+    client = login(cashier, branch)
+    opened = client.post("/api/v1/cash-sessions/open/", {"branch": branch.id}, format="json")
+    assert opened.status_code == 201, opened.data
+    assert opened.data["register"] != register.id
+    assert opened.data["opened_by"] == cashier.id
+    assert CashRegister.objects.filter(branch=branch).count() == 2

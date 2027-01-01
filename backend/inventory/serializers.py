@@ -69,7 +69,9 @@ class StockSerializer(serializers.ModelSerializer):
         data = super().to_representation(instance)
         actor = _actor(self)
         if not has_permission_code(actor, pc.PRODUCT_COST):
+            # Le coût et la valeur au coût sont deux expressions du prix d'achat : masqués ensemble.
             data["cost"] = None
+            data["value"] = None
         if not has_permission_code(actor, pc.STOCK_QUANTITY):
             # Le caissier voit qu'un produit est en rupture sans jamais lire le niveau exact.
             for field in ("quantity", "reserved", "available", "min_qty", "max_qty", "value"):
@@ -212,6 +214,12 @@ class LotSerializer(serializers.ModelSerializer):
             return "expiring"
         return "ok"
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if not has_permission_code(_actor(self), pc.PRODUCT_COST):
+            data["unit_cost"] = None
+        return data
+
 
 class StockSnapshotSerializer(serializers.ModelSerializer):
     branch_name = serializers.CharField(source="branch.name", read_only=True)
@@ -238,6 +246,26 @@ class StockSnapshotSerializer(serializers.ModelSerializer):
             "created_at",
         ]
         read_only_fields = fields
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if not has_permission_code(_actor(self), pc.PRODUCT_COST):
+            # L'archive fige aussi le détail par ligne : sans `product.cost`, ni valeur au coût
+            # ni coût unitaire ne sortent de l'API.
+            data["cost_value"] = None
+            lines = data.get("lines")
+            if isinstance(lines, list):
+                data["lines"] = [
+                    {
+                        **line,
+                        "unit_cost": None,
+                        "cost_value": None,
+                    }
+                    if isinstance(line, dict)
+                    else line
+                    for line in lines
+                ]
+        return data
 
 
 class StockSnapshotCreateSerializer(serializers.Serializer):

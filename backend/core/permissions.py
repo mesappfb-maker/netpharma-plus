@@ -28,6 +28,10 @@ class RolePermission(BasePermission):
     Une action peut aussi exiger l'un OU l'autre des codes : ``{'POST': ['cash.manage', 'cash.shift']}``.
     C'est ce qui permet au caissier d'ouvrir sa propre caisse sans pour autant obtenir les entrées
     et sorties d'argent du gérant.
+
+    Pour exiger plusieurs codes à la fois (ET), la vue déclare ``required_permissions_all`` avec la
+    même forme que ``required_permissions`` : tous les codes listés doivent être accordés. C'est le
+    cas des rapports financiers, qui contiennent coût et marge et exigent donc aussi ``product.cost``.
     """
 
     message = "Permission insuffisante pour cette action."
@@ -40,19 +44,33 @@ class RolePermission(BasePermission):
         code_map = getattr(view, "required_permissions", _MISSING)
         if code_map is _MISSING:
             return False
-        if code_map is None or code_map == "" or code_map == [] or code_map == () or code_map == {}:
+        if not (code_map is None or code_map == "" or code_map == [] or code_map == () or code_map == {}):
+            if isinstance(code_map, dict):
+                code = code_map.get(request.method, code_map.get("*", _MISSING))
+                if code is _MISSING:
+                    return False
+            else:
+                code = code_map
+            if not (code is None or code == "" or code == [] or code == ()):
+                if isinstance(code, (list, tuple, set)):
+                    if not any(has_permission_code(request.user, item) for item in code):
+                        return False
+                elif not has_permission_code(request.user, code):
+                    return False
+        all_map = getattr(view, "required_permissions_all", _MISSING)
+        if all_map is _MISSING or all_map is None or all_map == {} or all_map == [] or all_map == ():
             return True
-        if isinstance(code_map, dict):
-            code = code_map.get(request.method, code_map.get("*", _MISSING))
-            if code is _MISSING:
+        if isinstance(all_map, dict):
+            requis = all_map.get(request.method, all_map.get("*", _MISSING))
+            if requis is _MISSING:
                 return False
         else:
-            code = code_map
-        if code is None or code == "" or code == [] or code == ():
+            requis = all_map
+        if requis is None or requis == "" or requis == [] or requis == ():
             return True
-        if isinstance(code, (list, tuple, set)):
-            return any(has_permission_code(request.user, item) for item in code)
-        return has_permission_code(request.user, code)
+        if isinstance(requis, (list, tuple, set)):
+            return all(has_permission_code(request.user, item) for item in requis)
+        return has_permission_code(request.user, requis)
 
 
 class ScopedDataAccess(BasePermission):

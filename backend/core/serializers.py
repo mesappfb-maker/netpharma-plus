@@ -112,6 +112,7 @@ class SetupSerializer(serializers.Serializer):
     currency_code = serializers.CharField(max_length=3, required=False, default="CDF")
     devices = serializers.IntegerField(min_value=1, max_value=50, required=False, default=1)
     months = serializers.IntegerField(min_value=1, max_value=60, required=False, default=12)
+    license_key = serializers.CharField(max_length=2048, required=False, allow_blank=True, default="")
 
     def validate_password(self, value: str) -> str:
         if value and len(value) < 10:

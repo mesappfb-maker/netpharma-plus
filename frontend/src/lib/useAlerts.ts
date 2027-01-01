@@ -17,6 +17,7 @@ import { licenseStore, isDesktop } from '../desktop/licensing'
 import { useAsync } from '../api/useAsync'
 import { restartCaisseServer } from '../lib/restartCaisse'
 import { emitNotificationsChanged, onNotificationsChanged } from './notificationsBus'
+import { useOnlineOrdersStore } from './onlineOrdersStore'
 
 export type Alert = {
   id: string
@@ -64,6 +65,7 @@ const getAuthenticatedSnapshot = () => session.isAuthenticated
 
 export function useAlerts({ branchId, userId, net, server, queued, refused, may }: AlertInputs) {
   const authenticated = useSyncExternalStore(subscribeSession, getAuthenticatedSnapshot)
+  const { orders: onlineOrders } = useOnlineOrdersStore()
   const scoped = Boolean(branchId)
   // Permissions réelles du backend : cash.current accepte `cash.view` OU `cash.shift` ;
   // stock.alerts exige `stock.view` (vue) ET `stock.quantity` (contrôle interne) — jamais appelé par un caissier.
@@ -138,7 +140,26 @@ export function useAlerts({ branchId, userId, net, server, queued, refused, may 
     setTick((value) => value + 1)
   }
 
-  const alerts = useMemo<Alert[]>(() => {
+  // Demandes en ligne du site Bella non traitées : ouvre directement la demande.
+  const onlineOrderAlerts = useMemo<Alert[]>(() => {
+    const rows: Alert[] = []
+    for (const order of onlineOrders) {
+      if (order.status !== 'nouvelle') continue
+      const count = order.items.reduce((sum, item) => sum + Number(item.quantity || 0), 0)
+      rows.push({
+        id: `online-order-${order.id}`,
+        tone: 'warn',
+        icon: icons.phone,
+        title: `Nouvelle demande en ligne · ${order.pickup_no}`,
+        detail: `${order.name} · ${plural(count, 'article')}`,
+        action: 'Voir la demande',
+        to: `/app/commandes-en-ligne?order=${encodeURIComponent(order.pickup_no)}`,
+      })
+    }
+    return rows
+  }, [onlineOrders])
+
+  const baseAlerts = useMemo<Alert[]>(() => {
     const rows: Alert[] = []
 
     // 1. Le poste ne parle pas à sa caisse : c'est le seul cas où la vente est réellement menacée.
@@ -225,6 +246,7 @@ export function useAlerts({ branchId, userId, net, server, queued, refused, may 
     // 4 bis. Notifications internes non lues : messages du gérant à l'équipe.
     for (const item of (mayReadNotes ? (notes.data ?? []) : [])) {
       if (item.is_read) continue
+      if (item.title.startsWith('Nouvelle commande en ligne · ')) continue
       rows.push({
         id: `notification-${item.id}`,
         tone: item.level === 'warning' ? 'warn' : 'info',
@@ -312,8 +334,9 @@ export function useAlerts({ branchId, userId, net, server, queued, refused, may 
     return rows
   }, [server, net, now, mayReadTill, mayReadStock, mayReadNotes, may.till, may.close, may.shift, userId, till.data, till.loading, levels.data, notes.data, queued, refused])
 
+  const alerts = [...onlineOrderAlerts, ...baseAlerts]
   /** Le total sert au badge et à la couleur : rouge seulement si cela gêne la vente maintenant. */
-  const blocking = alerts.filter((row) => row.tone === 'bad').length
+  const blocking = baseAlerts.filter((row) => row.tone === 'bad').length
   return {
     alerts,
     blocking,

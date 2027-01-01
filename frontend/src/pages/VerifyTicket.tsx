@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useParams } from 'react-router-dom'
 import { apiBase } from '../api/client'
-import { money } from '../lib/format'
+import { money, num } from '../lib/format'
 
 type Verification = {
   valid: boolean
@@ -16,6 +16,9 @@ type Verification = {
   currency_symbol: string
   company: string
   branch: string
+  website?: string
+  phone?: string
+  support_phone?: string
   checked_at: string
 }
 
@@ -114,7 +117,7 @@ export default function VerifyTicket() {
               <div className="flex justify-between gap-4">
                 <dt className="text-slate-500">Montant</dt>
                 <dd className="font-black text-slate-900 dark:text-white">
-                  {money(Number(data.total), { decimals: 2, symbol: false })} {data.currency || data.currency_symbol}
+                  {money(num(data.total), { decimals: 2, symbol: false })} {data.currency || data.currency_symbol}
                 </dd>
               </div>
               <div className="flex justify-between gap-4">
@@ -133,8 +136,39 @@ export default function VerifyTicket() {
               )}
             </dl>
 
+            {(data.website || data.phone || data.support_phone) && (
+              <div className="space-y-2 border-t border-dashed border-slate-200 pt-4 dark:border-white/10">
+                {data.website && (
+                  <a
+                    href={data.website}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="block w-full rounded-xl bg-brand-700 px-4 py-2.5 text-center text-sm font-bold text-white hover:bg-brand-800"
+                  >
+                    Visiter le site de la pharmacie
+                  </a>
+                )}
+                {data.phone && (
+                  <a
+                    href={`tel:${data.phone.replace(/\s+/g, '')}`}
+                    className="block w-full rounded-xl border border-slate-300 px-4 py-2 text-center text-sm font-semibold text-slate-700 hover:bg-slate-50 dark:border-white/15 dark:text-slate-200 dark:hover:bg-white/10"
+                  >
+                    Appeler la pharmacie · {data.phone}
+                  </a>
+                )}
+                {data.support_phone && (
+                  <a
+                    href={`tel:${data.support_phone.replace(/\s+/g, '')}`}
+                    className="block text-center text-xs font-semibold text-brand-700 hover:underline dark:text-brand-300"
+                  >
+                    Assistance NetPharma+ · {data.support_phone}
+                  </a>
+                )}
+              </div>
+            )}
+
             <p className="border-t border-dashed border-slate-200 pt-3 text-[11px] text-slate-400 dark:border-white/10">
-              Contrôle effectué le {new Date(data.checked_at).toLocaleString('fr-FR')} · NetPharma+ · Assistance +243 999 071 754
+              Contrôle effectué le {new Date(data.checked_at).toLocaleString('fr-FR')}
             </p>
           </div>
         )}

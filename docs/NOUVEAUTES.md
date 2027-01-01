@@ -1,9 +1,67 @@
-# Nouveautés de la caisse — version 1.1.1
+# Nouveautés de la caisse — version 1.1.3.1
 
 Ce guide se lit en cinq minutes et répond à une seule question : **qu'est-ce qui change pour vous
 depuis la version 1.0.3 ?** Rien dans vos ventes, vos produits ou vos réglages n'a été déplacé : les
 écrans que vous connaissez gardent la même place.
 
+## Correctifs de finition 1.1.3.1
+
+- **Rapports** : alerte claire « Stock négatif détecté » avec la liste des références, leur quantité et leur valeur au coût ; bouton **Corriger** direct pour régulariser le stock depuis le rapport jour ou mois.
+- **Ventes** : aucune vente ne peut plus rendre un stock négatif ; la caisse et le serveur refusent le dépassement du stock disponible.
+- **QR des tickets** : le QR pointe vers l'adresse réseau de la pharmacie (Wi-Fi ou Tailscale) et la vérification publique reste accessible sans jeton de licence.
+- **Sécurité (red team)** : protection contre le verrouillage des gérants par mauvais code PIN de remise, réinitialisation propriétaire par PIN limitée au poste local, médias privés protégés contre les chemins `..`, mot de passe retiré des URL, limitation des actions sensibles.
+- **Prix** : saisie protégée contre les lettres et les formats invalides, sans bloquer ni corrompre l'écran.
+
+## Ce qui change en 1.1.3 (affichage FC/$, montants façon Excel, garde-fous sur les prix)
+
+- **Voir les montants en FC ou en $** : un bouton FC / $ dans la barre du haut change l'affichage des
+  montants à l'écran (le petit équivalent dans l'autre devise reste visible), y compris en caisse,
+  dans les ventes, la caisse, les clients, les rayons, les promotions, les commandes en ligne, les
+  achats, la réquisition et le stock. Le choix est mémorisé sur le poste ; les prix et les ventes
+  restent enregistrés en francs, et les saisies, paiements, rendus de monnaie, tickets et documents
+  imprimés gardent leur devise réelle. Un gestionnaire autorisé peut régler le taux du jour
+  (1 $ = … FC) depuis ce même bouton, avec 8 décimales conservées.
+- **Des montants écrits comme sur les factures Excel** : milliers par virgule et décimales par point
+  (« 1,000 », « 26,016,728 », « 8,554.00 »), à l'écran, sur les tickets et factures, dans les bons
+  et les exports du rapport mensuel (PDF et XLSX). Les quantités s'écrivent avec le point décimal
+  et jusqu'à 3 décimales (« 0.500 ») ; les taux du jour gardent jusqu'à 8 décimales.
+- **Une saisie sans piège** : les champs de montants et de quantités acceptent « 13,800 » (13 800),
+  « 13800 » ou « 8,554.00 », mais refusent une écriture ambiguë comme « 1 500,000 » au lieu de
+  l'interpréter au hasard ; « 0,500 » vaut toujours 0,5 et jamais 500. Le nombre de postes, la durée
+  de licence, l'ordre des rayons, les points de fidélité et les copies d'étiquettes sont contrôlés
+  avant envoi.
+- **Aide à la conversion $ → FC** : dans les entrées, les commandes fournisseur et les fiches
+  produit, une petite zone permet de taper un montant en dollars ; rien n'est modifié dans la case
+  de prix en francs tant que vous n'avez pas cliqué sur « Mettre dans la case ».
+- **Alerte avant d'enregistrer un prix anormal** : un prix d'achat ou un prix de vente forcé qui
+  dépasse 3 fois le prix habituel (ou descend sous son tiers) demande une confirmation explicite.
+- **Commandes en ligne (aperçu)** : nouvel écran « Commandes en ligne » pour visualiser le parcours
+  d'une commande passée depuis le site client (téléphone de démonstration, exemples et ordonnances
+  fictives). Cet aperçu reste local au poste et n'écrit rien dans la base ni dans le stock ; le
+  bandeau « Aperçu démo — prochaine mise à jour 1.1.4 » rappelle que le module synchronisé arrive
+  dans la prochaine version.
+- **Rapport mensuel et valorisation du stock** : phrases d'analyse réécrites avec la devise
+  d'affichage, valorisation du stock limitée à la branche active dans Stock, résumé des produits
+  des bons de commande.
+- **Rapport journalier du gérant** : nouvel écran qui résume une journée dans le fuseau du magasin —
+  ventes de la caisse hors tickets annulés, stock au coût du début à la fin, bénéfice brut et net,
+  dépenses, détail par caissier, produit et ticket, avec une analyse prête à recopier. Il demande
+  les permissions « Voir le chiffre d'affaires global, les marges et les rapports financiers » ET
+  « Voir les prix d'achat, coûts et marges » ; aucun export PDF/XLSX journalier n'est proposé.
+- **Coûts et finances mieux cloisonnés** : un compte sans « Voir les prix d'achat, coûts et marges »
+  ne voit ni coût, ni marge, ni prix d'achat dans les produits, le stock, les achats, la réquisition
+  ou les entrées ; un compte sans « Voir le chiffre d'affaires global, les marges et les rapports
+  financiers » ne voit ni chiffre d'affaires, ni encaissements, ni dépenses, ni graphiques
+  financiers. Les écrans et le serveur appliquent les mêmes règles.
+- **Catalogue de la caisse sans les ruptures** : les produits dont le stock est à zéro (ou négatif)
+  n'apparaissent plus au comptoir ; la dernière unité et les produits sans suivi de stock restent
+  disponibles. Les paniers mis en attente ne sont pas perdus.
+- **Cloisonnement et confidentialité renforcés** : les filtres de marge, la marge en lot, le tri des
+  archives au coût et les derniers prix d'achat fournisseurs respectent strictement la permission
+  « Voir les prix d'achat, coûts et marges ». Les justificatifs de dépense ne sont lisibles que par
+  l'API authentifiée, plus par une adresse publique. Le code PIN reste réservé au poste de caisse
+  local (mot de passe à distance). Le rapport journalier déduit les retours remboursés et neutralise
+  les annulations différées.
 ## Ce qui change en 1.1.1 (correctifs de sécurité et de performance)
 
 Cette mise à jour ne change aucun écran ni aucune donnée. Elle referme les points relevés par

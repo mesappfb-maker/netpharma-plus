@@ -1,5 +1,6 @@
 """Ventes, paiements, paniers en attente et retours client."""
 
+import secrets
 import uuid
 from decimal import Decimal
 
@@ -478,3 +479,157 @@ class DiscountApproval(TimeStampedModel):
 
     def __str__(self):
         return f"Accord {self.percent}% — {self.branch.code} — {self.approver}"
+
+
+def online_order_token() -> str:
+    """Jeton de suivi non énumérable (jamais un numéro séquentiel + téléphone)."""
+    return secrets.token_urlsafe(24)
+
+
+class OnlineStorefront(TimeStampedModel):
+    """Vitrine publique d'une branche : réglages et identification par un slug.
+
+    Une branche n'est visible du site client que si sa vitrine existe et est activée. Les
+    réglages sont volontairement limités aux informations utiles au client (retrait, livraison,
+    frais, numéro Mobile Money) ; aucun coût, stock exact ou donnée interne n'en sort.
+    """
+
+    branch = models.OneToOneField(
+        "branches.Branch", on_delete=models.CASCADE, related_name="online_storefront"
+    )
+    slug = models.SlugField(max_length=64, unique=True)
+    # Fermée par défaut : le gérant ouvre explicitement sa vitrine depuis les réglages.
+    is_enabled = models.BooleanField(default=False, db_index=True)
+    pickup_enabled = models.BooleanField(default=True)
+    delivery_enabled = models.BooleanField(default=True)
+    delivery_fee = models.DecimalField(max_digits=12, decimal_places=2, default=Decimal("0"))
+    mobile_money_number = models.CharField(max_length=32, blank=True)
+    instructions = models.CharField(max_length=255, blank=True)
+
+    class Meta:
+        verbose_name = "vitrine commandes en ligne"
+        verbose_name_plural = "vitrines commandes en ligne"
+        ordering = ["branch__name"]
+
+    def __str__(self):
+        return f"{self.branch.name} ({self.slug})"
+
+
+class OnlineOrder(TimeStampedModel):
+    """Commande passée depuis le site client, conservée côté serveur (source de vérité)."""
+
+    class Status(models.TextChoices):
+        NEW = "new", "Nouvelle"
+        CONFIRMED = "confirmed", "Confirmée"
+        READY = "ready", "Prête au comptoir"
+        IN_DELIVERY = "in_delivery", "En livraison"
+        COMPLETED = "completed", "Encaissée"
+        REJECTED = "rejected", "Refusée"
+
+    class Fulfillment(models.TextChoices):
+        PICKUP = "pickup", "Retrait au comptoir"
+        DELIVERY = "delivery", "Livraison"
+
+    class OnlinePaymentMethod(models.TextChoices):
+        MOBILE_MONEY = "mobile_money", "Mobile Money"
+        CASH_ON_HANDOVER = "cash_on_handover", "Paiement à la remise"
+
+    company = models.ForeignKey("companies.Company", on_delete=models.PROTECT, related_name="online_orders")
+    branch = models.ForeignKey("branches.Branch", on_delete=models.PROTECT, related_name="online_orders")
+    number = models.CharField(max_length=32, db_index=True)
+    tracking_token = models.CharField(max_length=64, unique=True, default=online_order_token, editable=False)
+    status = models.CharField(max_length=16, choices=Status.choices, default=Status.NEW, db_index=True)
+    customer_name = models.CharField(max_length=120)
+    phone = models.CharField(max_length=30)
+    fulfillment = models.CharField(max_length=12, choices=Fulfillment.choices, default=Fulfillment.PICKUP)
+    address = models.CharField(max_length=255, blank=True)
+    payment_method = models.CharField(
+        max_length=20, choices=OnlinePaymentMethod.choices, default=OnlinePaymentMethod.MOBILE_MONEY
+    )
+    payment_reference = models.CharField(max_length=128, blank=True)
+    notes = models.TextField(blank=True)
+    prescription_file = models.CharField(max_length=255, blank=True)
+    delivery_fee = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+    subtotal = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+    total = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+    currency = models.ForeignKey(
+        "core.Currency", null=True, blank=True, on_delete=models.SET_NULL, related_name="online_orders"
+    )
+    reject_reason = models.CharField(max_length=255, blank=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+    idempotency_key = models.CharField(max_length=64, null=True, blank=True)
+    version = models.PositiveIntegerField(default=1)
+
+    class Meta:
+        verbose_name = "commande en ligne"
+        verbose_name_plural = "commandes en ligne"
+        ordering = ["-created_at", "-id"]
+        indexes = [
+            models.Index(fields=["branch", "status", "updated_at"], name="online_order_branch_status_idx"),
+            models.Index(fields=["branch", "created_at"], name="online_order_branch_time_idx"),
+            models.Index(fields=["branch", "tracking_token"], name="online_order_tracking_idx"),
+        ]
+        constraints = [
+            models.UniqueConstraint(fields=["company", "branch", "number"], name="uniq_online_order_number"),
+            models.UniqueConstraint(
+                fields=["branch", "idempotency_key"],
+                condition=models.Q(idempotency_key__isnull=False),
+                name="uniq_online_order_idempotency",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.number} — {self.customer_name} ({self.get_status_display()})"
+
+    def event(self, label: str, *, actor=None, status: str | None = None):
+        return OnlineOrderEvent.objects.create(
+            order=self,
+            status=status or self.status,
+            label=label[:200],
+            actor=actor,
+        )
+
+
+class OnlineOrderLine(models.Model):
+    order = models.ForeignKey(OnlineOrder, on_delete=models.CASCADE, related_name="lines")
+    variant = models.ForeignKey(
+        "products.ProductVariant", on_delete=models.PROTECT, related_name="online_order_lines"
+    )
+    product_name = models.CharField(max_length=255)
+    variant_name = models.CharField(max_length=120, blank=True)
+    sku = models.CharField(max_length=64, blank=True)
+    unit_price = models.DecimalField(max_digits=14, decimal_places=2)
+    requested_quantity = models.DecimalField(max_digits=14, decimal_places=3)
+    confirmed_quantity = models.DecimalField(max_digits=14, decimal_places=3)
+    line_total = models.DecimalField(max_digits=14, decimal_places=2, default=Decimal("0"))
+
+    class Meta:
+        verbose_name = "ligne de commande en ligne"
+        verbose_name_plural = "lignes de commande en ligne"
+        ordering = ["id"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(requested_quantity__gt=0), name="online_order_line_qty_positive"
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.sku} × {self.confirmed_quantity}"
+
+
+class OnlineOrderEvent(models.Model):
+    order = models.ForeignKey(OnlineOrder, on_delete=models.CASCADE, related_name="events")
+    status = models.CharField(max_length=16, choices=OnlineOrder.Status.choices)
+    label = models.CharField(max_length=200)
+    actor = models.ForeignKey(
+        "accounts.User", null=True, blank=True, on_delete=models.SET_NULL, related_name="online_order_events"
+    )
+    created_at = models.DateTimeField(auto_now_add=True, db_index=True)
+
+    class Meta:
+        verbose_name = "événement commande en ligne"
+        verbose_name_plural = "événements commande en ligne"
+        ordering = ["created_at", "id"]
+
+    def __str__(self):
+        return f"{self.order.number} — {self.label}"

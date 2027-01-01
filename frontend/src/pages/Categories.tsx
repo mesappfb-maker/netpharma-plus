@@ -31,7 +31,8 @@ import { ApiError, apiFailure } from '../api/client'
 import { products } from '../api/resources'
 import type { Category } from '../api/types'
 import { useAsync, useMutation } from '../api/useAsync'
-import { money, moneyOf, plural, qtyOf } from '../lib/format'
+import { parseDecimalInput, plural, qtyOf } from '../lib/format'
+import { Money } from '../components/Money'
 import { unitLabel } from '../lib/units'
 
 type Draft = {
@@ -103,6 +104,9 @@ export default function Categories() {
   const { branch, can } = useApp()
   const mayRead = Boolean(branch) && can('product.view')
   const mayWrite = can('product.manage')
+  const canCost = can('product.cost')
+  const canQuantity = can('stock.quantity')
+  const showValue = canCost && canQuantity
 
   const [query, setQuery] = useState('')
   const [search, setSearch] = useState('')
@@ -187,18 +191,23 @@ export default function Categories() {
       key: 'stock',
       label: 'En stock',
       align: 'right',
-      cell: ({ category }) => qtyOf(category.stock_quantity),
+      cell: ({ category }) =>
+        category.stock_quantity === null ? <span className="text-slate-400">—</span> : qtyOf(category.stock_quantity),
     },
-    {
-      key: 'value',
-      label: 'Valeur d’achat',
-      align: 'right',
-      cell: ({ category }) => (
-        <span className={Number(category.stock_value ?? 0) > 0 ? 'font-semibold text-slate-700 dark:text-slate-200' : 'text-slate-400'}>
-          {moneyOf(category.stock_value)}
-        </span>
-      ),
-    },
+    ...(showValue
+      ? [
+          {
+            key: 'value',
+            label: 'Valeur d’achat',
+            align: 'right',
+            cell: ({ category }) => (
+              <span className={Number(category.stock_value ?? 0) > 0 ? 'font-semibold text-slate-700 dark:text-slate-200' : 'text-slate-400'}>
+                <Money value={category.stock_value} layout="inline" />
+              </span>
+            ),
+          } as Column<Node>,
+        ]
+      : []),
     { key: 'order', label: 'Ordre', align: 'right', cell: ({ category }) => String(category.sort_order) },
     {
       key: 'actions',
@@ -258,10 +267,12 @@ export default function Categories() {
           <p className="text-[11px] uppercase tracking-wide text-slate-400">Produits rangés</p>
           <p className="text-2xl font-bold">{totals.produits}</p>
         </Card>
-        <Card className="p-4">
-          <p className="text-[11px] uppercase tracking-wide text-slate-400">Valeur du stock catalogue</p>
-          <p className="text-2xl font-bold">{money(totals.valeur)}</p>
-        </Card>
+        {showValue && (
+          <Card className="p-4">
+            <p className="text-[11px] uppercase tracking-wide text-slate-400">Valeur du stock catalogue</p>
+            <p className="text-2xl font-bold"><Money value={totals.valeur} /></p>
+          </Card>
+        )}
       </div>
 
       <Card>
@@ -349,6 +360,19 @@ function CategoryModal({
       setLocalError('Couleur attendue en hexadécimal, par exemple #F97316.')
       return
     }
+    const sortRaw = draft.sort_order.trim()
+    const sortCanonical = parseDecimalInput(sortRaw === '' ? '0' : sortRaw, 0, true)
+    const sortOrder = sortCanonical === null ? Number.NaN : Number(sortCanonical)
+    if (
+      sortCanonical === null ||
+      !Number.isSafeInteger(sortOrder) ||
+      sortOrder < -2147483648 ||
+      sortOrder > 2147483647
+    ) {
+      setFieldErrors({ sort_order: 'Ordre invalide : saisissez un nombre entier (ex. 0, 10 ou -1).' })
+      setLocalError('')
+      return
+    }
     setLocalError('')
     setFieldErrors({})
     try {
@@ -359,7 +383,7 @@ function CategoryModal({
         parent: draft.parent === '' ? null : Number(draft.parent),
         icon: draft.icon.trim(),
         color,
-        sort_order: Number(draft.sort_order) || 0,
+        sort_order: sortOrder,
         allow_negative_stock: draft.allow_negative_stock,
       })
     } catch (cause) {
@@ -403,8 +427,16 @@ function CategoryModal({
               ))}
             </Select>
           </Field>
-          <Field label="Ordre d’affichage" hint="Les plus petits chiffres apparaissent d’abord.">
-            <Input value={draft.sort_order} onChange={(e) => setDraft({ ...draft, sort_order: e.target.value })} inputMode="numeric" />
+          <Field label="Ordre d’affichage" hint="Les plus petits chiffres apparaissent d’abord." error={fieldErrors.sort_order}>
+            <Input
+              value={draft.sort_order}
+              onChange={(e) => {
+                setDraft({ ...draft, sort_order: e.target.value })
+                clearFieldError('sort_order')
+              }}
+              inputMode="numeric"
+              placeholder="0"
+            />
           </Field>
         </div>
 

@@ -17,6 +17,7 @@ export type Company = {
   country: string
   tax_id: string
   logo: string
+  website: string
   invoice_initials: string
   tax_enabled: boolean
   base_currency: number | null
@@ -337,7 +338,8 @@ export type ProductVariant = {
   barcode: string
   attributes: Record<string, string>
   price: string
-  cost: string
+  /** Masqué (null) sans la permission product.cost. */
+  cost: string | null
   currency: string
   unit_weight: string
   is_default: boolean
@@ -373,14 +375,17 @@ export type Stock = {
   sku: string
   barcode: string
   price: string
-  cost: string
-  quantity: string
-  reserved: string
-  available: string
+  /** Masqué (null) sans la permission product.cost. */
+  cost: string | null
+  /** Masquées (null) sans la permission stock.quantity. */
+  quantity: string | null
+  reserved: string | null
+  available: string | null
   min_qty: string | null
   max_qty: string | null
   is_low: boolean
-  value: string
+  /** Masquée (null) sans product.cost ou stock.quantity. */
+  value: string | null
   last_movement_at: string | null
 }
 
@@ -397,8 +402,8 @@ export type StockMovement = {
   movement_type: string
   movement_type_label: string
   quantity: string | null
-  balance_after: string
-  unit_cost: string
+  balance_after: string | null
+  unit_cost: string | null
   reason: string
   reference_type: string
   reference_id: string
@@ -414,9 +419,11 @@ export type StockSnapshotLine = {
   variant_name: string
   quantity: string
   min_qty: string
-  unit_cost: string
+  /** Masqué (null) sans la permission product.cost. */
+  unit_cost: string | null
   unit_price: string
-  cost_value: string
+  /** Masquée (null) sans la permission product.cost. */
+  cost_value: string | null
   retail_value: string
 }
 
@@ -430,7 +437,8 @@ export type StockSnapshot = {
   note: string
   total_items: number
   total_units: string
-  cost_value: string
+  /** Masquée (null) sans la permission product.cost. */
+  cost_value: string | null
   retail_value: string
   lines: StockSnapshotLine[]
   created_by_name: string
@@ -574,6 +582,8 @@ export type ProformaDocument = {
   company_email?: string
   company_tax_id?: string
   company_logo?: string
+  company_website?: string
+  support_phone?: string
   branch: string
   branch_code?: string
   branch_address?: string
@@ -798,7 +808,8 @@ export type StockTransfer = {
   requested_by_name: string
   approved_by_name: string
   received_by_name: string
-  estimated_value: string
+  /** Masquée (null) sans la permission product.cost. */
+  estimated_value: string | null
   total_items: string
   lines: TransferLine[]
   created_at: string
@@ -826,19 +837,20 @@ export type Supplier = {
   image_url: string
   quantity: string
   received_quantity: string
-  unit_cost: string
+  /** Masqués (null) sans la permission product.cost. */
+  unit_cost: string | null
   discount_percent: string
   /** Date de péremption du lot, facultative. */
   expiry_date: string | null
   lot_code: string
   margin_type: 'percent' | 'amount'
-  margin_value: string
+  margin_value: string | null
   /** Prix de vente forcé par le gérant ; vide = prix calculé depuis la marge. */
   sale_price: string | null
-  unit_landed_cost: string
-  line_total: string
+  unit_landed_cost: string | null
+  line_total: string | null
   suggested_sale_price: string | null
-  expected_benefit: string
+  expected_benefit: string | null
 }
 
 export type GoodsReceiptBrief = {
@@ -872,12 +884,16 @@ export type PurchaseOrder = {
   created_by_name?: string
   created_by_role_slugs?: string[]
   notes: string
-  subtotal: string
-  tax_total: string
-  total: string
+  /** Masqués (null) sans la permission product.cost. */
+  subtotal: string | null
+  tax_total: string | null
+  total: string | null
   /** Ce qui a réellement été payé (remise déduite) et le gain prévisionnel. */
-  cost_total: string
-  benefit_total: string
+  cost_total: string | null
+  benefit_total: string | null
+  /** Frais d'approche saisis à l'entrée, enregistrés comme dépenses de la branche. */
+  transport_cost?: string | null
+  handling_cost?: string | null
   lines: PurchaseEntryLine[]
   receipts: GoodsReceiptBrief[]
 }
@@ -916,19 +932,23 @@ export type DashboardSummary = {
     out_of_stock: number
     sales_today: string
     sales_count_today: number
+    units_sold_today: string
     cash_today: string
     expenses_today: string
     open_sessions: number
     debtors: number
   }
   sales: {
+    scope: 'all' | 'own' | 'none'
     series: { date: string; label: string; total: string; count: number }[]
     payment_mix: { method: string; label: string; amount: string; count: number }[]
     top_products: { sku: string; name: string; units: string; revenue: string }[]
+    today_products: { sku: string; name: string; units: string; revenue: string }[]
+    by_cashier: { cashier: number | null; name: string; tickets: number; total: string }[]
     branch_performance: { branch: number; name: string; total: string; count: number }[]
   }
   alerts: {
-    low_stock: { variant: number; sku: string; product: string; branch: number; branch_name: string; quantity: string; threshold: string }[]
+    low_stock: { variant: number; sku: string; product: string; branch: number; branch_name: string; quantity: string | null; threshold: string | null }[]
     out_of_stock: { variant: number; sku: string; product: string; branch: number; branch_name: string }[]
     expiring_lots: {
       lot: number
@@ -940,11 +960,11 @@ export type DashboardSummary = {
       branch_name: string
       expiry_date: string
       days_left: number
-      quantity: string
+      quantity: string | null
     }[]
   }
   recent_activity: { id: string; action: string; label: string; user: string; model: string; created_at: string }[]
-  recent_movements: { id: number; sku: string; product: string; quantity: string; type: string; created_at: string }[]
+  recent_movements: { id: number; sku: string; product: string; quantity: string | null; type: string; created_at: string }[]
 }
 
 /** Miroir de ticket_payload() côté serveur (backend/sales/receipts.py) — facture complète. */
@@ -960,6 +980,8 @@ export type InvoicePayload = {
   company_email?: string
   company_tax_id?: string
   company_logo?: string
+  company_website?: string
+  support_phone?: string
   branch: string
   branch_code?: string
   branch_address?: string
@@ -1111,6 +1133,17 @@ export type ReportStockAlert = {
 
 export type ReportEvolution = { actuel: string; precedent: string; evolution: string | null }
 
+export type ReportStockNegative = {
+  variant: number
+  branche_id: number
+  sku: string
+  nom: string
+  variante: string
+  branche: string
+  quantite: string
+  valeur_cout: string
+}
+
 export type MonthlyReport = {
   perimetre: { branches: number[]; fuseau: string; noms: string[] }
   periode: { debut: string; fin: string; jours: number }
@@ -1153,6 +1186,9 @@ export type MonthlyReport = {
     references_finales: number
     ecarts_inventaire: string
     pertes_constatees: string
+    negatifs?: ReportStockNegative[]
+    negatifs_nombre?: number
+    negatifs_valeur?: string
     par_nature: { nature: string; code: string; quantite: string; valeur: string }[]
     stocks_actuels: {
       rupture: ReportStockAlert[]
@@ -1168,6 +1204,8 @@ export type MonthlyReport = {
   }
   resultat: {
     chiffre_affaires: string
+    ventes_brutes?: string
+    retours_deduits?: string
     stock_initial: string
     achats: string
     autres_entrees: string
@@ -1200,6 +1238,53 @@ export type MonthlyReport = {
     benefice_net: ReportEvolution
     stock_final: ReportEvolution
   }
+  analyse: string[]
+}
+
+/**
+ * Miroir de `backend/reports/services.py::rapport_journalier()` — le tableau du gérant pour une
+ * journée (stock d'ouverture, ventes de la caisse, stock de clôture, bénéfice, caissiers).
+ * Montants en chaînes à 2 décimales, quantités à 3 décimales ; `analyse` est réécrite côté écran
+ * avec `<Money>` pour suivre la devise d'affichage.
+ */
+export type DailyReport = {
+  perimetre: { branches: number[]; fuseau: string; noms: string[] }
+  devise_reference: { code: string; symbol: string; nom: string } | null
+  periode: { debut: string; fin: string; jours: number }
+  genere_le: string
+  stock: {
+    valeur_ouverture: string
+    valeur_cloture: string
+    valeur_vente_ouverture: string
+    valeur_vente_cloture: string
+    marge_potentielle_ouverture: string
+    marge_potentielle_cloture: string
+    unites_ouverture: string
+    unites_cloture: string
+    references_ouverture: number
+    references_cloture: number
+    achats: string
+    autres_entrees: string
+    entrees: string
+    negatifs?: ReportStockNegative[]
+    negatifs_nombre?: number
+    negatifs_valeur?: string
+  }
+  ventes: {
+    total: string
+    transactions: number
+    encaisse: string
+    credit_accorde: string
+    remises: string
+    taxe: string
+    cout_direct: string
+    par_caissier: { nom: string; tickets: number; total: string; cout: string; benefice: string; marge: string }[]
+    par_produit: { sku: string; nom: string; unites: string; total: string; cout: string; benefice: string; marge: string }[]
+    tickets: { numero: string; heure: string; caissier: string; total: string; cout: string; benefice: string }[]
+    retours: { montant: string; nombre: number }
+  }
+  depenses: { total: string; nombre: number }
+  resultat: MonthlyReport['resultat']
   analyse: string[]
 }
 
@@ -1322,9 +1407,10 @@ export type RequisitionItem = {
   stock_value: number
   coverage_days: number | null
   suggested: number
-  unit_cost: string
+  /** Masqués (null) sans la permission product.cost. */
+  unit_cost: string | null
   price: string
-  estimated_cost: string
+  estimated_cost: string | null
   last_sale_at: string | null
   last_supplier: RequisitionLastSupplier | null
   requested: string
@@ -1353,7 +1439,7 @@ export type Requisition = {
   timezone: string
   perimetre: { branch_id: number; branch_name: string; branch_code: string }
   items: RequisitionItem[]
-  totals: { items: number; to_order: number; suggested_units: string; estimated_cost: string }
+  totals: { items: number; to_order: number; suggested_units: string; estimated_cost: string | null }
 }
 
 export type PurchaseOrderDocumentLine = {
@@ -1362,9 +1448,9 @@ export type PurchaseOrderDocumentLine = {
   sku: string
   quantity: string
   received_quantity: string
-  unit_cost: string
+  unit_cost: string | null
   discount_percent: string
-  line_total: string
+  line_total: string | null
 }
 
 export type PurchaseOrderDocument = {
@@ -1398,9 +1484,9 @@ export type PurchaseOrderDocument = {
   payment_terms?: string
   prepared_by: string
   lines: PurchaseOrderDocumentLine[]
-  subtotal: string
-  tax_total: string
-  total: string
+  subtotal: string | null
+  tax_total: string | null
+  total: string | null
   notes: string
   supplier_invoice_number: string
 }
@@ -1552,6 +1638,205 @@ export type NotificationInput = {
   is_active?: boolean
 }
 
+export type PublicStorefrontCurrency = {
+  code: string
+  symbol: string
+  name: string
+  decimal_places: number
+}
+
+export type PublicStorefront = {
+  slug: string
+  public_path: string
+  is_enabled: boolean
+  pickup_enabled: boolean
+  delivery_enabled: boolean
+  delivery_fee: string
+  mobile_money_number: string
+  instructions: string
+  branch: { id: number; name: string; code: string; city: string; phone: string }
+  company: { name: string; logo_url: string | null }
+  currency: PublicStorefrontCurrency
+  currency_symbol: string
+}
+
+export type PublicStorefrontProduct = {
+  id: number
+  product_id: number
+  name: string
+  variant_name: string
+  sku: string
+  category_id: number | null
+  category_name: string
+  unit: string
+  price: string
+  image: string | null
+  track_stock: boolean
+  is_weighted: boolean
+  max_quantity: number | null
+}
+
+export type PublicStorefrontCatalog = {
+  count: number
+  currency: PublicStorefrontCurrency
+  categories: { id: number; name: string }[]
+  results: PublicStorefrontProduct[]
+}
+
+export type PublicOrderLine = {
+  id: number
+  variant: number
+  product_name: string
+  variant_name: string
+  sku: string
+  unit_price: string
+  requested_quantity: string
+  confirmed_quantity: string
+  quantity: string
+  line_total: string
+}
+
+export type PublicOrderEvent = {
+  status: string
+  status_label: string
+  label: string
+  created_at: string
+}
+
+export type PublicOrder = {
+  number: string
+  status: string
+  status_label: string
+  fulfillment: 'pickup' | 'delivery'
+  fulfillment_label: string
+  payment_method: 'mobile_money' | 'cash_on_handover'
+  payment_method_label: string
+  customer_name: string
+  delivery_fee: string
+  subtotal: string
+  total: string
+  currency: PublicStorefrontCurrency
+  reject_reason: string
+  lines: PublicOrderLine[]
+  events: PublicOrderEvent[]
+  created_at: string
+  updated_at: string
+  tracking_token?: string
+  tracking_url?: string
+}
+
+export type StaffOnlineOrderLine = PublicOrderLine & {
+  unit: string
+  is_weighted: boolean
+  track_stock: boolean
+  stock_quantity: string | null
+  stock_state: 'untracked' | 'in' | 'out'
+}
+
+export type StaffOnlineOrderEvent = PublicOrderEvent & {
+  actor_id: number | null
+  actor_name: string
+}
+
+export type StaffOnlineOrder = {
+  id: number
+  number: string
+  branch: number
+  branch_name: string
+  status: PublicOrder['status']
+  status_label: string
+  customer_name: string
+  phone: string
+  fulfillment: PublicOrder['fulfillment']
+  fulfillment_label: string
+  address: string
+  payment_method: PublicOrder['payment_method']
+  payment_method_label: string
+  payment_reference: string
+  notes: string
+  has_prescription: boolean
+  prescription_url: string | null
+  delivery_fee: string
+  subtotal: string
+  total: string
+  currency: PublicStorefrontCurrency
+  reject_reason: string
+  version: number
+  completed_at: string | null
+  created_at: string
+  updated_at: string
+  lines: StaffOnlineOrderLine[]
+  events: StaffOnlineOrderEvent[]
+}
+
+export type OnlineOrdersResponse = {
+  server_time: string
+  orders: StaffOnlineOrder[]
+  storefront: PublicStorefront | null
+  new_count: number
+}
+
+export type StorefrontSettingsInput = {
+  is_enabled?: boolean
+  pickup_enabled?: boolean
+  delivery_enabled?: boolean
+  delivery_fee?: string
+  mobile_money_number?: string
+  instructions?: string
+}
+
+/** Demandes reçues du vrai site Bella (SITE OFFICINE) via /api/liaison/demandes. */
+export type SiteRequestStatus = 'nouvelle' | 'repondue' | 'traitee'
+
+export type SiteRequestItem = {
+  product_id: string
+  product_slug: string
+  product_name: string
+  quantity: number
+  requires_prescription: boolean
+  free: boolean
+}
+
+export type SiteRequest = {
+  id: string
+  pickup_no: string
+  created_at: string
+  updated_at: string
+  name: string
+  phone: string
+  note: string
+  status: SiteRequestStatus
+  status_label: string
+  reply: string
+  replied_at: string
+  requires_prescription: boolean
+  has_prescription_photo: boolean
+  items: SiteRequestItem[]
+}
+
+export type SiteLiaisonConfig = {
+  configured: boolean
+  enabled: boolean
+  site_url: string
+  key_hint: string
+  last_revision: string
+  last_sync_at: string | null
+  last_error: string
+}
+
+export type SiteLiaisonSettingsInput = {
+  site_url: string
+  liaison_key?: string
+}
+
+export type SiteRequestsResponse = {
+  configured: boolean
+  revision: string
+  demandes: SiteRequest[]
+  config: SiteLiaisonConfig
+  branch: { id: number; code: string; name: string }
+}
+
 export type EcommerceState = {
   enabled: boolean
   url: string
@@ -1563,6 +1848,8 @@ export type EcommerceState = {
   events: EcommerceEvent[]
   signature_header: string
   signature_format: string
+  /** Présent uniquement après l'action explicite « reveal » confirmée par mot de passe. */
+  secret?: string
   message?: string
   requeued?: number
   flush?: { attempted: number; delivered: number; failed: number; pending: number }

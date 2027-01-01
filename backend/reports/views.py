@@ -25,9 +25,11 @@ class _RapportMensuel(APIView):
     """Périmètre et période contrôlés une fois, pour l'écran comme pour les fichiers."""
 
     permission_classes = [IsAuthenticated, IsActiveUser, RolePermission]
-    # Le rapport mensuel porte le chiffre d'affaires, les marges et les charges : `report.view` seul
-    # (magasinier, lecteur) ne suffit pas, il faut la permission financière.
+    # Le rapport mensuel et le rapport journalier portent le chiffre d'affaires, les coûts, les
+    # marges et les charges : `report.view` seul (magasinier, lecteur) ne suffit pas, et un profil
+    # financier sans `product.cost` ne doit pas lire coût/marge par ce détour.
     required_permissions = {"GET": pc.REPORT_FINANCIAL}
+    required_permissions_all = {"GET": (pc.REPORT_FINANCIAL, pc.PRODUCT_COST)}
 
     def _rapport(self, request):
         allowed = get_allowed_branch_ids(request.user)
@@ -85,6 +87,46 @@ class MonthlyReportView(_RapportMensuel):
     def get(self, request):
         rapport, _ = self._rapport(request)
         return Response(rapport)
+
+
+class DailyReportView(_RapportMensuel):
+    """Le tableau du gérant pour une journée : stock, ventes de la caisse, reste, bénéfice, caissiers."""
+
+    def get(self, request):
+        allowed = get_allowed_branch_ids(request.user)
+        if not allowed:
+            raise PermissionDenied("Aucun point de vente ne vous est rattaché.")
+        branch_ids = self._perimetre(request, allowed)
+        debut, fin = self._periode(request, branch_ids)
+        rapport = services.rapport_journalier(branch_ids, debut, fin)
+        etablissements = list(
+            Branch.objects.filter(id__in=branch_ids).select_related("company").order_by("name")
+        )
+        rapport["perimetre"]["noms"] = [etablissement.name for etablissement in etablissements]
+        return Response(rapport)
+
+    def _periode(self, request, branch_ids):
+        params = request.query_params
+        date_unique = (params.get("date") or "").strip()
+        debut_brut = (params.get("debut") or date_unique).strip()
+        fin_brute = (params.get("fin") or date_unique).strip()
+        if not debut_brut and not fin_brute:
+            aujourdhui = services.aujourdhui(branch_ids)
+            return aujourdhui, aujourdhui
+        if not debut_brut:
+            debut_brut = fin_brute
+        if not fin_brute:
+            fin_brute = debut_brut
+        try:
+            debut = date.fromisoformat(debut_brut)
+            fin = date.fromisoformat(fin_brute)
+        except ValueError:
+            raise InvalidPeriod("La date doit s'écrire AAAA-MM-JJ.")
+        if fin < debut:
+            raise InvalidPeriod("Le dernier jour vient avant le premier.")
+        if (fin - debut).days + 1 > 370:
+            raise InvalidPeriod("Une période ne peut pas dépasser un an.")
+        return debut, fin
 
 
 class MonthlyReportPdfView(FichierBinaireMixin, _RapportMensuel):

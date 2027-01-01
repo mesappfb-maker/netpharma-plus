@@ -67,8 +67,16 @@ def api_exception_handler(exc, context):
     elif isinstance(exc, IntegrityError):
         code, message, http = "conflict", "Ces données entrent en conflit avec un enregistrement existant.", 409
     elif isinstance(exc, ValidationError):
+        details = _flatten(exc.detail)
+        request = context.get("request")
+        logger.warning(
+            "Validation refusée %s %s : %s",
+            getattr(request, "method", "?"),
+            getattr(request, "path", "?"),
+            details,
+        )
         response = Response(
-            {"error": {"code": "validation_error", "message": "Données invalides.", "details": _flatten(exc.detail)}},
+            {"error": {"code": "validation_error", "message": "Données invalides.", "details": details}},
             status=status.HTTP_422_UNPROCESSABLE_ENTITY,
         )
         return response
@@ -76,6 +84,14 @@ def api_exception_handler(exc, context):
         code = getattr(exc, "default_code", "api_error")
         message = str(exc.detail) if not isinstance(exc.detail, dict) else "Requête invalide."
         http = exc.status_code
+        if http in (400, 403, 409):
+            request = context.get("request")
+            logger.warning(
+                "Refus API %s %s : %s",
+                getattr(request, "method", "?"),
+                getattr(request, "path", "?"),
+                message,
+            )
     else:
         logger.exception("Unhandled error", exc_info=exc)
         code, message, http = "server_error", "Erreur interne de l'application.", status.HTTP_500_INTERNAL_SERVER_ERROR

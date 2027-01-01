@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import {
   Badge,
@@ -27,8 +27,9 @@ import { cash } from '../api/resources'
 import { session } from '../api/session'
 import type { CashMovement, CashRegister, CashReport, CashSession, Expense } from '../api/types'
 import { useAsync, useMutation } from '../api/useAsync'
-import { dateTimeLabel, money, moneyOf, num, plural } from '../lib/format'
-import { mediaUrl } from '../lib/media'
+import { dateTimeLabel, num, parseDecimalInput, plural } from '../lib/format'
+import { Money } from '../components/Money'
+import { useDisplayCurrency } from '../lib/displayCurrency'
 
 type PendingAction = {
   title: string
@@ -65,8 +66,6 @@ const PAYMENT_LABELS: Record<string, string> = {
   card: 'Carte',
 }
 
-const decimal = (value: string) => num(value).toFixed(2)
-
 const MOVEMENT_COLUMNS: Column<CashMovement>[] = [
   {
     key: 'kind',
@@ -98,7 +97,7 @@ const MOVEMENT_COLUMNS: Column<CashMovement>[] = [
       ) : (
         <span className={cx('font-bold', num(m.amount) < 0 ? 'text-rose-600' : 'text-emerald-600')}>
           {num(m.amount) > 0 ? '+' : ''}
-          {moneyOf(m.amount)}
+          <Money value={m.amount} layout="inline" />
         </span>
       ),
   },
@@ -110,7 +109,7 @@ const MOVEMENT_COLUMNS: Column<CashMovement>[] = [
       m.balance_after === null ? (
         <span className="text-xs text-slate-400">—</span>
       ) : (
-        <span className="font-semibold text-slate-800 dark:text-slate-100">{moneyOf(m.balance_after)}</span>
+        <span className="font-semibold text-slate-800 dark:text-slate-100"><Money value={m.balance_after} layout="inline" /></span>
       ),
   },
 ]
@@ -134,7 +133,7 @@ const REGISTER_COLUMNS: Column<CashRegister>[] = [
     label: 'Fond d’ouverture',
     align: 'right',
     cell: (r) => (
-      <span className="font-semibold tabular-nums text-slate-800 dark:text-slate-100">{moneyOf(r.opening_float)}</span>
+      <span className="font-semibold tabular-nums text-slate-800 dark:text-slate-100"><Money value={r.opening_float} layout="inline" /></span>
     ),
   },
   { key: 'status', label: 'État', align: 'center', cell: (r) => <Badge tone={r.status === 'active' ? 'blue' : 'slate'}>{r.status}</Badge> },
@@ -165,22 +164,17 @@ const EXPENSE_COLUMNS: Column<Expense>[] = [
     align: 'center',
     cell: (e) => <Badge tone={e.session === null ? 'slate' : 'amber'}>{PAYMENT_LABELS[e.payment_method] ?? e.payment_method}</Badge>,
   },
-  { key: 'amount', label: 'Montant', align: 'right', cell: (e) => <span className="font-bold text-rose-600">−{moneyOf(e.amount)}</span> },
+  { key: 'amount', label: 'Montant', align: 'right', cell: (e) => <span className="font-bold text-rose-600">−<Money value={e.amount} layout="inline" /></span> },
   {
     key: 'receipt',
     label: 'Justificatif',
     align: 'center',
     cell: (e) =>
       e.receipt_url ? (
-        <a
-          href={mediaUrl(e.receipt_url)}
-          target="_blank"
-          rel="noopener noreferrer"
-          onClick={(ev) => ev.stopPropagation()}
-          className="font-semibold text-teal-700 hover:underline dark:text-teal-300"
-        >
-          Voir
-        </a>
+        <ReceiptLink
+          url={e.receipt_url}
+          className="font-semibold text-teal-700 hover:underline disabled:opacity-60 dark:text-teal-300"
+        />
       ) : (
         <span className="text-slate-400">—</span>
       ),
@@ -204,6 +198,79 @@ function receiptFileLabel(url: string, fallbackName: string): string {
 
 function isImageReceipt(url: string, fileName: string): boolean {
   return /\.(png|jpe?g)$/i.test(fileName) || /\.(png|jpe?g)(?:\?|#|$)/i.test(url)
+}
+
+async function openReceiptUrl(url: string): Promise<void> {
+  const tab = window.open('', '_blank')
+  if (tab) tab.opener = null
+  try {
+    const blob = await cash.receiptBlob(url)
+    const objectUrl = URL.createObjectURL(blob)
+    if (tab) {
+      tab.location.href = objectUrl
+    } else {
+      const link = document.createElement('a')
+      link.href = objectUrl
+      link.target = '_blank'
+      link.rel = 'noopener noreferrer'
+      link.click()
+    }
+    window.setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000)
+  } catch (err) {
+    tab?.close()
+    throw err
+  }
+}
+
+function ReceiptLink({ url, className }: { url: string; className: string }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  return (
+    <button
+      type="button"
+      disabled={busy}
+      title={error || 'Ouvrir le justificatif'}
+      onClick={(event) => {
+        event.stopPropagation()
+        setBusy(true)
+        setError('')
+        void openReceiptUrl(url)
+          .catch((failure) => setError(apiFailure(failure)))
+          .finally(() => setBusy(false))
+      }}
+      className={className}
+    >
+      {busy ? 'Ouverture…' : error ? 'Indisponible' : 'Voir'}
+    </button>
+  )
+}
+
+function ReceiptImage({ url, alt, className }: { url: string; alt: string; className: string }) {
+  const [src, setSrc] = useState('')
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    let active = true
+    let objectUrl = ''
+    setSrc('')
+    setFailed(false)
+    void cash
+      .receiptBlob(url)
+      .then((blob) => {
+        if (!active) return
+        objectUrl = URL.createObjectURL(blob)
+        setSrc(objectUrl)
+      })
+      .catch(() => {
+        if (active) setFailed(true)
+      })
+    return () => {
+      active = false
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [url])
+  if (failed) return <span className="text-[11px] text-slate-500">Aperçu indisponible</span>
+  if (!src) return <span className="text-[11px] text-slate-500">Chargement…</span>
+  return <img src={src} alt={alt} className={className} />
 }
 
 const SESSION_COLUMNS: Column<CashSession>[] = [
@@ -233,14 +300,14 @@ const SESSION_COLUMNS: Column<CashSession>[] = [
       s.expected_fund === null ? (
         <span className="text-xs text-slate-400">—</span>
       ) : (
-        <span className="font-semibold">{moneyOf(s.expected_fund)}</span>
+        <span className="font-semibold"><Money value={s.expected_fund} layout="inline" /></span>
       ),
   },
   {
     key: 'physical',
     label: 'Compté',
     align: 'right',
-    cell: (s) => <span className="text-xs text-slate-500">{s.physical_fund === null ? '—' : moneyOf(s.physical_fund)}</span>,
+    cell: (s) => <span className="text-xs text-slate-500">{s.physical_fund === null ? '—' : <Money value={s.physical_fund} layout="inline" />}</span>,
   },
   {
     key: 'difference',
@@ -250,13 +317,14 @@ const SESSION_COLUMNS: Column<CashSession>[] = [
       s.difference === null ? (
         <span className="text-xs text-slate-400">{s.status === 'open' ? 'en cours' : '—'}</span>
       ) : (
-        <Badge tone={num(s.difference) === 0 ? 'green' : num(s.difference) < 0 ? 'red' : 'amber'}>{moneyOf(s.difference)}</Badge>
+        <Badge tone={num(s.difference) === 0 ? 'green' : num(s.difference) < 0 ? 'red' : 'amber'}><Money value={s.difference} layout="inline" /></Badge>
       ),
   },
 ]
 
 export default function Cash({ focus }: { focus?: 'expense' }) {
   const { branch, can, net, pendingSync, user } = useApp()
+  const { mainText } = useDisplayCurrency()
   const [version, setVersion] = useState(0)
   const [target, setTarget] = useState<'open' | 'entry' | 'exit' | 'expense' | 'close' | null>(null)
   const [reportId, setReportId] = useState<number | null>(null)
@@ -344,7 +412,9 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
   const sessionRows = sessions.data ?? []
   const reportSession = mayOversee ? (report.data?.session ?? open) : open
   const expectedFund = num(reportSession?.expected_fund)
-  const counted = num(physical)
+  const parsedPhysical = parseDecimalInput(physical, 2)
+  const physicalInvalid = physical.trim() !== '' && parsedPhysical === null
+  const counted = parsedPhysical === null ? Number.NaN : Number(parsedPhysical)
   const gapPreview = counted - expectedFund
 
   const categories = Array.from(new Set(expenseRows.map((e) => e.category).filter(Boolean)))
@@ -375,7 +445,7 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
       name: draft.name.trim(),
       code: draft.code.trim().toUpperCase(),
       device_label: draft.device.trim(),
-      opening_float: draft.float.trim() === '' ? '0.00' : decimal(draft.float),
+      opening_float: draft.float.trim() === '' ? '0.00' : draft.float,
     }
     try {
       return draft.id === null
@@ -439,19 +509,21 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focus, mayExpense, branch?.id])
 
-  const fund = num(openingFund)
+  const parsedOpeningFund = parseDecimalInput(openingFund, 2)
+  const openingFundInvalid = openingFund.trim() !== '' && parsedOpeningFund === null
+  const fund = parsedOpeningFund === null ? Number.NaN : Number(parsedOpeningFund)
   const pickedRegister = registerRows.find((r) => String(r.id) === registerId) ?? null
   /** Fond du tiroir, tel que le gérant l'a réglé : c'est le montant du caissier, sans saisie. */
   const registerFloat = num(pickedRegister?.opening_float ?? '0')
   const fundForOpening = mayManage ? fund : registerFloat
   const openInvalid =
-    pickedRegister === null || pickedRegister.is_open || !(fundForOpening >= 0) || (mayManage && openingFund.trim() === '')
+    pickedRegister === null || pickedRegister.is_open || !(fundForOpening >= 0) || (mayManage && parsedOpeningFund === null)
 
   function submitOpen() {
     if (branch === null || openInvalid || pickedRegister === null) return
     ask({
       title: 'Ouvrir la séance de caisse',
-      message: `${pickedRegister.name} (${pickedRegister.code}) démarre avec un fond de ${money(fundForOpening)}.${
+      message: `${pickedRegister.name} (${pickedRegister.code}) démarre avec un fond de ${mainText(fundForOpening)}.${
         mayManage ? ' Ce montant devient le fond attendu de la séance. Confirmer ?' : ' C’est le fond réglé sur ce tiroir par le gérant. Confirmer ?'
       }`,
       confirmLabel: 'Ouvrir',
@@ -459,14 +531,16 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
       start: () =>
         openMut.run({
           register: pickedRegister.id,
-          ...(mayManage ? { opening_fund: decimal(openingFund) } : {}),
+          ...(mayManage ? { opening_fund: parsedOpeningFund ?? '0.00' } : {}),
         }),
       done: () => setTarget(null),
     })
   }
 
-  const moveAmount = num(move.amount)
-  const moveInvalid = !(moveAmount > 0) || move.reason.trim() === ''
+  const parsedMoveAmount = parseDecimalInput(move.amount, 2)
+  const moveAmountInvalid = move.amount.trim() !== '' && parsedMoveAmount === null
+  const moveAmount = parsedMoveAmount === null ? Number.NaN : Number(parsedMoveAmount)
+  const moveInvalid = parsedMoveAmount === null || !(moveAmount > 0) || move.reason.trim() === ''
 
   function submitMove() {
     if (open === null || (target !== 'entry' && target !== 'exit') || moveInvalid) return
@@ -474,19 +548,22 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
     ask({
       title: isExit ? 'Sortie de caisse' : 'Entrée de caisse',
       message: isExit
-        ? `Une sortie de ${money(moveAmount)} (« ${move.reason.trim()} ») sera débitée de ${open.register_name}, dont le fond attendu est ${moneyOf(open.expected_fund)}. Le fond ne peut pas passer sous zéro. Confirmer ?`
-        : `Une entrée de ${money(moveAmount)} (« ${move.reason.trim()} ») sera créditée sur ${open.register_name}. Confirmer ?`,
+        ? `Une sortie de ${mainText(moveAmount)} (« ${move.reason.trim()} ») sera débitée de ${open.register_name}, dont le fond attendu est ${mainText(open.expected_fund)}. Le fond ne peut pas passer sous zéro. Confirmer ?`
+        : `Une entrée de ${mainText(moveAmount)} (« ${move.reason.trim()} ») sera créditée sur ${open.register_name}. Confirmer ?`,
       confirmLabel: 'Journaliser',
       danger: isExit,
       start: () =>
-        (isExit ? exitMut : entryMut).run({ id: open.id, amount: decimal(move.amount), reason: move.reason.trim() }),
+        (isExit ? exitMut : entryMut).run({ id: open.id, amount: parsedMoveAmount ?? '0.00', reason: move.reason.trim() }),
       done: () => setTarget(null),
     })
   }
 
-  const expenseAmount = num(expense.amount)
+  const parsedExpenseAmount = parseDecimalInput(expense.amount, 2)
+  const expenseAmountInvalid = expense.amount.trim() !== '' && parsedExpenseAmount === null
+  const expenseAmount = parsedExpenseAmount === null ? Number.NaN : Number(parsedExpenseAmount)
   const expenseInvalid =
     expense.label.trim() === '' ||
+    parsedExpenseAmount === null ||
     !(expenseAmount > 0) ||
     expense.reason.trim() === '' ||
     (expense.method === 'cash' && open === null)
@@ -535,7 +612,7 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
     if (branch === null || expenseInvalid || importingReceipt) return
     ask({
       title: 'Enregistrer la dépense',
-      message: `« ${expense.label.trim()} » de ${money(expenseAmount)} payée par ${
+      message: `« ${expense.label.trim()} » de ${mainText(expenseAmount)} payée par ${
         PAYMENT_LABELS[expense.method] ?? expense.method
       }. Les dépenses payées en espèces sortent du tiroir de la séance ouverte. Confirmer ?`,
       confirmLabel: 'Débiter',
@@ -545,7 +622,7 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
           branch: branchId,
           label: expense.label.trim(),
           category: expense.category.trim(),
-          amount: decimal(expense.amount),
+          amount: parsedExpenseAmount ?? '0.00',
           reason: expense.reason.trim(),
           payment_method: expense.method,
           ...(expense.receipt.trim() ? { receipt_url: expense.receipt.trim() } : {}),
@@ -557,22 +634,23 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
     })
   }
 
-  const closeInvalid = physical.trim() === '' || counted < 0 || (!blind && gapPreview !== 0 && closingReason.trim() === '')
+  const closeInvalid =
+    parsedPhysical === null || (!blind && gapPreview !== 0 && closingReason.trim() === '')
 
   function submitClose() {
     if (open === null || closeInvalid) return
     ask({
       title: 'Clôturer la séance',
       message: blind
-        ? `Comptage de ${money(counted)} pour ${open.register_name}. Le fond attendu et l’écart sont vérifiés par le gérant : la clôture est définitive. Confirmer ?`
-        : `Comptage de ${money(counted)} pour un fond attendu de ${money(expectedFund)} (écart ${money(gapPreview)}). ` +
+        ? `Comptage de ${mainText(counted)} pour ${open.register_name}. Le fond attendu et l’écart sont vérifiés par le gérant : la clôture est définitive. Confirmer ?`
+        : `Comptage de ${mainText(counted)} pour un fond attendu de ${mainText(expectedFund)} (écart ${mainText(gapPreview)}). ` +
           'La clôture est définitive. L’écart est enregistré au nom de la séance et visible par le gérant. Confirmer ?',
       confirmLabel: 'Clôturer',
       danger: blind ? false : gapPreview !== 0,
       start: () =>
         closeMut.run({
           id: open.id,
-          physical_fund: decimal(physical),
+          physical_fund: parsedPhysical ?? '0.00',
           ...(closingReason.trim() ? { reason: closingReason.trim() } : {}),
         }),
       done: () => {
@@ -609,27 +687,29 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
     })
   }
 
+  const parsedRegisterFloat = registerDraft === null ? null : parseDecimalInput(registerDraft.float, 2)
+  const registerFloatInvalid =
+    registerDraft !== null && registerDraft.float.trim() !== '' && parsedRegisterFloat === null
   const registerInvalid =
     registerDraft === null ||
     registerDraft.name.trim() === '' ||
     registerDraft.code.trim() === '' ||
-    registerDraft.float.trim() === '' ||
-    num(registerDraft.float) < 0
+    parsedRegisterFloat === null
 
   function submitRegister() {
     const draft = registerDraft
-    if (draft === null || registerInvalid) return
+    if (draft === null || registerInvalid || parsedRegisterFloat === null) return
     const creating = draft.id === null
     ask({
       title: creating ? 'Ajouter un tiroir de caisse' : `Régler « ${draft.name.trim()} »`,
       message: creating
         ? `« ${draft.name.trim()} » (${draft.code.trim().toUpperCase()}) sera ajouté à ${branch?.name}. Le fond remis chaque matin sera de ${
-            money(num(draft.float))
+            mainText(Number(parsedRegisterFloat))
           } : un caissier qui ouvre sa journée démarre avec ce montant, sans pouvoir le changer. Confirmer ?`
-        : `Le fond remis chaque matin dans ce tiroir passe à ${money(num(draft.float))}. Les séances déjà ouvertes ne changent pas. Confirmer ?`,
+        : `Le fond remis chaque matin dans ce tiroir passe à ${mainText(Number(parsedRegisterFloat))}. Les séances déjà ouvertes ne changent pas. Confirmer ?`,
       confirmLabel: creating ? 'Créer le tiroir' : 'Enregistrer',
       danger: false,
-      start: () => regMut.run({ ...draft, name: draft.name.trim(), code: draft.code.trim().toUpperCase() }),
+      start: () => regMut.run({ ...draft, float: parsedRegisterFloat, name: draft.name.trim(), code: draft.code.trim().toUpperCase() }),
       done: () => setRegisterDraft(null),
     })
   }
@@ -798,7 +878,7 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
                 <>
                   Aucun fond en cours : la séance précédente a été clôturée avec un fond attendu de{' '}
                   <span className="font-bold text-slate-800 dark:text-slate-100">
-                    {moneyOf(sessionRows[0].expected_fund)}
+                    <Money value={sessionRows[0].expected_fund} layout="inline" />
                   </span>
                   .
                 </>
@@ -806,7 +886,7 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
             </div>
           ) : blind ? (
             <div className="grid gap-3 px-5 py-4 sm:grid-cols-2">
-              <Kpi label="Fond initial" value={moneyOf(open.opening_fund)} tone="slate" />
+              <Kpi label="Fond initial" value={<Money value={open.opening_fund} />} tone="slate" />
               <div className="rounded-2xl border border-dashed border-slate-300 px-4 py-3 text-xs text-slate-500 dark:border-white/10">
                 Clôture à l’aveugle : le fond attendu, les ventes espèces de la séance et l’écart sont calculés et
                 contrôlés par le gérant. Comptez votre tiroir et saisissez le total à la clôture.
@@ -814,10 +894,10 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
             </div>
           ) : (
             <div className="grid gap-3 px-5 py-4 sm:grid-cols-4">
-              <Kpi label="Fond initial" value={moneyOf(open.opening_fund)} tone="slate" />
-              <Kpi label="Ventes espèces" value={moneyOf(open.cash_sales)} tone="green" />
-              <Kpi label="Dépenses" value={moneyOf(open.expenses_total)} tone="rose" />
-              <Kpi label="Fond attendu" value={moneyOf(open.expected_fund)} tone="brand" />
+              <Kpi label="Fond initial" value={<Money value={open.opening_fund} />} tone="slate" />
+              <Kpi label="Ventes espèces" value={<Money value={open.cash_sales} />} tone="green" />
+              <Kpi label="Dépenses" value={<Money value={open.expenses_total} />} tone="rose" />
+              <Kpi label="Fond attendu" value={<Money value={open.expected_fund} />} tone="brand" />
             </div>
           )}
         </Card>
@@ -1034,8 +1114,8 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
             <Field
               label="Fond initial"
               required
-              error={openingFund.trim() !== '' && !(fund >= 0) ? 'Le fond ne peut pas être négatif.' : undefined}
-              hint={`Ce tiroir est réglé à ${money(registerFloat)} : le caissier qui ouvre sa journée reprend ce montant sans pouvoir le changer.`}
+              error={openingFundInvalid ? 'Montant invalide (format Excel : 50000 ou 50,000.00).' : undefined}
+              hint={`Ce tiroir est réglé à ${mainText(registerFloat)} : le caissier qui ouvre sa journée reprend ce montant sans pouvoir le changer.`}
             >
               <Input value={openingFund} onChange={(e) => setOpeningFund(e.target.value)} inputMode="decimal" placeholder="Ex. 50000" />
             </Field>
@@ -1048,7 +1128,7 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
                   : 'Le gérant n’a pas réglé ce tiroir : la caisse s’ouvre à zéro, et vous encaisserez quand même.'
               }
             >
-              <Input value={money(registerFloat)} readOnly />
+              <Input value={mainText(registerFloat)} readOnly />
             </Field>
           )}
           {freeRegisters.length === 0 && (
@@ -1111,9 +1191,7 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
             <Field
               label="Fond remis chaque matin"
               required
-              error={
-                registerDraft.float.trim() !== '' && num(registerDraft.float) < 0 ? 'Le fond ne peut pas être négatif.' : undefined
-              }
+              error={registerFloatInvalid ? 'Montant invalide (format Excel : 20000 ou 20,000.00).' : undefined}
               hint="À 0, la caisse s’ouvre quand même : le caissier encaisse et le fond attendu part des premières ventes."
             >
               <Input
@@ -1150,18 +1228,28 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
         }
       >
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Montant" required error={move.amount !== '' && !(moveAmount > 0) ? 'Le montant doit être positif.' : undefined}>
+          <Field
+            label="Montant"
+            required
+            error={
+              moveAmountInvalid
+                ? 'Montant invalide (format Excel : 5000 ou 5,000.00).'
+                : move.amount !== '' && !(moveAmount > 0)
+                  ? 'Le montant doit être positif.'
+                  : undefined
+            }
+          >
             <Input value={move.amount} onChange={(e) => setMove({ ...move, amount: e.target.value })} inputMode="decimal" placeholder="Ex. 5000" />
           </Field>
           <Field label="Fond attendu" hint="Ce que vous avez actuellement en caisse ; ce montant n’est pas modifiable.">
-            <Input value={moneyOf(open?.expected_fund ?? '0')} readOnly />
+            <Input value={mainText(open?.expected_fund ?? '0')} readOnly />
           </Field>
           <div className="sm:col-span-2">
             <Field
               label="Motif"
               required
               error={move.reason.trim() === '' && move.amount !== '' ? 'Un mouvement de caisse exige un motif.' : undefined}
-              hint={target === 'exit' ? `Aucune sortie ne peut faire passer le fond sous zéro (${moneyOf(open?.expected_fund ?? '0')} disponible).` : 'Journalisé dans l’audit.'}
+              hint={target === 'exit' ? `Aucune sortie ne peut faire passer le fond sous zéro (${mainText(open?.expected_fund ?? '0')} disponible).` : 'Journalisé dans l’audit.'}
             >
               <Input value={move.reason} onChange={(e) => setMove({ ...move, reason: e.target.value })} placeholder="Ex. appoint monnaie du gérant" />
             </Field>
@@ -1206,7 +1294,15 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
           <Field label="Catégorie" error={fieldErrors.category} hint="Catégorie libre ; celles déjà utilisées sont proposées.">
             <Input value={expense.category} onChange={(e) => setExpense({ ...expense, category: e.target.value })} placeholder="Ex. transport" />
           </Field>
-          <Field label="Montant" required error={fieldErrors.amount}>
+          <Field
+            label="Montant"
+            required
+            error={
+              expenseAmountInvalid
+                ? 'Montant invalide (format Excel : 6500 ou 6,500.00).'
+                : fieldErrors.amount || (expense.amount !== '' && !(expenseAmount > 0) ? 'Le montant doit être positif.' : undefined)
+            }
+          >
             <Input value={expense.amount} onChange={(e) => setExpense({ ...expense, amount: e.target.value })} inputMode="decimal" placeholder="Ex. 6500" />
           </Field>
           <Field label="Mode de paiement" required error={fieldErrors.payment_method} hint="En espèces, la dépense débite la séance ouverte.">
@@ -1275,14 +1371,10 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
                   >
                     {receiptFileLabel(expense.receipt, receiptFileName)}
                   </span>
-                  <a
-                    href={mediaUrl(expense.receipt.trim())}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="font-semibold text-teal-700 hover:underline dark:text-teal-300"
-                  >
-                    Voir
-                  </a>
+                  <ReceiptLink
+                    url={expense.receipt.trim()}
+                    className="font-semibold text-teal-700 hover:underline disabled:opacity-60 dark:text-teal-300"
+                  />
                   <button
                     type="button"
                     onClick={() => {
@@ -1298,8 +1390,8 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
                   </button>
                 </div>
                 {isImageReceipt(expense.receipt.trim(), receiptFileName) && (
-                  <img
-                    src={mediaUrl(expense.receipt.trim())}
+                  <ReceiptImage
+                    url={expense.receipt.trim()}
                     alt="Aperçu du justificatif"
                     className="h-16 w-auto border border-stone-200 bg-white object-contain p-0.5"
                   />
@@ -1369,7 +1461,7 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
             <Field
               label="Total compté (physique)"
               required
-              error={physical !== '' && counted < 0 ? 'Le comptage ne peut pas être négatif.' : undefined}
+              error={physicalInvalid ? 'Montant invalide (format Excel : 128500 ou 128,500.00).' : undefined}
             >
               <Input value={physical} onChange={(e) => setPhysical(e.target.value)} inputMode="decimal" className="text-xl font-bold" placeholder="Ex. 128500" />
             </Field>
@@ -1387,13 +1479,17 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="rounded-2xl bg-slate-50 p-4 dark:bg-white/5">
                 <p className="text-[11px] uppercase tracking-wide text-slate-400">Fond attendu</p>
-                <p className="mt-1 text-xl font-extrabold text-slate-900 dark:text-white">{moneyOf(reportSession?.expected_fund)}</p>
+                <p className="mt-1 text-xl font-extrabold text-slate-900 dark:text-white"><Money value={reportSession?.expected_fund} /></p>
                 <p className="text-[11px] text-slate-500">
-                  {plural(reportSession?.movements_count ?? 0, 'mouvement')} · ventes espèces {moneyOf(reportSession?.cash_sales ?? '0')} ·
-                  dépenses {moneyOf(reportSession?.expenses_total ?? '0')}
+                  {plural(reportSession?.movements_count ?? 0, 'mouvement')} · ventes espèces <Money value={reportSession?.cash_sales ?? '0'} layout="inline" /> ·
+                  dépenses <Money value={reportSession?.expenses_total ?? '0'} layout="inline" />
                 </p>
               </div>
-              <Field label="Total compté (physique)" required error={physical !== '' && counted < 0 ? 'Le comptage ne peut pas être négatif.' : undefined}>
+              <Field
+                label="Total compté (physique)"
+                required
+                error={physicalInvalid ? 'Montant invalide (format Excel : 128500 ou 128,500.00).' : undefined}
+              >
                 <Input value={physical} onChange={(e) => setPhysical(e.target.value)} inputMode="decimal" className="text-xl font-bold" placeholder="Ex. 128500" />
               </Field>
             </div>
@@ -1401,7 +1497,7 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
             <div
               className={cx(
                 'rounded-2xl px-4 py-3 text-sm font-bold',
-                physical.trim() === ''
+                physical.trim() === '' || physicalInvalid
                   ? 'bg-slate-100 text-slate-500 dark:bg-white/5'
                   : gapPreview === 0
                     ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300'
@@ -1412,7 +1508,14 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
             >
               {physical.trim() === ''
                 ? 'Saisissez le comptage pour calculer l’écart.'
-                : `Écart constaté : ${gapPreview > 0 ? '+' : ''}${money(gapPreview)} — l’écart officiel est enregistré à la clôture.`}
+                : physicalInvalid
+                  ? 'Montant invalide : utilisez le format Excel (128,500.00).'
+                  : (
+                      <>
+                        Écart constaté : {gapPreview > 0 ? '+' : ''}
+                        <Money value={gapPreview} layout="inline" /> — l’écart officiel est enregistré à la clôture.
+                      </>
+                    )}
             </div>
 
             <Field
@@ -1429,7 +1532,7 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
                 {report.data.totals.map((row) => (
                   <div key={row.kind} className="rounded-xl border border-slate-200 px-3 py-2 text-xs dark:border-white/10">
                     <p className="text-slate-500">{KIND_LABELS[row.kind] ?? row.kind}</p>
-                    <p className="font-bold text-slate-800 dark:text-slate-100">{moneyOf(row.total)}</p>
+                    <p className="font-bold text-slate-800 dark:text-slate-100"><Money value={row.total} layout="inline" /></p>
                   </div>
                 ))}
               </div>
@@ -1454,16 +1557,16 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
                 {reportSession.closed_at ? ` → ${dateTimeLabel(reportSession.closed_at)}` : ' · séance ouverte'}
               </p>
               <hr className="my-3 border-dashed border-slate-300" />
-              {[
-                ['Fond initial', moneyOf(reportSession.opening_fund)],
-                ['Ventes espèces', moneyOf(reportSession.cash_sales)],
-                ['Dépenses', moneyOf(reportSession.expenses_total)],
+              {([
+                ['Fond initial', <Money value={reportSession.opening_fund} layout="inline" />],
+                ['Ventes espèces', <Money value={reportSession.cash_sales} layout="inline" />],
+                ['Dépenses', <Money value={reportSession.expenses_total} layout="inline" />],
                 ['Mouvements', String(reportSession.movements_count)],
-                ['Fond attendu', moneyOf(reportSession.expected_fund)],
-                ['Total compté', reportSession.physical_fund === null ? '—' : moneyOf(reportSession.physical_fund)],
-                ['Écart enregistré', reportSession.difference === null ? '—' : moneyOf(reportSession.difference)],
+                ['Fond attendu', <Money value={reportSession.expected_fund} layout="inline" />],
+                ['Total compté', reportSession.physical_fund === null ? '—' : <Money value={reportSession.physical_fund} layout="inline" />],
+                ['Écart enregistré', reportSession.difference === null ? '—' : <Money value={reportSession.difference} layout="inline" />],
                 ['Motif de clôture', reportSession.closing_reason || '—'],
-              ].map(([label, value]) => (
+              ] as [string, ReactNode][]).map(([label, value]) => (
                 <div key={label} className="flex justify-between py-0.5 text-xs">
                   <span className="text-slate-500">{label}</span>
                   <span className="font-semibold text-slate-800">{value}</span>
@@ -1476,7 +1579,7 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
                   {report.data.totals.map((row) => (
                     <div key={row.kind} className="flex justify-between py-0.5 text-xs">
                       <span className="text-slate-500">{KIND_LABELS[row.kind] ?? row.kind}</span>
-                      <span className="font-semibold text-slate-800">{moneyOf(row.total)}</span>
+                      <span className="font-semibold text-slate-800"><Money value={row.total} layout="inline" /></span>
                     </div>
                   ))}
                 </>
@@ -1488,7 +1591,7 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
                   {report.data.expenses.map((e) => (
                     <div key={e.id} className="flex justify-between py-0.5 text-xs">
                       <span className="text-slate-500">{e.label}</span>
-                      <span className="font-semibold text-rose-600">−{moneyOf(e.amount)}</span>
+                      <span className="font-semibold text-rose-600">−<Money value={e.amount} layout="inline" /></span>
                     </div>
                   ))}
                 </>
@@ -1521,7 +1624,7 @@ export default function Cash({ focus }: { focus?: 'expense' }) {
   )
 }
 
-function Kpi({ label, value, tone }: { label: string; value: string; tone: 'slate' | 'green' | 'rose' | 'brand' }) {
+function Kpi({ label, value, tone }: { label: string; value: ReactNode; tone: 'slate' | 'green' | 'rose' | 'brand' }) {
   const tones = {
     slate: 'text-slate-700 dark:text-slate-200',
     green: 'text-emerald-600',

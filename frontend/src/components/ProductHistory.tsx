@@ -4,7 +4,8 @@ import type { Column } from './ui'
 import { products } from '../api/resources'
 import { useAsync } from '../api/useAsync'
 import type { ProductHistoryLot, ProductHistoryMovement } from '../api/types'
-import { dateTimeLabel, moneyOf, monthYearLabel, qtyOf } from '../lib/format'
+import { dateTimeLabel, monthYearLabel, qtyOf } from '../lib/format'
+import { useDisplayCurrency } from '../lib/displayCurrency'
 
 const PAGE_SIZE = 25
 
@@ -50,6 +51,7 @@ function natureTone(movement: ProductHistoryMovement): 'blue' | 'amber' | 'viole
 }
 
 export function ProductHistoryView({ productId }: { productId: number }) {
+  const { mainText } = useDisplayCurrency()
   const [variant, setVariant] = useState('')
   const [nature, setNature] = useState('')
   const [lot, setLot] = useState('')
@@ -190,7 +192,7 @@ export function ProductHistoryView({ productId }: { productId: number }) {
         <Stat
           label="Stock actuel"
           value={summary.stock_quantity === null ? '—' : qtyOf(summary.stock_quantity)}
-          caption={summary.stock_value === null ? 'Valeur masquée' : `Valeur au coût : ${moneyOf(summary.stock_value)}`}
+          caption={summary.stock_value === null ? 'Valeur masquée' : `Valeur au coût : ${mainText(summary.stock_value)}`}
         />
         <Stat
           label="Total vendu"

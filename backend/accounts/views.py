@@ -22,7 +22,7 @@ from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenRefreshView
 
-from accounts.models import LoginLog, Role, User, generate_temporary_password
+from accounts.models import DEFAULT_ROLE_PERMISSIONS, LoginLog, Role, User, generate_temporary_password
 from branches.models import Branch
 from accounts.serializers import (
     BranchBriefSerializer,
@@ -45,6 +45,7 @@ from core import permission_codes as pc
 from core.branch_scope import get_allowed_branch_ids, get_allowed_company_ids
 from core.exceptions import BusinessRuleViolation, InsufficientPermissions
 from core.mixins import AuditedModelMixin
+from core.net_guard import is_loopback_host
 from core.pagination import DefaultPagination
 from core.permissions import IsActiveUser, IsSuperAdmin, RolePermission, ScopedDataAccess
 
@@ -98,6 +99,14 @@ class RefreshView(TokenRefreshView):
             )
 
 
+_PROXY_HEADERS = ("HTTP_X_FORWARDED_FOR", "HTTP_X_REAL_IP", "HTTP_FORWARDED", "HTTP_X_FORWARDED_HOST")
+
+
+def _is_proxied_remote(request) -> bool:
+    """Derrière Tailscale Serve ou un reverse proxy, le PIN ne doit pas servir d'entrée distante."""
+    return any(request.META.get(header) for header in _PROXY_HEADERS)
+
+
 @throttle_scope("pin")
 class PinLoginView(APIView):
     """Fast cashier login at the register with a numeric PIN."""
@@ -105,6 +114,11 @@ class PinLoginView(APIView):
     permission_classes = [AllowAny]
 
     def post(self, request):
+        if _is_proxied_remote(request):
+            return Response(
+                {"detail": "La connexion par code PIN est réservée au poste de caisse local ; utilisez le mot de passe à distance."},
+                status=403,
+            )
         serializer = PinLoginSerializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
         tokens = serializer.issue_tokens()
@@ -129,6 +143,10 @@ class PinOperatorView(APIView):
     permission_classes = [AllowAny]
 
     def get(self, request):
+        if _is_proxied_remote(request):
+            return Response(
+                {"results": [], "detail": "La liste des opérateurs PIN est réservée au poste de caisse local."}
+            )
         queryset = (
             User.objects.filter(is_active=True)
             .exclude(pin_hash="")
@@ -296,17 +314,27 @@ class ResetPasswordView(APIView):
 
 @throttle_scope("pin")
 class PinResetPasswordView(APIView):
-    """Le propriétaire a oublié son mot de passe : il le refait avec son code PIN de caisse."""
+    """Le propriétaire a oublié son mot de passe : il le refait avec son code PIN de caisse.
+
+    Le PIN est un secret court : cette remise à zéro n'est acceptée que depuis le poste local,
+    jamais à travers Tailscale/relais distant.
+    """
 
     permission_classes = [AllowAny]
 
     def post(self, request):
+        if _is_proxied_remote(request) or not is_loopback_host(request.META.get("REMOTE_ADDR", "")):
+            return Response(
+                {"detail": "La réinitialisation par code PIN est réservée au poste local."},
+                status=403,
+            )
         serializer = PinPasswordResetSerializer(data=request.data, context={"request": request})
         serializer.is_valid(raise_exception=True)
         serializer.save()
         return Response({"status": "password_changed"})
 
 
+@throttle_scope("sensitive")
 class ChangePasswordView(APIView):
     permission_classes = [IsAuthenticated, IsActiveUser]
 
@@ -318,6 +346,7 @@ class ChangePasswordView(APIView):
         return Response({"status": "password_changed"})
 
 
+@throttle_scope("sensitive")
 class ConfirmPasswordView(APIView):
     """Confirme le mot de passe du compte avant de déverrouiller un réglage sensible."""
 
@@ -652,6 +681,7 @@ class UserViewSet(AuditedModelMixin, viewsets.ModelViewSet):
         return Response(UserSerializer(user, context={"request": request}).data)
 
 
+@throttle_scope("sensitive")
 class RoleViewSet(viewsets.ModelViewSet):
     """Rôles : le queryset borne déjà lecture et écriture aux entreprises autorisées."""
 
@@ -671,18 +701,73 @@ class RoleViewSet(viewsets.ModelViewSet):
     pagination_class = DefaultPagination
     audit_model_label = "Role"
 
+    @staticmethod
+    def _actor_is_owner_or_manager(user):
+        if user.is_super_admin:
+            return True
+        return user.role_assignments.filter(
+            role__slug="manager", role__is_system=True, role__is_active=True
+        ).exists()
+
     def get_queryset(self):
         qs = super().get_queryset()
         user = self.request.user
         if user.is_super_admin:
             return qs
         company_ids = get_allowed_company_ids(user)
-        # Les rôles globaux restent lisibles pour l'écran des rôles, mais seul un
-        # super-administrateur peut les modifier ou les archiver. Un gestionnaire ne peut agir
-        # que sur les rôles personnalisés de ses propres entreprises.
-        if self.action in {"update", "partial_update", "destroy"}:
+        # Les rôles globaux restent lisibles pour l'écran des rôles. Le propriétaire et le gérant
+        # (rôle système manager) peuvent ajuster les rôles système globaux, après mot de passe.
+        # Un autre gestionnaire de rôles ne peut agir que sur les rôles personnalisés de ses
+        # propres entreprises.
+        if self.action in {"update", "partial_update", "destroy", "restore_default"}:
+            if self.action != "destroy" and self._actor_is_owner_or_manager(user):
+                return qs.filter(Q(company_id__in=company_ids) | Q(company__isnull=True, is_system=True))
             return qs.filter(company_id__in=company_ids, is_system=False)
         return qs.filter(Q(company_id__in=company_ids) | Q(company__isnull=True))
+
+    def _require_owner_password(self, request):
+        password = request.data.get("password") if isinstance(request.data, Mapping) else None
+        if not isinstance(password, str) or not password or not request.user.check_password(password):
+            raise InsufficientPermissions(
+                "Mot de passe du propriétaire (ou du gérant connecté) incorrect ou manquant : modification refusée."
+            )
+
+    def update(self, request, *args, **kwargs):
+        self.get_object()
+        self._require_owner_password(request)
+        return super().update(request, *args, **kwargs)
+
+    def partial_update(self, request, *args, **kwargs):
+        self.get_object()
+        self._require_owner_password(request)
+        return super().partial_update(request, *args, **kwargs)
+
+    @action(detail=True, methods=["post"], url_path="restore-default")
+    def restore_default(self, request, pk=None):
+        """Remet un rôle système dans sa configuration livrée (droits, nom et description)."""
+        self._require_owner_password(request)
+        role = self.get_object()
+        if not role.is_system or role.slug not in DEFAULT_ROLE_PERMISSIONS:
+            raise BusinessRuleViolation("Seuls les rôles système peuvent être restaurés par défaut.")
+        if role.slug == "super_admin":
+            raise InsufficientPermissions("Le rôle super-administrateur garde tous les droits.")
+        before = self._role_audit_data(role)
+        role.name = role.slug.replace("_", " ").title()
+        role.description = "Rôle système NetPharma+"
+        role.permissions = sorted(set(DEFAULT_ROLE_PERMISSIONS[role.slug]))
+        role.save()
+        after = self._role_audit_data(role)
+        diff = {key: {"before": before[key], "after": after[key]} for key in after if before[key] != after[key]}
+        record_audit(
+            action="role_changed",
+            request=request,
+            company=role.company,
+            model_name="Role",
+            object_id=role.pk,
+            reason=f"Restauration par défaut du rôle {role.name}",
+            changes=diff,
+        )
+        return Response(RoleSerializer(role, context={"request": request}).data)
 
     @staticmethod
     def _role_audit_data(role):

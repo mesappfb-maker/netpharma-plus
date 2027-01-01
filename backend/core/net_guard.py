@@ -22,6 +22,8 @@ import urllib.parse
 import urllib.request
 
 LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+# GitHub Releases redirige chaque téléchargement vers une URL signée d'environ 1 000 caractères.
+MAX_URL_LENGTH = 4096
 
 
 class UnsafeUrl(ValueError):
@@ -43,7 +45,7 @@ def validate_outbound_url(value: str, *, label: str = "L'adresse", allow_loopbac
     clean = str(value or "").strip()
     if not clean:
         raise UnsafeUrl(f"{label} est vide.")
-    if len(clean) > 500:
+    if len(clean) > MAX_URL_LENGTH:
         raise UnsafeUrl(f"{label} est trop longue.")
     if any(ch in clean for ch in ("\r", "\n", "\t", " ")):
         raise UnsafeUrl(f"{label} contient un caractère interdit.")

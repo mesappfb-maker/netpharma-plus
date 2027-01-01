@@ -202,6 +202,9 @@ def build_requisition(branch, params, *, can_quantity: bool = True, can_cost: bo
         unit_cost = variant.cost if variant.cost is not None else Decimal("0")
         estimated = Decimal(suggested) * unit_cost
         last_supplier = suppliers.get(variant_id)
+        if last_supplier is not None and not can_cost:
+            # Le dernier prix d'achat est une donnée de coût : il ne sort pas sans `product.cost`.
+            last_supplier = {key: value for key, value in last_supplier.items() if key != "unit_cost"}
 
         if supplier_filter:
             if supplier_filter == "none":

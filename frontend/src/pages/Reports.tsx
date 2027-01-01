@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import type { ReactNode } from 'react'
 import { Badge, Button, Card, Empty, ErrorState, Icon, Input, Modal, Select, Skeleton, Stat, cx, icons } from '../components/ui'
 import { BarChart, Donut, ProgressRow } from '../components/Charts'
 import { useApp } from '../components/AppShell'
@@ -6,7 +7,9 @@ import { ApiError } from '../api/client'
 import { platform, sales, stock } from '../api/resources'
 import { useAsync } from '../api/useAsync'
 import type { Sale, SaleStatus } from '../api/types'
-import { dateTimeLabel, money, moneyOf, num, plural, qtyOf } from '../lib/format'
+import { dateTimeLabel, num, plural, qtyOf } from '../lib/format'
+import { Money } from '../components/Money'
+import { useDisplayCurrency } from '../lib/displayCurrency'
 
 const PIE = ['#0f5f57', '#2a8f83', '#7fb8ae', '#c9a15d', '#8a5a44', '#6b7a76']
 
@@ -30,7 +33,19 @@ function isoDay(offsetDays: number) {
 
 export default function Reports() {
   const { branch, user, can } = useApp()
+  const { mainText } = useDisplayCurrency()
   const allowed = can('report.view')
+  // `report.view` ouvre l'écran ; chaque bloc reste soumis à sa propre permission :
+  // - `report.financial` pour les KPIs, graphiques, performance et meilleures ventes ;
+  // - `product.cost` pour la colonne coût et la valorisation ;
+  // - `stock.quantity` + `stock.view` pour interroger /inventory/stocks/valuation/ ;
+  // - `sale.view` pour la liste des ventes (le serveur la refuse sans).
+  const canFinancial = can('report.financial')
+  const canCost = can('product.cost')
+  const canQuantity = can('stock.quantity')
+  const canStockView = can('stock.view')
+  const canSaleView = can('sale.view')
+  const showValuation = allowed && canCost && canQuantity && canStockView
   const [period, setPeriod] = useState('7')
   const [dateFrom, setDateFrom] = useState(isoDay(6))
   const [dateTo, setDateTo] = useState(isoDay(0))
@@ -55,11 +70,11 @@ export default function Reports() {
         date_from: from || undefined,
         date_to: to || undefined,
       }),
-    [from, to, branchFilter, status, search, allowed],
-    allowed,
+    [from, to, branchFilter, status, search, allowed, canSaleView],
+    allowed && canSaleView,
   )
-  const valuation = useAsync(() => stock.valuation(), [], allowed)
-  const detail = useAsync(() => sales.get(selected ?? 0), [selected], selected !== null)
+  const valuation = useAsync(() => stock.valuation(branch?.id), [branch?.id], showValuation)
+  const detail = useAsync(() => sales.get(selected ?? 0), [selected], selected !== null && canSaleView)
 
   const k = summary.data?.kpis
   const analytics = summary.data?.sales
@@ -172,7 +187,14 @@ export default function Reports() {
       </Card>
 
       {/* KPIs du jour servis par /dashboard/summary/ */}
-      {summary.error && !summary.data ? (
+      {!canFinancial ? (
+        <Card title="Synthèse du jour">
+          <Empty
+            title="Indicateurs financiers masqués"
+            hint="La permission « Voir le chiffre d'affaires global, les marges et les rapports financiers » est requise pour afficher le chiffre d'affaires, les encaissements, les dépenses et les créances."
+          />
+        </Card>
+      ) : summary.error && !summary.data ? (
         <Card>
           <ErrorState message={summary.error} onRetry={summary.refetch} />
         </Card>
@@ -182,72 +204,77 @@ export default function Reports() {
         </Card>
       ) : (
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6">
-          <Stat label="CA du jour" value={moneyOf(k!.sales_today)} tone="blue" icon={<Icon path={icons.cash} className="h-5 w-5" />} />
+          <Stat label="CA du jour" value={<Money value={k!.sales_today} />} tone="blue" icon={<Icon path={icons.cash} className="h-5 w-5" />} />
           <Stat
             label="Tickets du jour"
             value={`${k!.sales_count_today}`}
             tone="violet"
             icon={<Icon path={icons.pos} className="h-5 w-5" />}
           />
-          <Stat label="Espèces encaissées" value={moneyOf(k!.cash_today)} tone="green" icon={<Icon path={icons.check} className="h-5 w-5" />} />
-          <Stat label="Dépenses du jour" value={moneyOf(k!.expenses_today)} tone="amber" icon={<Icon path={icons.minus} className="h-5 w-5" />} />
+          <Stat label="Espèces encaissées" value={<Money value={k!.cash_today} />} tone="green" icon={<Icon path={icons.check} className="h-5 w-5" />} />
+          <Stat label="Dépenses du jour" value={<Money value={k!.expenses_today} />} tone="amber" icon={<Icon path={icons.minus} className="h-5 w-5" />} />
           <Stat label="Créances clients" value={plural(k!.debtors, 'client')} tone="rose" icon={<Icon path={icons.users} className="h-5 w-5" />} />
           <Stat label="Caisses ouvertes" value={`${k!.open_sessions}`} tone="blue" icon={<Icon path={icons.clock} className="h-5 w-5" />} />
         </div>
       )}
 
-      <div className="grid gap-4 xl:grid-cols-3">
-        <Card title="Ventes par jour" subtitle="7 derniers jours" className="xl:col-span-2" action={<Badge tone="blue">7 j</Badge>}>
-          <div className="px-4 pb-2 pt-4">
-            {seriesTotal > 0 ? (
-              <BarChart data={series} height={180} formatter={(v) => money(v)} />
-            ) : (
-              <Empty title="Aucune vente sur 7 jours" hint="Les encaissements apparaissent dès la première vente." />
-            )}
-          </div>
-          <div className="border-t border-slate-100 px-5 py-3 text-xs text-slate-500 dark:border-white/5">
-            Cumul 7 jours : <span className="font-semibold text-slate-700 dark:text-slate-200">{moneyOf(seriesTotal)}</span> · panier moyen{' '}
-            <span className="font-semibold text-slate-700 dark:text-slate-200">{money(Math.round(seriesTotal / (seriesTickets || 1)))}</span>
-          </div>
-        </Card>
+      {canFinancial && (
+        <>
+          <div className="grid gap-4 xl:grid-cols-3">
+            <Card title="Ventes par jour" subtitle="7 derniers jours" className="xl:col-span-2" action={<Badge tone="blue">7 j</Badge>}>
+              <div className="px-4 pb-2 pt-4">
+                {seriesTotal > 0 ? (
+                  <BarChart data={series} height={180} formatter={(v) => mainText(v)} />
+                ) : (
+                  <Empty title="Aucune vente sur 7 jours" hint="Les encaissements apparaissent dès la première vente." />
+                )}
+              </div>
+              <div className="border-t border-slate-100 px-5 py-3 text-xs text-slate-500 dark:border-white/5">
+                Cumul 7 jours : <span className="font-semibold text-slate-700 dark:text-slate-200"><Money value={seriesTotal} layout="inline" /></span> · panier moyen{' '}
+                <span className="font-semibold text-slate-700 dark:text-slate-200"><Money value={Math.round(seriesTotal / (seriesTickets || 1))} layout="inline" /></span>
+              </div>
+            </Card>
 
-        <Card title="Répartition des paiements" subtitle="Encaissements des 7 derniers jours">
-          <div className="p-5">
-            {mixTotal > 0 ? (
-              <Donut
-                data={(analytics?.payment_mix ?? []).map((p, i) => ({
-                  label: p.label,
-                  value: Math.round((num(p.amount) / mixTotal) * 100),
-                  color: PIE[i % PIE.length],
-                }))}
-                center="Encaissements"
-              />
-            ) : (
-              <Empty title="Aucun paiement" hint="Ce graphique se remplit dès la première vente." />
-            )}
+            <Card title="Répartition des paiements" subtitle="Encaissements des 7 derniers jours">
+              <div className="p-5">
+                {mixTotal > 0 ? (
+                  <Donut
+                    data={(analytics?.payment_mix ?? []).map((p, i) => ({
+                      label: p.label,
+                      value: Math.round((num(p.amount) / mixTotal) * 100),
+                      color: PIE[i % PIE.length],
+                    }))}
+                    center="Encaissements"
+                  />
+                ) : (
+                  <Empty title="Aucun paiement" hint="Ce graphique se remplit dès la première vente." />
+                )}
+              </div>
+            </Card>
           </div>
-        </Card>
-      </div>
 
-      <Card title="Performance par branche" subtitle="30 derniers jours, toutes branches">
-        <div className="px-5 py-3">
-          {(analytics?.branch_performance ?? []).length ? (
-            analytics!.branch_performance.map((b) => (
-              <ProgressRow
-                key={b.branch}
-                label={b.name}
-                sub={`${moneyOf(b.total)} · ${plural(b.count, 'vente')}`}
-                value={num(b.total)}
-                max={perfMax}
-                tone={b.branch === branch?.id ? 'brand' : 'emerald'}
-              />
-            ))
-          ) : (
-            <Empty title="Aucune vente sur 30 jours" hint="Les branches apparaissent dès qu'elles encaissent." />
-          )}
-        </div>
-      </Card>
+          <Card title="Performance par branche" subtitle="30 derniers jours, toutes branches">
+            <div className="px-5 py-3">
+              {(analytics?.branch_performance ?? []).length ? (
+                analytics!.branch_performance.map((b) => (
+                  <ProgressRow
+                    key={b.branch}
+                    label={b.name}
+                    sub={<><Money value={b.total} layout="inline" /> · {plural(b.count, 'vente')}</>}
+                    value={num(b.total)}
+                    max={perfMax}
+                    tone={b.branch === branch?.id ? 'brand' : 'emerald'}
+                  />
+                ))
+              ) : (
+                <Empty title="Aucune vente sur 30 jours" hint="Les branches apparaissent dès qu'elles encaissent." />
+              )}
+            </div>
+          </Card>
+        </>
+      )}
 
+      {canSaleView && (
       <Card
         title="Ventes détaillées"
         subtitle={`${saleRows.length} ticket${saleRows.length > 1 ? 's' : ''} sur la période filtrée · clic sur une ligne pour le détail`}
@@ -351,10 +378,10 @@ export default function Reports() {
                       <td className="border-l border-slate-100 px-2 py-1 dark:border-white/5">{r.branch_name}</td>
                       <td className="border-l border-slate-100 px-2 py-1 dark:border-white/5">{r.cashier_name || '—'}</td>
                       <td className="whitespace-nowrap border-l border-slate-100 px-2 py-1 text-right font-mono font-semibold text-slate-900 dark:border-white/5 dark:text-slate-50">
-                        {moneyOf(r.grand_total)}
+                        <Money value={r.grand_total} />
                       </td>
                       <td className="whitespace-nowrap border-l border-slate-100 px-2 py-1 text-right font-mono text-slate-600 dark:border-white/5 dark:text-slate-300">
-                        {moneyOf(r.paid_total)}
+                        <Money value={r.paid_total} />
                       </td>
                       <td className="border-l border-slate-100 px-2 py-1 dark:border-white/5">
                         <Badge tone={statusTone(r.status)}>{r.status_label}</Badge>
@@ -367,31 +394,37 @@ export default function Reports() {
           )}
         </div>
       </Card>
+      )}
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        <Card title="Stock valorisé" subtitle="Valeur du stock au coût moyen d’achat">
-          {valuation.error && !valuation.data ? (
-            <ErrorState message={valuation.error} onRetry={valuation.refetch} />
-          ) : valuation.loading ? (
-            <Skeleton rows={3} />
-          ) : valuation.data ? (
-            <div className="space-y-3 p-5">
-              {[
-                ['Valeur au coût', moneyOf(valuation.data.cost_value, 2), 'text-amber-600'],
-                ['Valeur au détail', moneyOf(valuation.data.retail_value, 2), 'text-emerald-600'],
-                ['Marge potentielle', money(num(valuation.data.retail_value) - num(valuation.data.cost_value), { decimals: 2 }), 'text-brand-700 dark:text-brand-300'],
-                ['Unités en stock', qtyOf(valuation.data.total_units), 'text-violet-600'],
-              ].map(([label, value, tone]) => (
-                <div key={label} className="flex items-center justify-between rounded-xl bg-slate-50 px-4 py-3 dark:bg-white/5">
-                  <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">{label}</span>
-                  <span className={cx('text-lg font-extrabold tabular-nums whitespace-nowrap', tone)}>{value}</span>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <Empty title="Valorisation indisponible" />
-          )}
-        </Card>
+      <div className={cx('grid gap-4', showValuation && 'lg:grid-cols-2')}>
+        {showValuation && (
+          <Card
+            title="Stock valorisé"
+            subtitle={`${branch ? `${branch.name} (${branch.code})` : 'Branche active'} — au coût : quantité × dernier coût d’achat de la fiche ; au détail : quantité × prix de vente catalogue`}
+          >
+            {valuation.error && !valuation.data ? (
+              <ErrorState message={valuation.error} onRetry={valuation.refetch} />
+            ) : valuation.loading ? (
+              <Skeleton rows={3} />
+            ) : valuation.data ? (
+              <div className="space-y-3 p-5">
+                {([
+                  { label: 'Valeur au coût', value: <Money value={valuation.data.cost_value} decimals={2} />, tone: 'text-amber-600' },
+                  { label: 'Valeur au détail', value: <Money value={valuation.data.retail_value} decimals={2} />, tone: 'text-emerald-600' },
+                  { label: 'Marge potentielle', value: <Money value={num(valuation.data.retail_value) - num(valuation.data.cost_value)} decimals={2} />, tone: 'text-brand-700 dark:text-brand-300' },
+                  { label: 'Unités en stock', value: qtyOf(valuation.data.total_units), tone: 'text-violet-600' },
+                ]).map(({ label, value, tone }) => (
+                  <div key={label} className="flex items-center justify-between rounded-xl bg-slate-50 px-4 py-3 dark:bg-white/5">
+                    <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">{label}</span>
+                    <span className={cx('text-lg font-extrabold tabular-nums whitespace-nowrap', tone)}>{value}</span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <Empty title="Valorisation indisponible" />
+            )}
+          </Card>
+        )}
 
         <Card
           title="Alertes de stock"
@@ -409,7 +442,9 @@ export default function Reports() {
               <div key={`low-${a.branch}-${a.variant}`} className="rounded-xl border border-amber-200 px-3 py-2 dark:border-amber-500/20">
                 <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">{a.product}</p>
                 <p className="text-[11px] text-slate-500">
-                  {qtyOf(a.quantity)} en stock · seuil {qtyOf(a.threshold)} · {a.branch_name}
+                  {a.quantity !== null && a.threshold !== null
+                    ? `${qtyOf(a.quantity)} en stock · seuil ${qtyOf(a.threshold)} · ${a.branch_name}`
+                    : `${a.sku} · ${a.branch_name} · seuil bas`}
                 </p>
               </div>
             ))}
@@ -426,14 +461,14 @@ export default function Reports() {
         ) : detail.loading ? (
           <Skeleton rows={5} />
         ) : detail.data ? (
-          <SaleDetail sale={detail.data} />
+          <SaleDetail sale={detail.data} showCost={canCost} />
         ) : null}
       </Modal>
     </div>
   )
 }
 
-function SaleDetail({ sale }: { sale: Sale }) {
+function SaleDetail({ sale, showCost }: { sale: Sale; showCost: boolean }) {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
@@ -452,7 +487,7 @@ function SaleDetail({ sale }: { sale: Sale }) {
               <th className="px-3 py-2 text-left">Article</th>
               <th className="px-3 py-2 text-right">Qté</th>
               <th className="px-3 py-2 text-right">P.U.</th>
-              <th className="px-3 py-2 text-right">Coût</th>
+              {showCost && <th className="px-3 py-2 text-right">Coût</th>}
               <th className="px-3 py-2 text-right">Total</th>
             </tr>
           </thead>
@@ -464,9 +499,13 @@ function SaleDetail({ sale }: { sale: Sale }) {
                   <p className="font-mono text-[11px] text-slate-500">{l.sku}</p>
                 </td>
                 <td className="px-3 py-2 text-right text-slate-600 dark:text-slate-300">{qtyOf(l.quantity)}</td>
-                <td className="px-3 py-2 text-right">{moneyOf(l.unit_price)}</td>
-                <td className="px-3 py-2 text-right text-slate-500">{l.unit_cost ? moneyOf(l.unit_cost) : '—'}</td>
-                <td className="px-3 py-2 text-right font-semibold">{moneyOf(l.line_total)}</td>
+                <td className="px-3 py-2 text-right"><Money value={l.unit_price} /></td>
+                {showCost && (
+                  <td className="px-3 py-2 text-right text-slate-500">
+                    {l.unit_cost ? <Money value={l.unit_cost} /> : '—'}
+                  </td>
+                )}
+                <td className="px-3 py-2 text-right font-semibold"><Money value={l.line_total} /></td>
               </tr>
             ))}
           </tbody>
@@ -475,16 +514,16 @@ function SaleDetail({ sale }: { sale: Sale }) {
 
       <div className="grid gap-2 sm:grid-cols-2">
         <div className="space-y-1 rounded-xl bg-slate-50 p-3 text-xs dark:bg-white/5">
-          <Row label="Sous-total" value={moneyOf(sale.subtotal)} />
-          <Row label="Remise" value={moneyOf(sale.discount_total)} />
-          <Row label="TVA" value={moneyOf(sale.tax_total)} />
-          <Row label="Total" value={moneyOf(sale.grand_total)} strong />
+          <Row label="Sous-total" value={<Money value={sale.subtotal} className="text-right" />} />
+          <Row label="Remise" value={<Money value={sale.discount_total} className="text-right" />} />
+          <Row label="TVA" value={<Money value={sale.tax_total} className="text-right" />} />
+          <Row label="Total" value={<Money value={sale.grand_total} className="text-right" />} strong />
         </div>
         <div className="space-y-1 rounded-xl bg-slate-50 p-3 text-xs dark:bg-white/5">
-          <Row label="Payé" value={moneyOf(sale.paid_total)} />
-          <Row label="Monnaie rendue" value={moneyOf(sale.change_total)} />
-          <Row label="Crédit" value={moneyOf(sale.credit_amount)} />
-          <Row label="Reste dû" value={moneyOf(sale.balance_due)} strong />
+          <Row label="Payé" value={<Money value={sale.paid_total} className="text-right" />} />
+          <Row label="Monnaie rendue" value={<Money value={sale.change_total} className="text-right" />} />
+          <Row label="Crédit" value={<Money value={sale.credit_amount} className="text-right" />} />
+          <Row label="Reste dû" value={<Money value={sale.balance_due} className="text-right" />} strong />
         </div>
       </div>
 
@@ -499,7 +538,7 @@ function SaleDetail({ sale }: { sale: Sale }) {
                   {p.operator ? ` · ${p.operator}` : ''}
                   {p.card_last4 ? ` · •••• ${p.card_last4}` : ''}
                 </span>
-                <span className="font-semibold">{moneyOf(p.amount)}</span>
+                <span className="font-semibold"><Money value={p.amount} /></span>
               </li>
             ))}
           </ul>
@@ -511,7 +550,7 @@ function SaleDetail({ sale }: { sale: Sale }) {
   )
 }
 
-function Row({ label, value, strong }: { label: string; value: string; strong?: boolean }) {
+function Row({ label, value, strong }: { label: string; value: ReactNode; strong?: boolean }) {
   return (
     <div className="flex items-center justify-between">
       <span className="text-slate-500">{label}</span>

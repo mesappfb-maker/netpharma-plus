@@ -29,7 +29,8 @@ import type { NewMemberBody, PosRules, RemoteAccessState, RevokedPasswords, Upda
 import { useAsync, useMutation, type AsyncState } from '../api/useAsync'
 import { session } from '../api/session'
 import { mediaUrl } from '../lib/media'
-import { dateTimeLabel, num, plural, roleHint, roleLabel } from '../lib/format'
+import { dateTimeLabel, num, parseDecimalInput, plural, roleHint, roleLabel } from '../lib/format'
+import { formatRate } from '../lib/currencyDisplay'
 import type { AuditEntry, Branch, Company, EcommerceState, PermissionOption, Role, TaxTemplate, TaxTemplateInput, TaxTemplateKind } from '../api/types'
 
 type Tab = 'general' | 'modules' | 'users' | 'currencies' | 'taxes' | 'sync' | 'system' | 'audit' | 'security'
@@ -289,8 +290,9 @@ function PosRulesCard({
     view.refetch()
   })
 
-  const pending = draft.trim() === '' ? ceiling : num(draft)
-  const invalid = !(pending >= 0 && pending <= 100)
+  const parsedDraft = draft.trim() === '' ? null : parseDecimalInput(draft.trim(), 2)
+  const pending = draft.trim() === '' ? ceiling : parsedDraft === null ? Number.NaN : Number(parsedDraft)
+  const invalid = draft.trim() !== '' && (parsedDraft === null || !(pending >= 0 && pending <= 100))
 
   return (
     <Card title="Règles de caisse" subtitle={branchName ? `Branche « ${branchName} » — appliqué par le moteur de la caisse` : 'Aucune branche sélectionnée'}>
@@ -317,10 +319,8 @@ function PosRulesCard({
             <Field label="Nouveau seuil (0 à 100 %) — 0 % impose l’accord du gérant pour la moindre remise">
               <div className="w-40">
                 <Input
-                  type="number"
-                  min={0}
-                  max={100}
-                  step={0.01}
+                  type="text"
+                  inputMode="decimal"
                   value={draft}
                   disabled={!canManage}
                   onChange={(e) => setDraft(e.target.value)}
@@ -329,7 +329,10 @@ function PosRulesCard({
                 />
               </div>
             </Field>
-            <Button disabled={!canManage || save.pending || draft.trim() === '' || invalid} onClick={() => void save.run(draft)}>
+            <Button
+              disabled={!canManage || save.pending || draft.trim() === '' || invalid || parsedDraft === null}
+              onClick={() => void save.run(parsedDraft ?? '0')}
+            >
               {save.pending ? 'Enregistrement…' : 'Enregistrer le seuil'}
             </Button>
           </div>
@@ -341,7 +344,7 @@ function PosRulesCard({
           )}
           {invalid && draft.trim() !== '' && (
             <p className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-700 dark:bg-rose-500/15 dark:text-rose-300">
-              Le seuil doit être un pourcentage entre 0 et 100.
+              Le seuil doit être un pourcentage entre 0 et 100 (format Excel, point décimal, ex. 12.5).
             </p>
           )}
           {save.error && (
@@ -396,6 +399,7 @@ function CurrenciesTab({
   const rates = ratesView.data ?? []
 
   const [drafts, setDrafts] = useState<Record<number, string>>({})
+  const [rateError, setRateError] = useState('')
   const updateM = useMutation((v: { id: number; rate: string }) => platform.updateExchangeRate(v.id, { rate: v.rate }))
 
   const [creating, setCreating] = useState(false)
@@ -411,8 +415,14 @@ function CurrenciesTab({
   const symbolOf = (id: number) => currencies.find((c) => c.id === id)?.symbol ?? ''
 
   async function save(id: number) {
-    const rate = (drafts[id] ?? '').trim().replace(',', '.')
-    if (!rate) return
+    const raw = (drafts[id] ?? '').trim()
+    if (!raw) return
+    const rate = parseDecimalInput(raw, 8)
+    if (rate === null || !(Number(rate) > 0)) {
+      setRateError('Taux invalide : saisissez un nombre positif (format Excel : 2300 ou 2,300.50, 8 décimales max).')
+      return
+    }
+    setRateError('')
     const ok = await updateM.run({ id, rate })
     if (ok) {
       setDrafts((d) => {
@@ -427,10 +437,16 @@ function CurrenciesTab({
   async function create() {
     if (!newFrom || !newTo || !newRate) return
     if (newFrom === newTo) return
+    const rate = parseDecimalInput(newRate.trim(), 8)
+    if (rate === null || !(Number(rate) > 0)) {
+      setRateError('Taux invalide : saisissez un nombre positif (format Excel : 2300 ou 2,300.50, 8 décimales max).')
+      return
+    }
+    setRateError('')
     const ok = await createM.run({
       from_currency: Number(newFrom),
       to_currency: Number(newTo),
-      rate: newRate.replace(',', '.'),
+      rate,
       effective_at: newDate,
     })
     if (ok) {
@@ -472,7 +488,7 @@ function CurrenciesTab({
 
       <Card
         title="Taux de change"
-        subtitle="Exemple : 1 dollar = 2 300 FC — le taux appliqué aux conversions"
+        subtitle="Exemple : 1 dollar = 2,300 FC — le taux appliqué aux conversions"
         action={
           canManage ? (
             <Button size="sm" variant="outline" onClick={() => setCreating((v) => !v)}>
@@ -518,6 +534,7 @@ function CurrenciesTab({
                     <Input type="date" value={newDate} onChange={(e) => setNewDate(e.target.value)} />
                   </Field>
                 </div>
+                {rateError && <p className="mt-2 text-xs font-medium text-rose-600">{rateError}</p>}
                 {createM.error && <p className="mt-2 text-xs font-medium text-rose-600">{createM.error}</p>}
                 <div className="mt-3 flex justify-end">
                   <Button
@@ -537,7 +554,7 @@ function CurrenciesTab({
                   <li key={r.id} className="flex flex-wrap items-center gap-3 py-3">
                     <div className="min-w-0 flex-1">
                       <p className="text-sm font-semibold text-slate-800 dark:text-slate-100">
-                        1 {codeOf(r.from_currency)} = {String(Number(r.rate))} {codeOf(r.to_currency)}
+                        1 {codeOf(r.from_currency)} = {formatRate(Number(r.rate))} {codeOf(r.to_currency)}
                         <span className="ml-2 text-xs font-normal text-slate-400">({symbolOf(r.to_currency)})</span>
                       </p>
                       <p className="text-[11px] text-slate-500">
@@ -550,7 +567,7 @@ function CurrenciesTab({
                         <div className="w-28">
                           <Input
                             inputMode="decimal"
-                            value={drafts[r.id] ?? String(Number(r.rate))}
+                            value={drafts[r.id] ?? formatRate(Number(r.rate))}
                             onChange={(e) => setDrafts((d) => ({ ...d, [r.id]: e.target.value }))}
                           />
                         </div>
@@ -568,8 +585,9 @@ function CurrenciesTab({
                 ))}
               </ul>
             ) : (
-              <Empty title="Aucun taux de change" hint="Créez par exemple « 1 USD = 2 300 FC »." />
+              <Empty title="Aucun taux de change" hint="Créez par exemple « 1 USD = 2,300 FC »." />
             )}
+            {rateError && !creating && <p className="text-xs font-medium text-rose-600">{rateError}</p>}
             {updateM.error && <p className="text-xs font-medium text-rose-600">{updateM.error}</p>}
           </div>
         )}
@@ -751,6 +769,7 @@ function CompanyForm({ company, canManage, onChanged }: { company: Company; canM
     country: company.country,
     tax_id: company.tax_id,
     logo: company.logo,
+    website: company.website ?? '',
     invoice_initials: company.invoice_initials ?? '',
     tax_enabled: company.tax_enabled ?? true,
   })
@@ -790,6 +809,18 @@ function CompanyForm({ company, canManage, onChanged }: { company: Company; canM
       </Field>
       <Field label="Pays">
         <Input value={form.country} onChange={set('country')} disabled={!canManage} />
+      </Field>
+      <Field
+        label="Site internet de la pharmacie"
+        hint="Affiché sur le ticket via le QR code : en scannant, le client vérifie l’authenticité et peut ouvrir votre site."
+      >
+        <Input
+          value={form.website}
+          onChange={set('website')}
+          disabled={!canManage}
+          placeholder="https://www.ma-pharmacie.cd"
+          inputMode="url"
+        />
       </Field>
       <Field label="Identifiant fiscal (RCCM)">
         <Input value={form.tax_id} onChange={set('tax_id')} disabled={!canManage} className="font-mono" />
@@ -1433,7 +1464,7 @@ function RolesCard({
       title="Rôles et permissions"
       subtitle={
         canRoles
-          ? 'Créez des rôles sur mesure ; les rôles système gardent leur socle incompressible'
+          ? 'Créez des rôles sur mesure ; les rôles système sont modifiables avec le mot de passe du propriétaire / gérant'
           : 'Lecture seule — permission role.manage requise pour modifier les rôles'
       }
       action={
@@ -1470,7 +1501,7 @@ function RolesCard({
                 </div>
                 <div className="flex shrink-0 gap-1.5">
                   <Button size="sm" variant="outline" onClick={() => setEditing({ role: r })}>
-                    {r.is_system || !canRoles ? 'Voir' : 'Modifier'}
+                    {!canRoles || r.slug === 'super_admin' ? 'Voir' : 'Modifier'}
                   </Button>
                   {canRoles && !r.is_system ? (
                     <Button size="sm" variant="ghost" onClick={() => setArchiving(r)}>
@@ -1534,7 +1565,9 @@ function RoleDialog({
 }) {
   const { user } = useApp()
   const isSuperAdmin = Boolean(user?.is_super_admin)
-  const readOnly = Boolean(role?.is_system)
+  const readOnly = Boolean(role?.is_system && role.slug === 'super_admin')
+  const isSystemEditable = Boolean(role?.is_system && role.slug !== 'super_admin')
+  const [password, setPassword] = useState('')
   const [name, setName] = useState(role ? (role.is_system ? roleLabel(role.slug) : role.name) : '')
   const [description, setDescription] = useState(role?.description ?? '')
   const [company, setCompany] = useState(
@@ -1546,12 +1579,13 @@ function RoleDialog({
   const restricted = !isSuperAdmin
 
   const save = useMutation(
-    async (body: { name: string; description: string; permissions: string[]; slug: string; company: number | null }) => {
+    async (body: { name: string; description: string; permissions: string[]; slug: string; company: number | null; password: string }) => {
       if (role) {
         return platform.updateRole(role.id, {
           name: body.name,
           description: body.description,
           permissions: body.permissions,
+          password: body.password,
         })
       }
       return platform.createRole({
@@ -1586,8 +1620,13 @@ function RoleDialog({
     })
   }
 
+  const restore = useMutation(async () => {
+    if (!role) return
+    await platform.restoreRoleDefault(role.id, password)
+  })
+
   const submit = () => {
-    if (readOnly || !name.trim()) return
+    if (readOnly || !name.trim() || (role !== null && !password)) return
     void save
       .run({
         name: name.trim(),
@@ -1595,6 +1634,7 @@ function RoleDialog({
         permissions: [...selected].sort(),
         slug: roleSlug(name),
         company: company ? Number(company) : null,
+        password,
       })
       .then((ok) => {
         if (ok) onSaved()
@@ -1614,8 +1654,13 @@ function RoleDialog({
       <div className="space-y-4">
         {readOnly ? (
           <div className="rounded-xl border border-violet-200 bg-violet-50 px-4 py-3 text-xs text-violet-800 dark:border-violet-500/30 dark:bg-violet-500/10 dark:text-violet-200">
-            Rôle livré avec la plateforme : ses droits sont verrouillés et son socle minimal (vente, caisse du jour,
-            consultation) ne peut jamais être retiré. Créez un rôle personnalisé pour ajuster les permissions.
+            Le rôle super-administrateur garde tous les droits et ne peut pas être modifié.
+          </div>
+        ) : isSystemEditable ? (
+          <div className="rounded-xl border border-violet-200 bg-violet-50 px-4 py-3 text-xs text-violet-800 dark:border-violet-500/30 dark:bg-violet-500/10 dark:text-violet-200">
+            Rôle livré avec la plateforme : le propriétaire ou le gérant peut ajuster ses droits après avoir saisi son mot
+            de passe. Le socle minimal (vente, caisse du jour, consultation) reste toujours actif. En cas d’erreur, le bouton
+            « Restaurer par défaut » remet la configuration d’origine.
           </div>
         ) : null}
 
@@ -1708,14 +1753,41 @@ function RoleDialog({
           </div>
         )}
 
-        {save.error && <p className="text-xs font-medium text-rose-600">{save.error}</p>}
+        {role !== null && !readOnly && (
+          <Field
+            label="Mot de passe du propriétaire / gérant"
+            required
+            hint="Confirme la modification du rôle avec votre mot de passe de connexion."
+          >
+            <Input
+              type="password"
+              autoComplete="current-password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder="Votre mot de passe"
+            />
+          </Field>
+        )}
 
-        <div className="flex justify-end gap-2">
+        {save.error && <p className="text-xs font-medium text-rose-600">{save.error}</p>}
+        {restore.error && <p className="text-xs font-medium text-rose-600">{restore.error}</p>}
+
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {isSystemEditable ? (
+            <Button
+              variant="outline"
+              className="mr-auto"
+              disabled={restore.pending || save.pending || !password}
+              onClick={() => void restore.run({}).then((ok) => { if (ok) onSaved() })}
+            >
+              {restore.pending ? 'Restauration…' : 'Restaurer par défaut'}
+            </Button>
+          ) : null}
           <Button variant="outline" onClick={onClose}>
             {readOnly ? 'Fermer' : 'Annuler'}
           </Button>
           {!readOnly ? (
-            <Button disabled={save.pending || !name.trim()} onClick={submit}>
+            <Button disabled={save.pending || restore.pending || !name.trim() || (role !== null && !password)} onClick={submit}>
               {save.pending ? 'Enregistrement…' : role ? 'Enregistrer les droits' : 'Créer le rôle'}
             </Button>
           ) : null}
@@ -2411,7 +2483,11 @@ function EcommerceCard() {
   const [state, setState] = useState<EcommerceState | null>(null)
   const [url, setUrl] = useState('')
   const [secret, setSecret] = useState('')
+  const [showUrl, setShowUrl] = useState(true)
+  const [showSecret, setShowSecret] = useState(false)
   const [enabled, setEnabled] = useState(false)
+  const urlInputRef = useRef<HTMLInputElement>(null)
+  const secretInputRef = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState('')
   const [failure, setFailure] = useState('')
@@ -2432,7 +2508,9 @@ function EcommerceCard() {
     setState(next)
     setUrl(next.url)
     setEnabled(next.enabled)
-    setSecret('')
+    setSecret(next.secret ?? '')
+    setShowSecret(Boolean(next.secret))
+    if (next.secret) setShowUrl(true)
   }
 
   function relock() {
@@ -2442,6 +2520,8 @@ function EcommerceCard() {
       setEnabled(state.enabled)
       setSecret('')
     }
+    setShowSecret(false)
+    setShowUrl(true)
     setNotice('')
     setFailure('')
   }
@@ -2450,7 +2530,85 @@ function EcommerceCard() {
     const bytes = new Uint8Array(24)
     crypto.getRandomValues(bytes)
     setSecret(Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join(''))
-    setNotice('Nouveau secret généré : enregistrez-le puis reportez-le sur votre boutique en ligne.')
+    setShowSecret(true)
+    setShowUrl(true)
+    setNotice(
+      'Nouveau secret généré : copiez-le maintenant, puis enregistrez-le et reportez-le sur votre boutique en ligne.',
+    )
+  }
+
+  async function copyValue(value: string, label: string) {
+    const clean = (value ?? '').trim()
+    if (!clean) {
+      setFailure(`Aucune valeur à copier pour « ${label} ».`)
+      return
+    }
+    let copied = false
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(clean)
+        copied = true
+      }
+    } catch {
+      copied = false
+    }
+    if (!copied) {
+      // Repli pour les WebView / navigateurs où l'API presse-papiers est refusée : sélection
+      // temporaire d'un champ et commande de copie native.
+      try {
+        const area = document.createElement('textarea')
+        area.value = clean
+        area.setAttribute('readonly', '')
+        area.style.position = 'fixed'
+        area.style.left = '-9999px'
+        area.style.top = '0'
+        document.body.appendChild(area)
+        area.focus()
+        area.select()
+        area.setSelectionRange(0, clean.length)
+        copied = document.execCommand('copy')
+        area.remove()
+      } catch {
+        copied = false
+      }
+    }
+    if (copied) {
+      setFailure('')
+      setNotice(`${label} copié dans le presse-papiers.`)
+      return
+    }
+    // Dernier recours : afficher le champ et le sélectionner pour un Ctrl+C immédiat.
+    const isUrl = label.toLowerCase().includes('url')
+    if (isUrl) setShowUrl(true)
+    else setShowSecret(true)
+    window.setTimeout(() => {
+      const target = isUrl ? urlInputRef.current : secretInputRef.current
+      target?.focus()
+      target?.select()
+    }, 0)
+    setFailure(
+      `Copie automatique refusée par le navigateur : le champ « ${label} » est affiché et sélectionné, appuyez sur Ctrl+C.`,
+    )
+  }
+
+  async function revealSecret() {
+    if (!gate.unlocked) {
+      gate.openPrompt()
+      return
+    }
+    setBusy(true)
+    setFailure('')
+    setNotice('')
+    try {
+      const next = await maintenance.ecommerceAction({ action: 'reveal', password: gate.password })
+      apply(next)
+      setNotice(next.message || 'Secret partagé affiché. Copiez-le puis verrouillez à nouveau les réglages.')
+    } catch (error) {
+      setFailure((error as ApiError).message || 'Affichage du secret impossible.')
+      if ((error as ApiError).status === 403) gate.lock()
+    } finally {
+      setBusy(false)
+    }
   }
 
   async function save() {
@@ -2526,39 +2684,101 @@ function EcommerceCard() {
             label="URL du webhook"
             hint="HTTPS obligatoire (localhost accepté pour un test local). Aucune redirection ni proxy."
           >
-            <Input
-              value={url}
-              onChange={(e) => setUrl(e.target.value)}
-              placeholder="https://boutique.exemple.tld/webhooks/netpharma"
-              className="font-mono"
-              disabled={locked || busy}
-            />
+            <div className="flex flex-wrap gap-2">
+              <Input
+                ref={urlInputRef}
+                type={showUrl ? 'text' : 'password'}
+                value={url}
+                onChange={(e) => setUrl(e.target.value)}
+                placeholder="https://boutique.exemple.tld/webhooks/netpharma"
+                className="min-w-0 flex-1 font-mono"
+                autoComplete="off"
+                aria-label="URL du webhook"
+                disabled={locked || busy}
+              />
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setShowUrl((value) => !value)}
+                title={showUrl ? 'Masquer l’URL du webhook' : 'Afficher l’URL du webhook'}
+                aria-label={showUrl ? 'Masquer l’URL du webhook' : 'Afficher l’URL du webhook'}
+                aria-pressed={!showUrl}
+                icon={<Icon path={showUrl ? icons.eyeOff : icons.eye} className="h-4 w-4" />}
+              />
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => void copyValue(url, 'URL du webhook')}
+                disabled={!url.trim()}
+                title="Copier l’URL du webhook"
+                aria-label="Copier l’URL du webhook"
+                icon={<Icon path={icons.copy} className="h-4 w-4" />}
+              />
+            </div>
           </Field>
           <Field
             label="Secret partagé"
             hint={
               state?.secret_configured
-                ? `Secret configuré (${state.secret_hint}) — laissez vide pour le conserver.`
-                : '16 caractères minimum. Il n’est jamais relu en clair après enregistrement.'
+                ? `Secret configuré (${state.secret_hint}) — cliquez « Afficher » pour le copier, ou laissez vide pour le conserver.`
+                : '16 caractères minimum. Utilisez l’œil pour l’afficher et le bouton copier pour le coller dans la boutique.'
             }
           >
-            <div className="flex gap-2">
-              <Input
-                type="password"
-                value={secret}
-                onChange={(e) => setSecret(e.target.value)}
-                placeholder={state?.secret_configured ? '••••••••••••' : 'Générer ou saisir un secret'}
-                autoComplete="new-password"
-                disabled={locked || busy}
-              />
-              <Button
-                variant="secondary"
-                onClick={generateSecret}
-                disabled={locked || busy}
-                title="Générer un secret aléatoire"
-              >
-                Générer
-              </Button>
+            <div className="space-y-2">
+              <div className="flex flex-wrap gap-2">
+                <Input
+                  ref={secretInputRef}
+                  type={showSecret ? 'text' : 'password'}
+                  value={secret}
+                  onChange={(e) => setSecret(e.target.value)}
+                  placeholder={state?.secret_configured ? '••••••••••••' : 'Générer ou saisir un secret'}
+                  autoComplete="new-password"
+                  className="min-w-0 flex-1 font-mono"
+                  aria-label="Secret partagé"
+                  disabled={locked || busy}
+                />
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setShowSecret((value) => !value)}
+                  title={showSecret ? 'Masquer le secret partagé' : 'Afficher le secret partagé'}
+                  aria-label={showSecret ? 'Masquer le secret partagé' : 'Afficher le secret partagé'}
+                  aria-pressed={showSecret}
+                  icon={<Icon path={showSecret ? icons.eyeOff : icons.eye} className="h-4 w-4" />}
+                />
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void copyValue(secret, 'Secret partagé')}
+                  disabled={!secret.trim()}
+                  title="Copier le secret partagé"
+                  aria-label="Copier le secret partagé"
+                  icon={<Icon path={icons.copy} className="h-4 w-4" />}
+                />
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={generateSecret}
+                  disabled={locked || busy}
+                  title="Générer un secret aléatoire"
+                >
+                  Générer
+                </Button>
+                {state?.secret_configured && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void revealSecret()}
+                    disabled={locked || busy}
+                    title="Afficher le secret enregistré (mot de passe du compte requis)"
+                    icon={<Icon path={icons.eye} className="h-4 w-4" />}
+                  >
+                    Afficher le secret enregistré
+                  </Button>
+                )}
+              </div>
             </div>
           </Field>
         </div>
@@ -3781,8 +4001,9 @@ function TaxFormModal({
   const [isDefault, setIsDefault] = useState(template?.is_default ?? false)
   const [isActive, setIsActive] = useState(template?.is_active ?? true)
 
-  const rateValue = Number(rate.replace(',', '.'))
-  const rateOk = rate.trim() !== '' && Number.isFinite(rateValue) && rateValue >= 0 && rateValue <= 100
+  const rateCanonical = rate.trim() === '' ? null : parseDecimalInput(rate.trim(), 3)
+  const rateValue = rateCanonical === null ? Number.NaN : Number(rateCanonical)
+  const rateOk = rateCanonical !== null && Number.isFinite(rateValue) && rateValue >= 0 && rateValue <= 100
   const canSubmit = name.trim().length > 0 && code.trim().length > 0 && rateOk
 
   const saveM = useMutation<void>(async () => {
@@ -3791,7 +4012,7 @@ function TaxFormModal({
       name: name.trim(),
       code: code.trim().toUpperCase(),
       kind,
-      rate: String(rateValue),
+      rate: rateCanonical ?? '0',
       is_default: isDefault,
       is_active: isActive,
     }
@@ -3842,7 +4063,17 @@ function TaxFormModal({
           <Field label="Code" required hint="Sigle court affiché sur les documents.">
             <Input value={code} onChange={(e) => setCode(e.target.value.toUpperCase())} maxLength={16} placeholder="TVA16" />
           </Field>
-          <Field label="Taux (%)" required error={rate.trim() !== '' && !rateOk ? 'Entre 0 et 100.' : undefined}>
+          <Field
+            label="Taux (%)"
+            required
+            error={
+              rate.trim() !== ''
+                ? !rateOk
+                  ? 'Taux invalide : entre 0 et 100, format Excel (ex. 16 ou 16.5).'
+                  : undefined
+                : 'Saisissez un taux entre 0 et 100.'
+            }
+          >
             <Input inputMode="decimal" value={rate} onChange={(e) => setRate(e.target.value)} placeholder="16" />
           </Field>
         </div>

@@ -666,6 +666,8 @@ type SendOptions = {
   auth?: boolean
   /** Le POST est rejouable hors-ligne : il part dans l'outbox si le réseau manque. */
   queue?: { dedupeKey: string; label: string }
+  /** Corps JSON optionnel pour un DELETE (jamais de mot de passe dans l'URL). */
+  body?: unknown
   signal?: AbortSignal
 }
 
@@ -830,7 +832,7 @@ export const api = {
   post: <T>(path: string, body?: unknown, options: SendOptions = {}) => send<T>('POST', path, body, options),
   patch: <T>(path: string, body?: unknown, options: SendOptions = {}) => send<T>('PATCH', path, body, options),
   put: <T>(path: string, body?: unknown, options: SendOptions = {}) => send<T>('PUT', path, body, options),
-  del: <T>(path: string, options: SendOptions = {}) => send<T>('DELETE', path, undefined, options),
+  del: <T>(path: string, options: SendOptions = {}) => send<T>('DELETE', path, options.body, options),
 }
 
 export type Paged<T> = { count: number; next: string | null; previous: string | null; results: T[] }
@@ -1147,6 +1149,15 @@ export function startSyncWatchdog(): void {
  * Le nom demandé compte en repli — le serveur le connaît mieux (rapport-2026-09.pdf) et l'impose
  * dans `Content-Disposition`, ce qui évite que deux postes nomment la même période différemment.
  */
+export async function fetchBlob(path: string, query: Query = {}): Promise<Blob> {
+  const headers: Record<string, string> = { ...licenseHeaders() }
+  if (session.access) headers.Authorization = `Bearer ${session.access}`
+  if (session.branchId) headers['X-Branch-Id'] = String(session.branchId)
+  const response = await fetch(`${apiBase()}${path}${qs(query)}`, { headers })
+  if (!response.ok) throw await toError(response)
+  return response.blob()
+}
+
 export async function downloadFile(
   path: string,
   filename: string,

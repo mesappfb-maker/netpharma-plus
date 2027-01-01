@@ -16,6 +16,7 @@ from django.core.validators import validate_email
 from django.db import transaction
 
 from core.csv_io import EXTRA_KEY, ROW_KEY, cell, check_required_columns, table_reader
+from core.fields import normalize_decimal_text
 from customers.models import Customer, CustomerType
 
 REQUIRED_COLUMNS = {"name"}
@@ -38,8 +39,10 @@ def _decimal(value, field, row, errors):
     if value in (None, ""):
         return None
     try:
-        return Decimal(str(value).replace(" ", "").replace(",", "."))
-    except InvalidOperation:
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return Decimal(str(value))
+        return Decimal(normalize_decimal_text(str(value)))
+    except (InvalidOperation, ValueError):
         errors.append({"row": row, "field": field, "message": "Valeur numérique invalide."})
         return None
 

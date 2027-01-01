@@ -529,8 +529,8 @@ def test_un_gestionnaire_ne_peut_pas_modifier_un_role_systeme_ou_d_une_autre_ent
     assert other.name == "Rôle voisin"
 
 
-def test_un_role_systeme_garde_son_identifiant_et_ses_permissions_meme_pour_le_super_admin(
-    login, super_admin, branch, company
+def test_un_role_systeme_se_modifie_avec_le_mot_de_passe_et_garde_son_socle(
+    login, super_admin, manager, branch, company
 ):
     from accounts.models import DEFAULT_ROLE_PERMISSIONS
 
@@ -544,21 +544,77 @@ def test_un_role_systeme_garde_son_identifiant_et_ses_permissions_meme_pour_le_s
         },
     )
     client = login(super_admin, branch)
-    response = client.patch(
+    refused = client.patch(
         f"/api/v1/roles/{role.id}/",
         {"name": "Caissier principal", "permissions": [pc.PRODUCT_VIEW]},
         format="json",
     )
-    assert response.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY, response.content
-    assert "permissions" in response.data["error"]["details"][0]["field"]
+    assert refused.status_code == status.HTTP_403_FORBIDDEN, refused.content
+
+    allowed = client.patch(
+        f"/api/v1/roles/{role.id}/",
+        {"name": "Caissier principal", "permissions": [pc.PRODUCT_VIEW], "password": "Pass#2026-test"},
+        format="json",
+    )
+    assert allowed.status_code == status.HTTP_200_OK, allowed.content
     role.refresh_from_db()
     assert role.is_system and role.slug == "cashier"
-
-    renamed = client.patch(f"/api/v1/roles/{role.id}/", {"name": "Caissier principal"}, format="json")
-    assert renamed.status_code == status.HTTP_200_OK, renamed.content
-    role.refresh_from_db()
     assert role.name == "Caissier principal"
+    assert pc.PRODUCT_VIEW in role.effective_permissions()
     assert "sale.create" in role.effective_permissions(), "le socle système reste incompressible"
+    assert pc.ROLE_MANAGE not in role.effective_permissions()
+
+    client_manager = login(manager, branch)
+    restored = client_manager.post(
+        f"/api/v1/roles/{role.id}/restore-default/",
+        {"password": "Pass#2026-test"},
+        format="json",
+    )
+    assert restored.status_code == status.HTTP_200_OK, restored.content
+    role.refresh_from_db()
+    assert set(role.effective_permissions()) == set(sorted(DEFAULT_ROLE_PERMISSIONS["cashier"]))
+    assert role.name == "Cashier"
+
+
+def test_le_gerant_modifie_un_role_systeme_avec_son_mot_de_passe(login, manager, branch, company):
+    from accounts.models import DEFAULT_ROLE_PERMISSIONS
+
+    role = Role.objects.create(
+        company=company,
+        slug="cashier",
+        name="Caissier",
+        is_system=True,
+        permissions=DEFAULT_ROLE_PERMISSIONS["cashier"],
+    )
+    assert manager.has_permission_code(pc.ROLE_MANAGE)
+    client = login(manager, branch)
+    wrong = client.patch(
+        f"/api/v1/roles/{role.id}/",
+        {"permissions": [pc.PRODUCT_VIEW], "password": "Mauvais#2026"},
+        format="json",
+    )
+    assert wrong.status_code == status.HTTP_403_FORBIDDEN, wrong.content
+    role.refresh_from_db()
+    assert pc.ROLE_MANAGE not in role.effective_permissions() or role.slug == "cashier"
+
+    ok = client.patch(
+        f"/api/v1/roles/{role.id}/",
+        {"permissions": [pc.PRODUCT_VIEW], "password": "Pass#2026-test"},
+        format="json",
+    )
+    assert ok.status_code == status.HTTP_200_OK, ok.content
+    role.refresh_from_db()
+    assert pc.PRODUCT_VIEW in role.effective_permissions()
+    assert "sale.create" in role.effective_permissions()
+
+    restored = client.post(
+        f"/api/v1/roles/{role.id}/restore-default/",
+        {"password": "Pass#2026-test"},
+        format="json",
+    )
+    assert restored.status_code == status.HTTP_200_OK, restored.content
+    role.refresh_from_db()
+    assert set(role.effective_permissions()) == set(sorted(DEFAULT_ROLE_PERMISSIONS["cashier"]))
 
 
 def test_un_role_systeme_ne_peut_pas_etre_archive(login, role_admin, company, branch):
@@ -718,6 +774,14 @@ def test_le_proprietaire_reinitialise_son_mot_de_passe_avec_son_code_pin(api, lo
         )
         assert refused.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY, refused.content
         assert "incorrect" in str(refused.data).lower()
+
+    remote = api.post(
+        "/api/v1/auth/password/reset-pin/",
+        {"identifier": super_admin.email, "pin": "246824", "new_password": "Nouveau#2026-test"},
+        format="json",
+        HTTP_X_FORWARDED_FOR="100.64.0.10",
+    )
+    assert remote.status_code == status.HTTP_403_FORBIDDEN, remote.content
 
     done = api.post(
         "/api/v1/auth/password/reset-pin/",

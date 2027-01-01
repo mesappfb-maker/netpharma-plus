@@ -14,6 +14,7 @@ function longDate(value: string | null, timezone?: string | null) {
 
 /** Bon de commande A4 : en-tête entreprise, fournisseur, lignes, totaux, conditions et signatures. */
 export function PurchaseOrderDocument({ doc }: { doc: Doc }) {
+  const showCosts = doc.total !== null || doc.subtotal !== null || doc.lines.some((line) => line.unit_cost !== null || line.line_total !== null)
   const headOffice = [doc.company_address, doc.company_city].filter(Boolean).join(', ')
   const place = [doc.branch_address, doc.branch_city].filter(Boolean).join(', ')
   const supplierContact = [doc.supplier_contact, doc.supplier_phone, doc.supplier_email].filter(Boolean).join(' · ')
@@ -76,8 +77,12 @@ export function PurchaseOrderDocument({ doc }: { doc: Doc }) {
               <th className="w-24 px-2 py-1.5 text-left">Code</th>
               <th className="w-16 px-2 py-1.5 text-right">Qté</th>
               <th className="w-14 px-2 py-1.5 text-right">Reçu</th>
+              {showCosts && (
               <th className="w-28 px-2 py-1.5 text-right">Prix unitaire</th>
+              )}
+              {showCosts && (
               <th className="w-28 px-2 py-1.5 text-right">Total</th>
+              )}
             </tr>
           </thead>
           <tbody>
@@ -87,31 +92,43 @@ export function PurchaseOrderDocument({ doc }: { doc: Doc }) {
                 <td className="px-2 py-1.5 font-mono text-[10px] text-slate-500">{line.sku}</td>
                 <td className="px-2 py-1.5 text-right font-mono">{qtyOf(line.quantity)}</td>
                 <td className="px-2 py-1.5 text-right font-mono text-slate-500">{qtyOf(line.received_quantity)}</td>
-                <td className="px-2 py-1.5 text-right font-mono">{moneyOf(line.unit_cost)}</td>
-                <td className="px-2 py-1.5 text-right font-mono font-semibold text-slate-900">{moneyOf(line.line_total)}</td>
+                {showCosts && (
+                  <td className="px-2 py-1.5 text-right font-mono">{line.unit_cost !== null ? moneyOf(line.unit_cost) : '—'}</td>
+                )}
+                {showCosts && (
+                  <td className="px-2 py-1.5 text-right font-mono font-semibold text-slate-900">{line.line_total !== null ? moneyOf(line.line_total) : '—'}</td>
+                )}
               </tr>
             ))}
           </tbody>
         </table>
       </div>
 
+      {showCosts && (
       <div className="mt-6 flex justify-end">
         <div className="w-full max-w-[280px] space-y-1 text-[11px]">
           <div className="flex justify-between text-slate-500">
             <span>Sous-total HT</span>
-            <span className="font-mono text-slate-800">{moneyOf(doc.subtotal)}</span>
+            {showCosts && doc.subtotal !== null && (
+              <span className="font-mono text-slate-800">{moneyOf(doc.subtotal)}</span>
+            )}
           </div>
           <div className="flex justify-between text-slate-500">
             <span>TVA</span>
-            <span className="font-mono text-slate-800">{moneyOf(doc.tax_total)}</span>
+            {showCosts && doc.tax_total !== null && (
+              <span className="font-mono text-slate-800">{moneyOf(doc.tax_total)}</span>
+            )}
           </div>
           <div className="mt-2 flex items-baseline justify-between border-t-2 border-teal-800 pt-3">
             <span className="font-semibold uppercase tracking-wide text-slate-500">Total TTC</span>
-            <span className="font-mono text-[20px] font-bold text-slate-900">{moneyOf(doc.total)}</span>
+            {showCosts && doc.total !== null && (
+              <span className="font-mono text-[20px] font-bold text-slate-900">{moneyOf(doc.total)}</span>
+            )}
           </div>
         </div>
       </div>
 
+      )}
       {doc.notes && <p className="mt-4 text-[11px] text-slate-600">Conditions : {doc.notes}</p>}
 
       <p className="mt-5 text-[10px] leading-relaxed text-slate-500">

@@ -77,6 +77,119 @@ def test_la_creation_de_commande_calcule_les_totaux_cote_serveur(manager, compan
     assert response.data["total"] == "5900.00"
 
 
+def test_les_frais_de_transport_et_manutention_deviennent_des_depenses(manager, company, branch, variant):
+    from cash.models import Expense
+    from reports.services import famille_de_depense
+
+    supplier = make_supplier(company)
+    response = call(
+        PurchaseOrderViewSet, "create", PO_BASE, manager,
+        {
+            "branch": branch.id,
+            "supplier": supplier.id,
+            "transport_cost": "5000",
+            "handling_cost": "2000",
+            "lines": [{"variant": variant.id, "quantity": "10", "unit_cost": "500.00"}],
+        },
+    )
+    assert response.status_code == 201, response.data
+    assert response.data["transport_cost"] == "5000.00"
+    assert response.data["handling_cost"] == "2000.00"
+    order = PurchaseOrder.objects.get(pk=response.data["id"])
+    assert order.transport_cost == Decimal("5000.00")
+    assert order.handling_cost == Decimal("2000.00")
+    expenses = list(Expense.objects.filter(branch=branch).order_by("category"))
+    assert [(row.category, row.amount) for row in expenses] == [
+        ("manutention", Decimal("2000.00")),
+        ("transport", Decimal("5000.00")),
+    ]
+    assert all(order.reference in row.label for row in expenses)
+    assert famille_de_depense("manutention", "Manutention") == ("transport", "Transport")
+
+
+def test_annuler_une_entree_validee_retire_le_stock_et_les_frais(login, manager, super_admin, company, branch, variant):
+    from cash.models import Expense
+
+    supplier = make_supplier(company)
+    created = call(
+        PurchaseOrderViewSet, "create", PO_BASE, manager,
+        {
+            "branch": branch.id,
+            "supplier": supplier.id,
+            "transport_cost": "3000",
+            "handling_cost": "1000",
+            "lines": [{"variant": variant.id, "quantity": "10", "unit_cost": "500.00"}],
+        },
+    )
+    assert created.status_code == 201, created.data
+    order = PurchaseOrder.objects.get(pk=created.data["id"])
+    services.receive_purchase_order(order, super_admin)
+    assert available_quantity(branch, variant) == Decimal("10.000")
+    assert Expense.objects.filter(branch=branch).count() == 2
+
+    refused = login(manager, branch).post(f"/api/v1/purchase-orders/{order.id}/cancel-entry/", {"reason": "Erreur"}, format="json")
+    assert refused.status_code == 403
+    cancelled = login(super_admin, branch).post(
+        f"/api/v1/purchase-orders/{order.id}/cancel-entry/", {"reason": "Mauvaise facture"}, format="json"
+    )
+    assert cancelled.status_code == 200, cancelled.data
+    assert cancelled.data["status"] == "cancelled"
+    assert available_quantity(branch, variant) == Decimal("0.000")
+    assert Expense.objects.filter(branch=branch).count() == 0
+    order.refresh_from_db()
+    assert order.status == PurchaseOrder.Status.CANCELLED
+    again = login(super_admin, branch).post(f"/api/v1/purchase-orders/{order.id}/cancel-entry/", {}, format="json")
+    assert again.status_code == 400
+
+
+def test_modifier_une_entree_validee_annule_l_ancienne_et_cree_la_corrigee(login, manager, super_admin, company, branch, variant):
+    from cash.models import Expense
+
+    supplier = make_supplier(company)
+    created = call(
+        PurchaseOrderViewSet, "create", PO_BASE, manager,
+        {
+            "branch": branch.id,
+            "supplier": supplier.id,
+            "transport_cost": "1000",
+            "lines": [{"variant": variant.id, "quantity": "10", "unit_cost": "500.00"}],
+        },
+    )
+    order = PurchaseOrder.objects.get(pk=created.data["id"])
+    services.receive_purchase_order(order, super_admin)
+    assert available_quantity(branch, variant) == Decimal("10.000")
+
+    response = login(super_admin, branch).post(
+        f"/api/v1/purchase-orders/{order.id}/modify-entry/",
+        {
+            "supplier": supplier.id,
+            "supplier_invoice_number": "FAC-CORRIGEE",
+            "transport_cost": "2500",
+            "handling_cost": "500",
+            "lines": [{"variant": variant.id, "quantity": "7", "unit_cost": "600.00"}],
+        },
+        format="json",
+    )
+    assert response.status_code == 201, response.data
+    order.refresh_from_db()
+    assert order.status == PurchaseOrder.Status.CANCELLED
+    replacement = PurchaseOrder.objects.get(pk=response.data["id"])
+    assert replacement.status == PurchaseOrder.Status.RECEIVED
+    assert replacement.branch_id == branch.id
+    assert replacement.transport_cost == Decimal("2500.00")
+    assert replacement.handling_cost == Decimal("500.00")
+    assert response.data["receipts"]
+    assert available_quantity(branch, variant) == Decimal("7.000")
+    variant.refresh_from_db()
+    assert variant.cost == Decimal("600.00")
+    expenses = list(Expense.objects.filter(branch=branch).order_by("category"))
+    assert [(row.category, row.amount) for row in expenses] == [
+        ("manutention", Decimal("500.00")),
+        ("transport", Decimal("2500.00")),
+    ]
+    assert all(replacement.reference in row.label for row in expenses)
+
+
 def test_la_reception_incremente_le_stock_de_la_branche(company, branch, variant, manager):
     supplier = make_supplier(company)
     order = make_order(company, branch, supplier, variant, quantity="10")

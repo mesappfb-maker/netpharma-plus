@@ -13,6 +13,7 @@ class CompanySerializer(serializers.ModelSerializer):
     # dans la base. Un URLField refuserait ce chemin relatif lors d'un simple enregistrement de
     # la fiche entreprise ; on accepte donc aussi le chemin interne, jamais une URL exotique.
     logo = serializers.CharField(required=False, allow_blank=True, max_length=200)
+    website = serializers.CharField(required=False, allow_blank=True, max_length=300)
     invoice_initials = serializers.CharField(required=False, allow_blank=True)
 
     class Meta:
@@ -28,6 +29,7 @@ class CompanySerializer(serializers.ModelSerializer):
             "country",
             "tax_id",
             "logo",
+            "website",
             "invoice_initials",
             "tax_enabled",
             "base_currency",
@@ -68,6 +70,22 @@ class CompanySerializer(serializers.ModelSerializer):
         if value.startswith("/media/") or value.lower().startswith(("http://", "https://")):
             return value
         raise serializers.ValidationError("Le logo doit être une image importée depuis l'application.")
+
+    def validate_website(self, value):
+        value = (value or "").strip()
+        if not value:
+            return ""
+        if not value.lower().startswith(("http://", "https://")):
+            value = f"https://{value}"
+        from django.core.validators import URLValidator
+
+        try:
+            URLValidator(schemes=["http", "https"])(value)
+        except Exception as exc:  # noqa: BLE001
+            raise serializers.ValidationError(
+                "Adresse du site invalide : indiquez par exemple https://pharmacie.cd."
+            ) from exc
+        return value
 
     def to_representation(self, instance):
         data = super().to_representation(instance)

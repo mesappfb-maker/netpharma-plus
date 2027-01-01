@@ -405,6 +405,24 @@ def test_une_hors_stock_api_renvoie_un_metier_400(login, branch, variant, stocke
     assert response.data["error"]["code"] == "out_of_stock"
 
 
+def test_une_vente_ne_peut_jamais_rendre_le_stock_negatif_meme_avec_allow_negative(
+    login, branch, variant, stocked, super_admin
+):
+    client = login(super_admin, branch)
+    response = client.post(
+        "/api/v1/sales/",
+        {
+            "lines": [{"variant": variant.id, "quantity": "101"}],
+            "payments": [{"method": "cash", "amount": "60600.00", "tendered": "60600.00"}],
+        },
+        format="json",
+    )
+    assert response.status_code == status.HTTP_400_BAD_REQUEST
+    assert response.data["error"]["code"] == "out_of_stock"
+    stocked.refresh_from_db()
+    assert stocked.quantity == Decimal("100.000")
+
+
 def test_le_replay_hors_ligne_de_la_meme_vente_ne_cree_qu_un_ticket(login, branch, variant, stocked, till, manager):
     client = login(manager, branch)
     payload = {
@@ -451,7 +469,7 @@ def test_le_ticket_contient_le_numero_et_le_total(login, manager, branch, varian
     response = login(manager, branch).get(f"/api/v1/sales/{sale.id}/ticket/")
     assert response.status_code == 200
     assert sale.number in response.data["text"]
-    assert "1.200,00" in response.data["text"]
+    assert "1,200.00" in response.data["text"]
     assert response.data["payload"]["grand_total"] == "1200.00"
     assert len(response.data["escpos_base64"]) > 40
 
@@ -801,6 +819,18 @@ def test_le_code_d_un_caissier_ne_peut_pas_approuver_une_remise(login, cashier, 
     assert DiscountApproval.objects.count() == 0
     cashier.refresh_from_db()
     assert cashier.failed_pin_attempts == 0, "un compte sans droit d'approuver ne doit pas être pénalisé"
+
+
+def test_un_code_gerant_errone_ne_verrouille_aucun_compte(login, cashier, manager, branch):
+    _gerant_avec_pin(manager)
+    client = login(cashier, branch)
+    for _ in range(6):
+        response = _approval(client, branch, "000000")
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+    manager.refresh_from_db()
+    assert manager.failed_pin_attempts == 0
+    assert manager.pin_locked_until is None
+    assert manager.pin_lockouts == 0
 
 
 def test_un_accord_ne_vaut_que_pour_la_branche_qui_l_a_demande(login, manager, branch, branch2, variant, stocked, till):
@@ -1486,6 +1516,45 @@ def test_le_ticket_porte_un_qr_et_une_adresse_de_verification(login, manager, br
     assert build_ticket(sale, request=None)  # sans requête, le ticket texte reste imprimable
 
 
+def test_le_qr_du_ticket_porte_le_site_de_la_pharmacie_et_l_assistance(login, api, manager, branch, company, variant, stocked, till):
+    company.website = "https://pharmacie-test.cd"
+    company.phone = "+243 810 000 000"
+    company.save(update_fields=["website", "phone"])
+    sale, _ = services.create_sale(branch=branch, cashier=manager, lines=_lines(variant, "2"), payments=_cash("1200"))
+    ticket = login(manager, branch).get(f"/api/v1/sales/{sale.id}/ticket/")
+    assert ticket.status_code == 200
+    payload = ticket.data["payload"]
+    assert payload["company_website"] == "https://pharmacie-test.cd"
+    assert "site=https%3A%2F%2Fpharmacie-test.cd" in payload["verify_url"]
+    assert "assist=%2B243" in payload["verify_url"]
+    assert "Site : https://pharmacie-test.cd" in ticket.data["text"]
+    assert "Assistance" not in ticket.data["text"]
+    verify = api.get(f"/api/v1/sales/verify/{sale.verification_token}/")
+    assert verify.status_code == 200
+    assert verify.data["website"] == "https://pharmacie-test.cd"
+    assert verify.data["support_phone"] == "+243 999 071 754"
+
+
+def test_le_qr_du_ticket_utilise_l_adresse_reseau_au_lieu_de_127_0_0_1(manager, branch, variant, stocked, till, monkeypatch):
+    from django.test import RequestFactory
+
+    from core import netshare
+    from sales.receipts import verify_url
+
+    sale, _ = services.create_sale(branch=branch, cashier=manager, lines=_lines(variant, "1"), payments=_cash("600"))
+    monkeypatch.setattr(netshare, "is_enabled", lambda: True)
+    monkeypatch.setattr(
+        netshare,
+        "published",
+        lambda: {"port": 8001, "web_available": True, "web_url": "http://192.168.43.214:8001"},
+    )
+    request = RequestFactory().get("/", HTTP_HOST="127.0.0.1:8001")
+    url = verify_url(sale, request=request)
+    assert url.startswith("http://192.168.43.214:8001/#/verif/")
+    assert "127.0.0.1" not in url
+    assert f"verif/{sale.verification_token}/" in url
+
+
 def test_la_verification_publique_confirme_ou_infirme_un_ticket(api, manager, branch, variant, stocked, till):
     sale, _ = services.create_sale(branch=branch, cashier=manager, lines=_lines(variant, "2"), payments=_cash("1200"))
     found = api.get(f"/api/v1/sales/verify/{sale.verification_token}/")
@@ -1590,7 +1659,7 @@ def test_le_recu_d_avoir_porte_le_numero_le_montant_et_le_remboursement(login, m
     assert "AVOIR" in texte
     assert retour.number in texte
     assert sale.number in texte
-    assert "600,00" in texte
+    assert "600.00" in texte
     assert "Produit abîmé" in texte
     assert response.data["payload"]["refund_method_label"] == "Espèces"
     assert response.data["payload"]["lines"][0]["amount"] == "600.00"

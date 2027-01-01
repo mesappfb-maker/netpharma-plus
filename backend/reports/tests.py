@@ -54,11 +54,11 @@ def _caisse(branch, company, manager):
     return register, cash_services.open_session(register, manager, Decimal("50000"))
 
 
-def _vente(branch, variant, manager, quantite=Decimal("2"), moment=MOMENT, caisse=None):
+def _vente(branch, variant, manager, quantite=Decimal("2"), moment=MOMENT, caisse=None, caissier=None):
     register, session = caisse or _caisse(branch, branch.company, manager)
     vente, _ = sales_services.create_sale(
         branch=branch,
-        cashier=manager,
+        cashier=caissier or manager,
         lines=[{"variant": variant.id, "quantity": quantite}],
         payments=[{"method": PaymentMethod.CASH, "amount": PRIX * quantite, "tendered": PRIX * quantite}],
         register=register,
@@ -315,6 +315,39 @@ def test_le_parallele_d_un_autre_point_de_vente_refuse_le_rapport(login, branch,
 
 def test_le_caissier_n_a_pas_acces_au_rapport_de_direccion(login, branch, cashier):
     assert _depuis_le_web(login(cashier, branch)).status_code == 403
+
+
+def test_un_profil_sans_permission_cout_ne_lit_pas_les_rapports(login, company, branch):
+    """Le rapport porte coût et marge : `report.financial` sans `product.cost` doit être refusé.
+
+    Sans ce verrou, un rôle financier restreint contournerait le masquage des coûts par le
+    rapport mensuel, ses exports ou le rapport journalier.
+    """
+    from accounts.models import Role, User, UserRole
+    from conftest import PASSWORD
+
+    user = User.objects.create_user(
+        "finances-sans-cout@soleil.ci", PASSWORD, full_name="Finances sans coût", default_branch=branch
+    )
+    user.branches.set([branch])
+    role = Role.objects.create(
+        company=company,
+        slug="finances_sans_cout",
+        name="Finances sans coût",
+        permissions=["report.view", "report.financial"],
+    )
+    UserRole.objects.create(user=user, role=role)
+    client = login(user, branch)
+
+    assert _depuis_le_web(client, mois="2026-10").status_code == 403
+    assert _pdf(client, mois="2026-10").status_code == 403
+    assert _classeur(client, mois="2026-10").status_code == 403
+    assert client.get("/api/v1/reports/journalier/", {"date": "2026-10-15"}).status_code == 403
+
+    role.permissions = ["report.view", "report.financial", "product.cost"]
+    role.save()
+    assert _depuis_le_web(login(user, branch), mois="2026-10").status_code == 200
+    assert login(user, branch).get("/api/v1/reports/journalier/", {"date": "2026-10-15"}).status_code == 200
 
 
 def test_sans_date_le_rapport_porte_sur_le_mois_en_cours(login, branch, variant, manager):
@@ -595,3 +628,301 @@ def test_un_taux_manquant_empeche_la_consolidation_avec_un_message_clair(branch,
     assert "XOF" in message
     assert "2026-10-15" in message
     assert "Devises" in message
+
+
+# -- Rapport journalier du gérant -------------------------------------------------------------
+
+
+def _jour(moment):
+    return datetime.combine(date(2026, 10, 15), moment, tzinfo=ZoneInfo("UTC"))
+
+
+def test_le_rapport_journalier_donne_stock_ventes_reste_benefice_et_caissiers(
+    branch, variant, manager, cashier
+):
+    _stock_initial(branch, variant, manager, moment=datetime.combine(date(2026, 9, 25), time(9), tzinfo=ZoneInfo("UTC")))
+    caisse = _caisse(branch, branch.company, manager)
+    _vente(
+        branch, variant, manager, quantite=Decimal("1"),
+        moment=datetime.combine(date(2026, 10, 14), time(12), tzinfo=ZoneInfo("UTC")), caisse=caisse,
+    )
+    vente_matin, _ = _vente(branch, variant, manager, quantite=Decimal("2"), moment=_jour(time(9)), caisse=caisse)
+    vente_midi, _ = _vente(
+        branch, variant, manager, quantite=Decimal("1"), moment=_jour(time(10)), caisse=caisse, caissier=cashier
+    )
+    _vente(
+        branch, variant, manager, quantite=Decimal("1"),
+        moment=datetime.combine(date(2026, 10, 16), time(9), tzinfo=ZoneInfo("UTC")), caisse=caisse,
+    )
+
+    rapport = services.rapport_journalier([branch.id], date(2026, 10, 15))
+
+    assert rapport["periode"] == {"debut": "2026-10-15", "fin": "2026-10-15", "jours": 1}
+    assert rapport["stock"]["valeur_ouverture"] == "41580.00"
+    assert rapport["stock"]["valeur_cloture"] == "40320.00"
+    assert rapport["stock"]["unites_ouverture"] == "99.000"
+    assert rapport["stock"]["unites_cloture"] == "96.000"
+    assert rapport["resultat"]["stock_initial"] == "41580.00"
+    assert rapport["resultat"]["stock_final"] == "40320.00"
+    assert rapport["resultat"]["chiffre_affaires"] == "1800.00"
+    assert rapport["resultat"]["cout_marchandises_vendues"] == "1260.00"
+    assert rapport["resultat"]["cout_direct_des_ventes"] == "1260.00"
+    assert rapport["resultat"]["ecart_cout"] == "0.00"
+    assert rapport["resultat"]["benefice_brut"] == "540.00"
+    assert rapport["resultat"]["marge_brute"] == "30.00"
+    assert rapport["ventes"]["total"] == "1800.00"
+    assert rapport["ventes"]["transactions"] == 2
+    assert [ticket["numero"] for ticket in rapport["ventes"]["tickets"]] == [
+        vente_matin.number, vente_midi.number,
+    ]
+    caissiers = {ligne["nom"]: ligne for ligne in rapport["ventes"]["par_caissier"]}
+    assert caissiers["Marc Kouassi"] == {
+        "nom": "Marc Kouassi", "tickets": 1, "total": "1200.00", "cout": "840.00",
+        "benefice": "360.00", "marge": "30.00",
+    }
+    assert caissiers["Koffi N’Guessan"] == {
+        "nom": "Koffi N’Guessan", "tickets": 1, "total": "600.00", "cout": "420.00",
+        "benefice": "180.00", "marge": "30.00",
+    }
+    assert rapport["ventes"]["par_produit"][0]["sku"] == variant.sku
+    assert rapport["ventes"]["par_produit"][0]["total"] == "1800.00"
+    assert rapport["ventes"]["par_produit"][0]["unites"] == "3.000"
+    assert rapport["ventes"]["tickets"][0]["heure"] == "09:00"
+    assert rapport["ventes"]["tickets"][1]["heure"] == "10:00"
+    assert rapport["analyse"][0] == "Ventes à la caisse le 15 octobre 2026 : 1,800.00 pour 2 ticket(s)."
+
+
+def test_le_rapport_journalier_compte_les_entrees_sans_fausser_le_benefice(branch, variant, manager):
+    _stock_initial(branch, variant, manager, moment=datetime.combine(date(2026, 9, 25), time(9), tzinfo=ZoneInfo("UTC")))
+    reception = apply_movement(
+        branch=branch, variant=variant, quantity=Decimal("50"), unit_cost=COUT,
+        movement_type=MovementType.PURCHASE_IN, created_by=manager,
+    )
+    _dater(StockMovement.objects.filter(pk=reception.pk), _jour(time(8)))
+    _vente(branch, variant, manager, quantite=Decimal("2"), moment=_jour(time(9)))
+
+    rapport = services.rapport_journalier([branch.id], date(2026, 10, 15))
+
+    assert rapport["stock"]["achats"] == "21000.00"
+    assert rapport["stock"]["entrees"] == "21000.00"
+    assert rapport["stock"]["valeur_cloture"] == "62160.00"
+    assert rapport["resultat"]["cout_marchandises_vendues"] == "840.00"
+    assert rapport["resultat"]["benefice_brut"] == "360.00"
+    assert rapport["resultat"]["marge_brute"] == "30.00"
+
+
+def test_le_rapport_journalier_web_et_ses_permissions(login, branch, branch2, variant, manager, cashier, outsider):
+    _stock_initial(branch, variant, manager, moment=datetime.combine(date(2026, 9, 25), time(9), tzinfo=ZoneInfo("UTC")))
+    _vente(branch, variant, manager, moment=_jour(time(9)))
+    client = login(manager, branch)
+
+    response = client.get("/api/v1/reports/journalier/", {"date": "2026-10-15", "branche": branch.id})
+
+    assert response.status_code == 200, response.data
+    corps = response.data
+    assert corps["periode"]["debut"] == "2026-10-15"
+    assert corps["perimetre"]["noms"] == ["Marché Central"]
+    assert corps["stock"]["valeur_ouverture"] == "42000.00"
+    assert corps["resultat"]["benefice_brut"] == "360.00"
+    assert corps["ventes"]["par_caissier"][0]["nom"] == "Marc Kouassi"
+
+    sans_date = client.get("/api/v1/reports/journalier/").data
+    aujourdhui = datetime.now(ZoneInfo("Africa/Abidjan")).date().isoformat()
+    assert sans_date["periode"]["debut"] == aujourdhui
+
+    invalide = client.get("/api/v1/reports/journalier/", {"date": "15/10/2026"})
+    assert invalide.status_code == 400
+    assert invalide.data["error"]["code"] == "invalid_period"
+    assert "AAAA-MM-JJ" in invalide.data["error"]["message"]
+
+    assert login(cashier, branch).get("/api/v1/reports/journalier/", {"date": "2026-10-15"}).status_code == 403
+    refus = login(outsider, branch).get("/api/v1/reports/journalier/", {"date": "2026-10-15", "branche": branch.id})
+    assert refus.status_code == 403
+    assert "périmètre" in refus.data["error"]["message"]
+
+
+def test_le_rapport_journalier_consolide_une_vente_en_dollars(branch, variant, manager, currency):
+    dollar = _devise_usd(branch.company, currency)
+    variant.currency = dollar
+    variant.cost = Decimal("0")
+    variant.save(update_fields=["currency", "cost"])
+    _stock_initial(branch, variant, manager, moment=datetime.combine(date(2026, 9, 25), time(9), tzinfo=ZoneInfo("UTC")))
+    _vente(branch, variant, manager, quantite=Decimal("1"), moment=_jour(time(9)))
+
+    rapport = services.rapport_journalier([branch.id], date(2026, 10, 15))
+
+    assert rapport["devise_reference"]["code"] == "XOF"
+    assert rapport["ventes"]["total"] == "360000.00"
+    assert rapport["resultat"]["benefice_brut"] == "360000.00"
+
+
+def test_le_rapport_journalier_deduit_les_retours_rembourses_du_resultat(branch, variant, manager):
+    from sales.models import Return
+
+    _stock_initial(branch, variant, manager, moment=datetime.combine(date(2026, 9, 25), time(9), tzinfo=ZoneInfo("UTC")))
+    caisse = _caisse(branch, branch.company, manager)
+    vente, _ = _vente(
+        branch, variant, manager, quantite=Decimal("2"),
+        moment=datetime.combine(date(2026, 10, 14), time(12), tzinfo=ZoneInfo("UTC")), caisse=caisse,
+    )
+    retour, _ = sales_services.create_return(
+        vente,
+        lines=[{"sale_line": vente.lines.first().id, "quantity": Decimal("1")}],
+        reason="Retour test",
+        user=manager,
+        restock=True,
+        refund=True,
+        refund_method=PaymentMethod.CASH,
+        session=caisse[1],
+    )
+    _dater(Return.objects.filter(pk=retour.pk), _jour(time(10)))
+    _dater(
+        StockMovement.objects.filter(
+            reference_type="Return", reference_id=str(retour.pk), movement_type=MovementType.RETURN_IN
+        ),
+        _jour(time(10)),
+    )
+
+    rapport = services.rapport_journalier([branch.id], date(2026, 10, 15))
+
+    assert rapport["ventes"]["total"] == "0.00"
+    assert rapport["ventes"]["retours"] == {"montant": "600.00", "nombre": 1}
+    assert rapport["resultat"]["chiffre_affaires"] == "-600.00"
+    assert rapport["resultat"]["ventes_brutes"] == "0.00"
+    assert rapport["resultat"]["retours_deduits"] == "600.00"
+    assert rapport["resultat"]["cout_marchandises_vendues"] == "-420.00"
+    assert rapport["resultat"]["benefice_brut"] == "-180.00"
+
+
+def test_le_rapport_journalier_montre_le_prix_de_vente_et_la_marge_potentielle(branch, variant, manager):
+    variant.cost = Decimal("2000")
+    variant.price = Decimal("3000")
+    variant.save(update_fields=["cost", "price"])
+    _stock_initial(branch, variant, manager, quantite=Decimal("5"), moment=datetime.combine(date(2026, 9, 25), time(9), tzinfo=ZoneInfo("UTC")))
+    caisse = _caisse(branch, branch.company, manager)
+    _vente_custom, _ = sales_services.create_sale(
+        branch=branch,
+        cashier=manager,
+        lines=[{"variant": variant.id, "quantity": Decimal("1")}],
+        payments=[{"method": PaymentMethod.CASH, "amount": Decimal("3000"), "tendered": Decimal("3000")}],
+        register=caisse[0],
+        session=caisse[1],
+        occurred_at=_jour(time(9)),
+    )
+    _dater(StockMovement.objects.filter(reference_type="Sale", reference_id=str(_vente_custom.pk)), _jour(time(9)))
+
+    rapport = services.rapport_journalier([branch.id], date(2026, 10, 15))
+
+    assert rapport["stock"]["valeur_ouverture"] == "10000.00"
+    assert rapport["stock"]["valeur_vente_ouverture"] == "15000.00"
+    assert rapport["stock"]["marge_potentielle_ouverture"] == "5000.00"
+    assert rapport["stock"]["valeur_cloture"] == "8000.00"
+    assert rapport["stock"]["valeur_vente_cloture"] == "12000.00"
+    assert rapport["stock"]["marge_potentielle_cloture"] == "4000.00"
+    assert rapport["resultat"]["chiffre_affaires"] == "3000.00"
+    assert rapport["resultat"]["cout_marchandises_vendues"] == "2000.00"
+    assert rapport["resultat"]["benefice_brut"] == "1000.00"
+    assert "15,000.00" in rapport["analyse"][2]
+    assert "coût 10,000.00 + marge potentielle 5,000.00" in rapport["analyse"][2]
+    assert "12,000.00" in rapport["analyse"][2]
+
+
+def test_le_rapport_journalier_deduit_le_stock_negatif_de_la_cloture(branch, variant, manager):
+    """Un stock négatif (ajustement) reste une dette : il doit réduire la clôture et le bénéfice."""
+    _stock_initial(branch, variant, manager, quantite=Decimal("2"), moment=datetime.combine(date(2026, 9, 25), time(9), tzinfo=ZoneInfo("UTC")))
+    caisse = _caisse(branch, branch.company, manager)
+    vente, _ = sales_services.create_sale(
+        branch=branch,
+        cashier=manager,
+        lines=[{"variant": variant.id, "quantity": Decimal("2")}],
+        payments=[{"method": PaymentMethod.CASH, "amount": Decimal("1200"), "tendered": Decimal("1200")}],
+        register=caisse[0],
+        session=caisse[1],
+        occurred_at=_jour(time(9)),
+    )
+    _dater(StockMovement.objects.filter(reference_type="Sale", reference_id=str(vente.pk)), _jour(time(9)))
+    ecart = apply_movement(
+        branch=branch,
+        variant=variant,
+        quantity=Decimal("-1"),
+        movement_type=MovementType.ADJUSTMENT,
+        reason="Écart d'inventaire",
+        created_by=manager,
+        allow_negative=True,
+    )
+    _dater(StockMovement.objects.filter(pk=ecart.pk), _jour(time(10)))
+
+    rapport = services.rapport_journalier([branch.id], date(2026, 10, 15))
+
+    assert Stock.objects.get(branch=branch, variant=variant).quantity == Decimal("-1.000")
+    assert rapport["stock"]["valeur_cloture"] == "-420.00"
+    assert rapport["stock"]["valeur_vente_cloture"] == "-600.00"
+    assert rapport["stock"]["negatifs_nombre"] == 1
+    assert rapport["stock"]["negatifs_valeur"] == "-420.00"
+    assert rapport["stock"]["negatifs"][0]["sku"] == variant.sku
+    assert rapport["stock"]["negatifs"][0]["branche_id"] == branch.id
+    assert rapport["stock"]["negatifs"][0]["quantite"] == "-1.000"
+    assert any("ALERTE stock négatif" in phrase for phrase in rapport["analyse"])
+    assert rapport["resultat"]["cout_marchandises_vendues"] == "840.00"
+    assert rapport["resultat"]["benefice_brut"] == "360.00"
+
+    mensuel = services.rapport([branch.id], date(2026, 10, 1), date(2026, 10, 31))
+    assert mensuel["inventaire"]["negatifs_nombre"] == 1
+    assert mensuel["inventaire"]["negatifs"][0]["sku"] == variant.sku
+    assert any("ALERTE stock négatif" in phrase for phrase in mensuel["analyse"])
+
+
+def test_le_rapport_journalier_accepte_une_plage_de_dates(branch, variant, manager):
+    _stock_initial(branch, variant, manager, moment=datetime.combine(date(2026, 9, 25), time(9), tzinfo=ZoneInfo("UTC")))
+    caisse = _caisse(branch, branch.company, manager)
+    _vente(branch, variant, manager, quantite=Decimal("1"), moment=datetime.combine(date(2026, 10, 12), time(9), tzinfo=ZoneInfo("UTC")), caisse=caisse)
+    _vente(branch, variant, manager, quantite=Decimal("1"), moment=datetime.combine(date(2026, 10, 18), time(9), tzinfo=ZoneInfo("UTC")), caisse=caisse)
+    _vente(branch, variant, manager, quantite=Decimal("1"), moment=datetime.combine(date(2026, 10, 21), time(9), tzinfo=ZoneInfo("UTC")), caisse=caisse)
+
+    rapport = services.rapport_journalier([branch.id], date(2026, 10, 10), date(2026, 10, 20))
+
+    assert rapport["periode"] == {"debut": "2026-10-10", "fin": "2026-10-20", "jours": 11}
+    assert rapport["ventes"]["transactions"] == 2
+    assert rapport["ventes"]["total"] == "1200.00"
+    assert rapport["stock"]["valeur_ouverture"] == "42000.00"
+    assert rapport["stock"]["valeur_cloture"] == "41160.00"
+    assert rapport["resultat"]["benefice_brut"] == "360.00"
+
+
+def test_le_rapport_journalier_web_accepte_debut_et_fin(login, branch, variant, manager):
+    _stock_initial(branch, variant, manager, moment=datetime.combine(date(2026, 9, 25), time(9), tzinfo=ZoneInfo("UTC")))
+    _vente(branch, variant, manager, quantite=Decimal("1"), moment=datetime.combine(date(2026, 10, 12), time(9), tzinfo=ZoneInfo("UTC")))
+    client = login(manager, branch)
+    response = client.get("/api/v1/reports/journalier/", {"debut": "2026-10-10", "fin": "2026-10-20"})
+    assert response.status_code == 200, response.data
+    assert response.data["periode"] == {"debut": "2026-10-10", "fin": "2026-10-20", "jours": 11}
+    inverse = client.get("/api/v1/reports/journalier/", {"debut": "2026-10-20", "fin": "2026-10-10"})
+    assert inverse.status_code == 400
+    trop_long = client.get("/api/v1/reports/journalier/", {"debut": "2025-01-01", "fin": "2026-12-31"})
+    assert trop_long.status_code == 400
+
+
+def test_le_rapport_journalier_ne_fabrique_pas_de_benefice_avec_un_void_differe(branch, variant, manager):
+    _stock_initial(branch, variant, manager, moment=datetime.combine(date(2026, 9, 25), time(9), tzinfo=ZoneInfo("UTC")))
+    caisse = _caisse(branch, branch.company, manager)
+    vente, _ = _vente(
+        branch, variant, manager, quantite=Decimal("2"),
+        moment=datetime.combine(date(2026, 10, 14), time(12), tzinfo=ZoneInfo("UTC")), caisse=caisse,
+    )
+    sales_services.void_sale(vente, manager, "Annulation différée")
+    _dater(
+        StockMovement.objects.filter(
+            reference_type="Sale", reference_id=str(vente.pk), movement_type=MovementType.SALE_REVERSAL
+        ),
+        _jour(time(9)),
+    )
+
+    veille = services.rapport_journalier([branch.id], date(2026, 10, 14))
+    lendemain = services.rapport_journalier([branch.id], date(2026, 10, 15))
+
+    assert veille["ventes"]["total"] == "0.00"
+    assert veille["resultat"]["cout_marchandises_vendues"] == "0.00"
+    assert veille["resultat"]["benefice_brut"] == "0.00"
+    assert lendemain["ventes"]["total"] == "0.00"
+    assert lendemain["resultat"]["cout_marchandises_vendues"] == "0.00"
+    assert lendemain["resultat"]["benefice_brut"] == "0.00"

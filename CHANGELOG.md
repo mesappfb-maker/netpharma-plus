@@ -10,7 +10,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versionnement
 ### Ajouté
 
 - **Alerte stock négatif** dans le rapport journalier et le rapport mensuel : nombre de références, valeur au coût, liste SKU/produit/branche/quantité et bouton **Corriger** direct (comptage physique) pour régulariser.
-- **Vérification publique du QR** : le QR utilise l'adresse réseau publiée (Wi-Fi ou Tailscale) au lieu de `127.0.0.1`, et l'API publique de vérification est exemptée du verrou de licence.
+- **Vérification publique du QR** : le QR utilise en priorité le site internet de la pharmacie réglé dans Paramètres → Général (sinon l'adresse réseau publiée Wi-Fi/Tailscale au lieu de `127.0.0.1`), et l'API publique de vérification est exemptée du verrou de licence.
 - **Correction directe** d'un stock négatif depuis l'alerte du rapport (permission `stock.adjust`).
 
 ### Corrigé
@@ -21,6 +21,7 @@ Format : [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/), versionnement
 - **Sécurité (red team)** : plus de verrouillage des gérants par un mauvais PIN de remise ; réinitialisation du mot de passe propriétaire par PIN limitée au poste local ; protection des médias privés contre `logos/../depenses/...` ; mot de passe retiré des URL (`DELETE` en corps JSON) ; throttling des actions sensibles ; garde taille avant décodage base64 des ordonnances.
 - **Installateur** : nettoyage automatique des anciennes copies `.prev-*` / `.old-*` / `.mixte-*` et des anciens installeurs téléchargés ; support des versions à quatre segments (`1.1.3.1`) et numéro de version Windows à quatre champs.
 - **Téléchargement des mises à jour** : reprise automatique après coupure réseau (`Range` HTTP), jusqu'à 8 tentatives, fichier partiel conservé pour reprendre au clic suivant, vérification SHA-256 complète avant activation.
+- **Installeur allégé** : le paquet 1.1.3.1 (47 Mo) n'embarque plus le runtime WebView2 (204 Mo), déjà présent sur Windows 10/11 et les postes mis à jour depuis 1.1.3.
 - **Version** : `1.1.3.1` dans le produit, les réglages et l'OpenAPI ; Tauri/Cargo/package restent en `1.1.3`.
 
 ## [1.1.3.0] - 2026-12-31
